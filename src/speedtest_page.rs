@@ -20,7 +20,7 @@ use siphon_core::prefs;
 
 use crate::theme::{Palette, palette};
 use crate::ui::{
-    action_button, format_when, icon_label, muted, page_frame, stop_button, subscribe_events,
+    format_when, icon_label, muted, page_frame, start_button, stop_button, subscribe_events,
     window_action_button,
 };
 
@@ -44,6 +44,70 @@ impl SelectItem for ServerOption {
     }
     fn value(&self) -> &TestServer {
         &self.0
+    }
+}
+
+#[derive(Clone)]
+struct AdapterOption(Option<Adapter>);
+
+// Keep a selection across DHCP changes while replacing the address used for the next test.
+impl PartialEq for AdapterOption {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_ref().map(|a| &a.id) == other.0.as_ref().map(|a| &a.id)
+    }
+}
+
+impl SelectItem for AdapterOption {
+    type Value = Self;
+
+    fn title(&self) -> SharedString {
+        self.0
+            .as_ref()
+            .map(adapter_label)
+            .unwrap_or_else(|| "Auto".into())
+            .into()
+    }
+
+    fn value(&self) -> &Self {
+        self
+    }
+
+    fn render(&self, _: &mut Window, _: &mut gpui::App) -> impl IntoElement {
+        let id = self.0.as_ref().map_or("auto", |a| a.id.as_str());
+        div()
+            .id(SharedString::from(format!("speed-adapter-{id}")))
+            .flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().truncate().child(self.title()))
+            .when_some(self.0.as_ref(), |el, a| {
+                el.child(crate::ui::status_text(
+                    a.ip.clone(),
+                    palette().muted_foreground,
+                ))
+            })
+    }
+}
+
+fn update_adapter_options(
+    picker: &mut SelectState<Vec<AdapterOption>>,
+    adapters: Vec<Adapter>,
+    disabled: &[String],
+    window: &mut Window,
+    cx: &mut Context<SelectState<Vec<AdapterOption>>>,
+) {
+    let mut options = vec![AdapterOption(None)];
+    options.extend(
+        adapters
+            .into_iter()
+            .filter(|a| !adapters::is_disabled(a, disabled))
+            .map(|a| AdapterOption(Some(a))),
+    );
+    picker.set_items(options, window, cx);
+    if picker.selected_value().is_none() {
+        picker.set_selected_index(Some(IndexPath::new(0)), window, cx);
     }
 }
 
@@ -73,6 +137,10 @@ fn load_history() -> Vec<HistoryRow> {
 }
 
 fn save_history(history: &[HistoryRow]) {
+    // Simulated completions in GPUI tests must not modify the user’s history.
+    if cfg!(test) {
+        return;
+    }
     if let Ok(payload) = serde_json::to_vec_pretty(history) {
         let _ = std::fs::write(history_path(), payload);
     }
@@ -83,7 +151,9 @@ fn adapter_label(adapter: &Adapter) -> String {
         "wifi" => "Wi-Fi",
         "mobile" => "Mobile",
         "thunderbolt" => "Thunderbolt",
-        _ => "Ethernet",
+        "ethernet" => "Ethernet",
+        "usb" => "USB",
+        _ => "Network",
     };
     if adapter.name.eq_ignore_ascii_case(kind) {
         kind.to_string()
@@ -150,9 +220,8 @@ fn paint_filled_circle(
 pub struct SpeedTestPage {
     state: InternetSpeedState,
     progress: SpeedTestProgress,
-    adapters: Vec<Adapter>,
-    disabled_adapters: Vec<String>,
-    selected_adapter: Option<String>,
+    window: gpui::AnyWindowHandle,
+    adapter_picker: Entity<SelectState<Vec<AdapterOption>>>,
     run_server: TestServer,
     server_picker: Entity<SelectState<Vec<ServerOption>>>,
     active_run: Option<u64>,
@@ -172,6 +241,14 @@ impl SpeedTestPage {
             .iter()
             .position(|(server, _)| *server == TestServer::default())
             .map(IndexPath::new);
+        let adapter_picker = cx.new(|cx| {
+            SelectState::new(
+                vec![AdapterOption(None)],
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
         let server_picker = cx.new(|cx| {
             SelectState::new(
                 SERVERS
@@ -190,17 +267,14 @@ impl SpeedTestPage {
             }
         });
         subscribe_events(cx, &["prefs-updated"], |page, _payload, cx| {
-            page.disabled_adapters = prefs::snapshot().disabled_adapters;
             page.refresh_adapters(cx);
-            cx.notify();
         });
         let history_focus = cx.focus_handle();
         let page = Self {
             state: InternetSpeedState::default(),
             progress: SpeedTestProgress::default(),
-            adapters: Vec::new(),
-            disabled_adapters: prefs::snapshot().disabled_adapters,
-            selected_adapter: None,
+            window: window.window_handle(),
+            adapter_picker,
             run_server: TestServer::default(),
             server_picker,
             active_run: None,
@@ -218,31 +292,21 @@ impl SpeedTestPage {
     }
 
     pub fn refresh_adapters(&self, cx: &mut Context<Self>) {
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             let adapters = cx
                 .background_executor()
                 .spawn(async { adapters::list().unwrap_or_default() })
                 .await;
-            this.update(cx, |page, cx| {
-                let changed = page
-                    .adapters
-                    .iter()
-                    .map(|a| (&a.id, &a.name, &a.ip))
-                    .ne(adapters.iter().map(|a| (&a.id, &a.name, &a.ip)));
-                page.adapters = adapters;
-                let enabled = page.enabled_adapters();
-                let mut selection_cleared = false;
-                if let Some(selected) = page.selected_adapter.as_deref()
-                    && !enabled.iter().any(|adapter| adapter.id == selected)
-                {
-                    page.selected_adapter = None;
-                    selection_cleared = true;
+            let _ = window.update(cx, |_, window, cx| {
+                if let Some(page) = this.upgrade() {
+                    let picker = page.read(cx).adapter_picker.clone();
+                    let disabled = prefs::snapshot().disabled_adapters;
+                    picker.update(cx, |picker, cx| {
+                        update_adapter_options(picker, adapters, &disabled, window, cx)
+                    });
                 }
-                if changed || selection_cleared {
-                    cx.notify();
-                }
-            })
-            .ok();
+            });
         })
         .detach();
     }
@@ -321,27 +385,18 @@ impl SpeedTestPage {
             .unwrap_or("Cloudflare Edge")
     }
 
-    fn enabled_adapters(&self) -> Vec<Adapter> {
-        self.adapters
-            .iter()
-            .filter(|adapter| !adapters::is_disabled(adapter, &self.disabled_adapters))
-            .cloned()
-            .collect()
-    }
-
     fn start(&mut self, cx: &mut Context<Self>) {
         if self.running() {
             return;
         }
-        let enabled = self.enabled_adapters();
+        let disabled = prefs::snapshot().disabled_adapters;
         let adapter = self
-            .selected_adapter
-            .as_ref()
-            .and_then(|id| enabled.iter().find(|adapter| &adapter.id == id))
+            .adapter_picker
+            .read(cx)
+            .selected_value()
+            .and_then(|choice| choice.0.as_ref())
+            .filter(|adapter| !adapters::is_disabled(adapter, &disabled))
             .cloned();
-        if self.selected_adapter.is_some() && adapter.is_none() {
-            self.selected_adapter = None;
-        }
         let label = adapter
             .as_ref()
             .map(adapter_label)
@@ -452,14 +507,8 @@ impl SpeedTestPage {
         }
     }
 
-    fn gauge(
-        &self,
-        radius: f32,
-        compact: bool,
-        theme: &Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let pad = 24.0;
+    fn gauge(&self, radius: f32, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let pad = 20.0;
         let center = radius + pad;
         let label_radius = radius - 40.0;
         let fraction = self.gauge_fraction();
@@ -470,7 +519,6 @@ impl SpeedTestPage {
 
         let track_color = theme.muted;
         let tick_color = theme.muted_foreground;
-        let ring_color = theme.border;
         let tip_core = theme.foreground;
 
         let dial = div().absolute().size_full().with_spring(
@@ -487,30 +535,7 @@ impl SpeedTestPage {
                                 c + point(px(r * angle.cos()), px(r * angle.sin()))
                             };
 
-                            // 0. Subtle architectural halo rings around the dial.
-                            let mut outer_halo = PathBuilder::stroke(px(1.0));
-                            let mut inner_halo = PathBuilder::stroke(px(1.0));
-                            for step in 0..=120 {
-                                let angle =
-                                    (START_DEG + SWEEP_DEG * step as f32 / 120.0).to_radians();
-                                let p_out = pos(radius + 14.0, angle);
-                                let p_in = pos((radius - 56.0).max(40.0), angle);
-                                if step == 0 {
-                                    outer_halo.move_to(p_out);
-                                    inner_halo.move_to(p_in);
-                                } else {
-                                    outer_halo.line_to(p_out);
-                                    inner_halo.line_to(p_in);
-                                }
-                            }
-                            if let Ok(path) = outer_halo.build() {
-                                window.paint_path(path, ring_color);
-                            }
-                            if let Ok(path) = inner_halo.build() {
-                                window.paint_path(path, ring_color.opacity(0.65));
-                            }
-
-                            // 1. Track arc with round endcaps.
+                            // Track arc with round endcaps.
                             let start_rad = START_DEG.to_radians();
                             let end_rad = (START_DEG + SWEEP_DEG).to_radians();
                             let mut track = PathBuilder::stroke(px(11.0));
@@ -536,7 +561,7 @@ impl SpeedTestPage {
                             );
                             paint_filled_circle(window, pos(radius, end_rad), 5.5, 16, track_color);
 
-                            // 2. Graduated ticks illuminated up to the active fraction.
+                            // Graduated ticks illuminated up to the active fraction.
                             let intervals = (SCALE_STOPS.len() - 1) * 5;
                             for i in 0..=intervals {
                                 let major = i % 5 == 0;
@@ -558,7 +583,7 @@ impl SpeedTestPage {
                                 }
                             }
 
-                            // 3. Soft glow + active arc + luminous tip indicator.
+                            // Soft glow + active arc + luminous tip indicator.
                             if fraction > 0.0 {
                                 let tip_angle = (START_DEG + SWEEP_DEG * fraction).to_radians();
                                 let steps = (fraction * 128.0).ceil().max(6.0) as usize;
@@ -620,7 +645,7 @@ impl SpeedTestPage {
                     .text_color(if reached {
                         theme.foreground
                     } else {
-                        theme.muted_foreground.opacity(0.75)
+                        theme.muted_foreground
                     })
                     .child(format!("{stop:.0}"))
             })
@@ -628,37 +653,21 @@ impl SpeedTestPage {
 
         let value_size = (radius * 0.36)
             .min(56.)
-            .min(radius * 0.90 / value.len().max(1) as f32 * 1.55);
+            .min((radius - 56.) * 2.8 / value.len().max(1) as f32);
 
-        let phase_text = match phase {
-            "ping" => "Measuring latency…",
-            "download" => "Testing download…",
-            "upload" => "Testing upload…",
-            "done" => "Test complete",
-            "cancelled" => "Cancelled",
-            "error" => "Test failed",
-            _ => "",
-        };
         div()
             .flex()
             .flex_col()
             .items_center()
             .flex_shrink_0()
-            .gap(px(if compact { 8. } else { 14. }))
-            .child(
+            .gap(px(8.))
+            .child(if let Some(error) = self.error.clone() {
                 div()
-                    .h(px(22.))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if phase == "error" {
-                        theme.destructive
-                    } else {
-                        theme.foreground
-                    })
-                    .child(phase_text),
-            )
-            .child(
+                    .max_w(px(520.))
+                    .child(crate::ui::error_line(error, theme))
+            } else {
                 div()
+                    .debug_selector(|| "speedtest-dial".into())
                     .relative()
                     .w(px(2. * center))
                     .h(px(center + radius * 0.72 + 12.))
@@ -670,7 +679,7 @@ impl SpeedTestPage {
                             .absolute()
                             .left(px(0.))
                             .right(px(0.))
-                            .top(px(center - 40.))
+                            .top(px(center - value_size / 2. - 10.))
                             .flex()
                             .flex_col()
                             .items_center()
@@ -678,15 +687,22 @@ impl SpeedTestPage {
                             .child(
                                 div()
                                     .text_size(px(value_size))
+                                    .line_height(px(value_size + 2.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme.foreground)
                                     .child(value),
                             )
-                            .child(muted(unit.to_string(), 14., theme))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .line_height(px(16.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(unit),
+                            )
                             .when_some(caption, |el, text| {
                                 el.child(
                                     div()
-                                        .pt(px(2.))
+                                        .line_height(px(16.))
                                         .text_size(px(12.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if phase == "error" {
@@ -697,11 +713,13 @@ impl SpeedTestPage {
                                         .child(text),
                                 )
                             }),
-                    ),
-            )
+                    )
+            })
             .child(
                 div()
                     .debug_selector(|| "speedtest-action".into())
+                    .h(px(38.))
+                    .items_center()
                     .flex()
                     .justify_center()
                     .child(if running {
@@ -713,24 +731,29 @@ impl SpeedTestPage {
                             |page, cx| page.stop(cx),
                         )
                         .min_w(px(156.))
-                        .h(px(38.))
+                        .h(px(32.))
+                        .rounded_full()
+                        .tab_index(0)
+                        .focus_visible(|style| style.border_color(theme.ring))
                         .px(px(22.))
                         .into_any_element()
                     } else {
-                        action_button(
+                        start_button(
                             "speedtest-start",
                             if phase == "idle" {
                                 icon_label("icons/resume.svg", "Start speed test")
                             } else {
                                 icon_label("icons/refresh.svg", "Run test again")
                             },
-                            true,
                             theme,
                             cx,
                             |page, cx| page.start(cx),
                         )
                         .min_w(px(156.))
-                        .h(px(38.))
+                        .h(px(32.))
+                        .rounded_full()
+                        .tab_index(0)
+                        .focus_visible(|style| style.border_color(theme.ring))
                         .px(px(22.))
                         .into_any_element()
                     }),
@@ -823,13 +846,19 @@ impl SpeedTestPage {
         div()
             .flex()
             .flex_col()
+            .debug_selector(|| format!("speedtest-{title}"))
+            .items_center()
             .gap(px(if compact { 4. } else { 8. }))
-            .p(px(if compact { 8. } else { 14. }))
             .min_w_0()
             .child(
                 div()
                     .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(px(18.))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .text_color(if active {
                         color
                     } else {
@@ -840,17 +869,17 @@ impl SpeedTestPage {
             .child(
                 div()
                     .flex()
-                    .h(px(if compact { 24. } else { 28. }))
+                    .h(px(if compact { 26. } else { 32. }))
                     .when(placeholder, |el| el.items_center())
                     .when(!placeholder, |el| el.items_baseline())
                     .gap(px(5.))
                     .child(
                         div()
-                            .text_size(px(if placeholder || compact { 16. } else { 22. }))
-                            .line_height(px(24.))
+                            .text_size(px(if compact { 22. } else { 26. }))
+                            .line_height(px(if compact { 26. } else { 32. }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if placeholder {
-                                theme.muted_foreground.opacity(0.65)
+                                theme.muted_foreground
                             } else {
                                 theme.foreground
                             })
@@ -865,61 +894,6 @@ impl SpeedTestPage {
                     ),
             )
             .child(sparkline)
-    }
-
-    fn adapter_picker(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let adapters = self.enabled_adapters();
-        let selected = self.selected_adapter.clone();
-        let running = self.running();
-        let mut options = vec![(
-            "auto".to_string(),
-            "Auto".to_string(),
-            "icons/networks.svg",
-            selected.is_none(),
-        )];
-        options.extend(adapters.into_iter().map(|adapter| {
-            let is_selected = selected.as_deref() == Some(adapter.id.as_str());
-            let icon = match adapter.kind.as_str() {
-                "wifi" => "icons/wifi.svg",
-                "mobile" => "icons/mobile.svg",
-                "thunderbolt" => "icons/thunderbolt.svg",
-                _ => "icons/ethernet.svg",
-            };
-            (
-                adapter.id.clone(),
-                adapter_label(&adapter),
-                icon,
-                is_selected,
-            )
-        }));
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(options.into_iter().map(|(id, label, icon, active)| {
-                let is_auto = id == "auto";
-                let id_owned = id.clone();
-                crate::ui::sidebar_nav_row(
-                    SharedString::from(format!("speed-adapter-{id}")),
-                    SharedString::from(format!("spring-speed-adapter-{id}")),
-                    Some(icon),
-                    label,
-                    None,
-                    active,
-                    running,
-                    theme,
-                    cx.listener(move |page, _, _, cx| {
-                        page.selected_adapter = if is_auto {
-                            None
-                        } else {
-                            Some(id_owned.clone())
-                        };
-                        cx.notify();
-                    }),
-                    None,
-                )
-            }))
     }
 
     fn history_card(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1075,84 +1049,111 @@ impl Render for SpeedTestPage {
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
         let compact = width < 920. || height < 650.;
-        let radius = (height * 0.23).min((width - 260.) * 0.24).clamp(112., 158.);
-
-        let sidebar = crate::ui::sidebar_shell(theme)
+        // Reserve the title bar and bottom gutter, page insets, toolbar, two gaps,
+        // results and the controls below the dial before sizing its 270° arc.
+        let metrics_height = if compact { 66. } else { 88. };
+        let dial_space = height - 52. - 32. - 32. - 32. - metrics_height - 57.;
+        let radius = ((dial_space - 32.) / 1.72).clamp(108., 174.);
+        let controls = div()
+            .id("speedtest-sidebar-scroll")
+            .debug_selector(|| "speedtest-controls".into())
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(16.))
+            .h(px(32.))
             .child(
                 div()
-                    .id("speedtest-sidebar-scroll")
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
                     .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(12.))
-                    .gap(px(14.))
+                    .min_w_0()
+                    .max_w(px(328.))
+                    .child(crate::ui::status_text("Adapter", theme.muted_foreground))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(crate::ui::sidebar_heading("Adapter", theme))
-                            .child(self.adapter_picker(theme, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .pt(px(12.))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(crate::ui::sidebar_heading("Server", theme))
+                            .debug_selector(|| "speedtest-adapter-picker".into())
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(32.))
                             .child(
-                                div().w_full().h(px(29.)).child(
-                                    Select::new(&self.server_picker)
-                                        .id("test-server")
-                                        .icon(
-                                            gpui_component::Icon::empty()
-                                                .path("icons/chevron-down.svg"),
-                                        )
-                                        .accessibility_label("Test server")
-                                        .disabled(self.running())
-                                        .bg(theme.muted)
-                                        .h(px(29.))
-                                        .w_full(),
-                                ),
+                                Select::new(&self.adapter_picker)
+                                    .id("test-adapter")
+                                    .icon(
+                                        gpui_component::Icon::empty()
+                                            .path("icons/chevron-down.svg"),
+                                    )
+                                    .accessibility_label("Test adapter")
+                                    .disabled(self.running())
+                                    .menu_width(px(360.))
+                                    .bg(theme.muted)
+                                    .border_color(gpui::transparent_black())
+                                    .rounded_full()
+                                    .h(px(32.))
+                                    .w_full(),
                             ),
                     ),
             )
             .child(
-                crate::ui::sidebar_footer(theme).child(
-                    window_action_button(
-                        "toggle-speed-history",
-                        icon_label("icons/clock.svg", "History"),
-                        false,
-                        theme,
-                        cx,
-                        |page, window, cx| {
-                            page.history_open = !page.history_open;
-                            if page.history_open {
-                                page.history_focus.focus(window, cx);
-                            }
-                            cx.notify();
-                        },
-                    )
-                    .w_full(),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .flex_shrink_0()
+                    .child(crate::ui::status_text("Server", theme.muted_foreground))
+                    .child(
+                        div()
+                            .debug_selector(|| "speedtest-server-picker".into())
+                            .w(px(228.))
+                            .h(px(32.))
+                            .child(
+                                Select::new(&self.server_picker)
+                                    .id("test-server")
+                                    .icon(
+                                        gpui_component::Icon::empty()
+                                            .path("icons/chevron-down.svg"),
+                                    )
+                                    .accessibility_label("Test server")
+                                    .disabled(self.running())
+                                    .bg(theme.muted)
+                                    .border_color(gpui::transparent_black())
+                                    .rounded_full()
+                                    .h(px(32.))
+                                    .w_full(),
+                            ),
+                    ),
+            )
+            .child(
+                window_action_button(
+                    "toggle-speed-history",
+                    icon_label("icons/clock.svg", "History"),
+                    false,
+                    theme,
+                    cx,
+                    |page, window, cx| {
+                        page.history_open = !page.history_open;
+                        if page.history_open {
+                            page.history_focus.focus(window, cx);
+                        }
+                        cx.notify();
+                    },
+                )
+                .debug_selector(|| "speedtest-history".into())
+                .ml_auto()
+                .tab_index(0)
+                .focus_visible(|style| style.border_color(theme.ring))
+                .h(px(32.))
+                .rounded_full(),
             );
 
         let metrics_bar = div()
             .debug_selector(|| "speedtest-metrics".into())
             .grid()
             .grid_cols(4)
-            .border_t_1()
-            .border_color(theme.border)
+            .gap(px(16.))
             .w_full()
             .flex_shrink_0()
-            .px(px(if compact { 12. } else { 22. }))
-            .pb(px(if compact { 12. } else { 18. }))
-            .pt(px(if compact { 6. } else { 10. }))
             .child(self.metric_cell(
                 "Download",
                 fmt_mbps(download),
@@ -1194,55 +1195,35 @@ impl Render for SpeedTestPage {
                 theme,
             ));
 
-        let main_stage = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_auto()
-            .w_full()
+        let main_stage = page_frame("speedtest-scroll", theme)
+            .p(px(0.))
+            .gap(px(0.))
             .items_center()
-            .justify_center()
-            .px(px(24.))
-            .py(px(if compact { 10. } else { 20. }))
-            .child(self.gauge(radius, compact, theme, cx));
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .flex_grow(1.)
+                    .flex_shrink_0()
+                    .child(self.gauge(radius, theme, cx)),
+            );
 
         div()
             .relative()
             .size_full()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .size_full()
-                    .min_h_0()
-                    .bg(theme.background)
-                    .text_color(theme.foreground)
-                    .text_size(px(13.))
-                    .child(sidebar)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .when_some(self.error.clone(), |el, error| {
-                                el.child(
-                                    div()
-                                        .px(px(24.))
-                                        .pt(px(14.))
-                                        .child(crate::ui::error_line(error, theme)),
-                                )
-                            })
-                            .child(
-                                page_frame("speedtest-scroll", theme)
-                                    .p(px(0.))
-                                    .gap(px(0.))
-                                    .child(main_stage),
-                            )
-                            .child(metrics_bar),
-                    ),
-            )
+            .flex()
+            .flex_col()
+            .tab_group()
+            .p(px(16.))
+            .gap(px(16.))
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .text_size(px(13.))
+            .child(controls)
+            .child(main_stage)
+            .child(metrics_bar)
             .when(history_open, |el| {
                 el.child(crate::ui::fade_in_modal(
                     "fade-speedtest-history",
@@ -1268,6 +1249,119 @@ impl Render for SpeedTestPage {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+
+    struct Workspace(Entity<SpeedTestPage>);
+
+    impl Render for Workspace {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .pt(px(44.))
+                .px(px(8.))
+                .pb(px(8.))
+                .font_family(crate::fonts::FAMILY)
+                .child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn controls_dial_and_results_fit_the_inset_workspace(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::fonts::load(cx);
+            crate::theme::sync_component_theme(cx);
+        });
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace(cx.new(|cx| SpeedTestPage::new(window, cx))));
+        let page = workspace.read_with(cx, |workspace, _| workspace.0.clone());
+        for (width, height, scale) in [
+            (760., 520., 1.),
+            (760., 520., 1.25),
+            (920., 650., 1.25),
+            (1440., 900., 1.),
+        ] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.simulate_scale_factor_change(scale);
+            for running in [false, true] {
+                page.update(cx, |page, cx| {
+                    page.active_run = running.then_some(1);
+                    page.progress.phase = if running { "upload" } else { "done" }.into();
+                    page.progress.upload_mbps = Some(1250.);
+                    page.progress.download_mbps = Some(4200.);
+                    page.progress.ping_ms = Some(10.);
+                    page.progress.jitter_ms = Some(2.);
+                    cx.notify();
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let adapter = cx.debug_bounds("speedtest-adapter-picker").unwrap();
+                let server = cx.debug_bounds("speedtest-server-picker").unwrap();
+                let history = cx.debug_bounds("speedtest-history").unwrap();
+                let dial = cx.debug_bounds("speedtest-dial").unwrap();
+                let action = cx.debug_bounds("speedtest-action").unwrap();
+                let metrics = cx.debug_bounds("speedtest-metrics").unwrap();
+                assert!(
+                    adapter.left() >= px(24.) && adapter.size.width >= px(150.),
+                    "{adapter:?}"
+                );
+                assert!(adapter.right() < server.left() && server.right() < history.left());
+                assert!(history.right() <= px(width - 23.) && history.bottom() < dial.top());
+                assert!(
+                    dial.bottom() < action.top() && action.size.height >= px(37.),
+                    "{dial:?}, {action:?}"
+                );
+                assert!(action.bottom() < metrics.top(), "{action:?}, {metrics:?}");
+                assert!(metrics.bottom() <= px(height - 23.), "{metrics:?}");
+                for selector in [
+                    "speedtest-Download",
+                    "speedtest-Upload",
+                    "speedtest-Ping",
+                    "speedtest-Jitter",
+                ] {
+                    let cell = cx.debug_bounds(selector).unwrap();
+                    assert!(
+                        cell.size.width >= px(150.) && cell.size.height >= px(64.),
+                        "{cell:?}"
+                    );
+                    assert!(cell.left() >= metrics.left() && cell.right() <= metrics.right());
+                }
+            }
+        }
+        let history = cx.debug_bounds("speedtest-history").unwrap();
+        cx.simulate_click(history.center(), Default::default());
+        assert!(page.read_with(cx, |page, _| page.history_open));
+        cx.simulate_keystrokes("escape");
+        assert!(!page.read_with(cx, |page, _| page.history_open));
+    }
+
+    #[gpui::test]
+    fn adapter_selection_tracks_address_changes_and_exclusions(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (page, cx) = cx.add_window_view(SpeedTestPage::new);
+        let picker = page.read_with(cx, |page, _| page.adapter_picker.clone());
+        picker.update_in(cx, |picker, window, cx| {
+            let mut adapter = Adapter {
+                id: "adapter".into(),
+                name: "Wi-Fi".into(),
+                ip: "10.0.0.2".into(),
+                prefix: 24,
+                speed: 0,
+                speed_label: "Unknown".into(),
+                kind: "wifi".into(),
+                broadcast: "10.0.0.255".into(),
+            };
+            update_adapter_options(picker, vec![adapter.clone()], &[], window, cx);
+            picker.set_selected_index(Some(IndexPath::new(1)), window, cx);
+            adapter.ip = "10.0.0.3".into();
+            update_adapter_options(picker, vec![adapter.clone()], &[], window, cx);
+            assert_eq!(
+                picker.selected_value().unwrap().0.as_ref().unwrap().ip,
+                adapter.ip
+            );
+            let disabled = vec![adapter.ip.clone()];
+            update_adapter_options(picker, vec![adapter], &disabled, window, cx);
+            assert!(picker.selected_value().unwrap().0.is_none());
+        });
+    }
 
     #[gpui::test]
     async fn renders_and_maps_scale(cx: &mut TestAppContext) {
