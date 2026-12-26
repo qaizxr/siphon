@@ -19,6 +19,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+const SOCKS_USER: &str = "siphon";
+
 pub struct Relay {
     pub url: String,
     task: tokio::task::JoinHandle<()>,
@@ -123,7 +125,10 @@ pub async fn start() -> io::Result<Relay> {
 async fn start_with(update: fn(&[Route]) -> Vec<Route>) -> io::Result<Relay> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let password = format!("{:032x}", rand::random::<u128>());
-    let url = format!("socks5h://leach:{password}@{}", listener.local_addr()?);
+    let url = format!(
+        "socks5h://{SOCKS_USER}:{password}@{}",
+        listener.local_addr()?
+    );
     let mut routes = tokio::task::spawn_blocking(move || update(&[]))
         .await
         .map_err(io::Error::other)?;
@@ -217,7 +222,7 @@ async fn handshake(s: &mut TcpStream, password: &str) -> io::Result<SocketAddr> 
     let version = s.read_u8().await?;
     let user = field(s).await?;
     let pass = field(s).await?;
-    if version != 1 || user != b"leach" || !ct_eq(&pass, password.as_bytes()) {
+    if version != 1 || user != SOCKS_USER.as_bytes() || !ct_eq(&pass, password.as_bytes()) {
         s.write_all(&[1, 1]).await?;
         return Err(invalid());
     }
@@ -371,7 +376,7 @@ mod tests {
                 )
                 .await
             });
-            let mut client = Socks5Stream::connect_with_password(addr, dest, "leach", "test")
+            let mut client = Socks5Stream::connect_with_password(addr, dest, SOCKS_USER, "test")
                 .await
                 .unwrap();
             let (mut remote, from) = peer.accept().await.unwrap();
@@ -404,7 +409,7 @@ mod tests {
             };
             let (_, result) = tokio::join!(
                 server,
-                Socks5Stream::connect_with_password(addr, addr, "leach", password)
+                Socks5Stream::connect_with_password(addr, addr, SOCKS_USER, password)
             );
             assert!(result.is_err());
         }

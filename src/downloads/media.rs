@@ -280,6 +280,11 @@ impl MediaOptions {
 
     pub(super) fn staging_dir(item: &DownloadItem) -> PathBuf {
         let short_id = clean_component(&item.id);
+        PathBuf::from(&item.directory).join(format!(".siphon-media-{short_id}"))
+    }
+
+    pub(super) fn legacy_staging_dir(item: &DownloadItem) -> PathBuf {
+        let short_id = clean_component(&item.id);
         PathBuf::from(&item.directory).join(format!(".leach-media-{short_id}"))
     }
 
@@ -314,7 +319,7 @@ impl MediaOptions {
             "--no-simulate", "--no-overwrites", "--continue", "--windows-filenames",
             "--newline", "--progress", "--progress-delta", "0.4", "--encoding", "utf-8",
             "--progress-template",
-            "download:LEACH %(progress.downloaded_bytes|0)s %(progress.total_bytes,progress.total_bytes_estimate|0)s %(progress.speed|0)s",
+            "download:SIPHON %(progress.downloaded_bytes|0)s %(progress.total_bytes,progress.total_bytes_estimate|0)s %(progress.speed|0)s",
             "--print", "before_dl:TITLE %(title)j",
             "--print", "before_dl:EXPECTED %(filename)j",
             "--print", "after_move:FILE %(filepath)j",
@@ -429,8 +434,10 @@ pub(crate) fn process_group(
     }
 }
 
+const PROGRESS_PREFIX: &str = "SIPHON ";
+
 fn event(item: &mut DownloadItem, line: &str) {
-    if let Some(data) = line.strip_prefix("LEACH ") {
+    if let Some(data) = line.strip_prefix(PROGRESS_PREFIX) {
         let mut numbers = data.split_whitespace().map(|n| {
             n.parse::<f64>()
                 .ok()
@@ -631,7 +638,7 @@ pub(super) async fn run(
             {
                 files.insert(path.clone());
                 should_emit = true;
-            } else if line.starts_with("LEACH ") || line.starts_with("TITLE ") {
+            } else if line.starts_with(PROGRESS_PREFIX) || line.starts_with("TITLE ") {
                 should_emit = true;
             }
         });
@@ -641,9 +648,11 @@ pub(super) async fn run(
     })
     .await;
     let staging_dir = MediaOptions::staging_dir(item);
+    let legacy_staging_dir = MediaOptions::legacy_staging_dir(item);
     let completed_run = match exec_result {
         Ok(true) => {
             let _ = fs::remove_dir_all(&staging_dir);
+            let _ = fs::remove_dir_all(&legacy_staging_dir);
             Ok(())
         }
         Ok(false) => {
@@ -651,11 +660,13 @@ pub(super) async fn run(
             // discard partial/truncated mux files on Cancel or Remove.
             if current_stop(&rx) != StopKind::Pause {
                 let _ = fs::remove_dir_all(&staging_dir);
+                let _ = fs::remove_dir_all(&legacy_staging_dir);
             }
             return;
         }
         Err(err) => {
             let _ = fs::remove_dir_all(&staging_dir);
+            let _ = fs::remove_dir_all(&legacy_staging_dir);
             Err(err)
         }
     };
@@ -880,6 +891,13 @@ mod tests {
         );
         assert!(args.contains(&expected_home), "{args:?}");
         assert!(args.contains(&expected_temp), "{args:?}");
+        assert!(
+            MediaOptions::staging_dir(&item)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".siphon-media-")
+        );
         assert!(MediaOptions::staging_dir(&item).is_dir());
     }
 
@@ -902,11 +920,11 @@ mod tests {
             extract_zip: false,
             media: None,
         };
-        event(&mut item, "LEACH inf NaN -5");
+        event(&mut item, "SIPHON inf NaN -5");
         assert_eq!(item.downloaded_bytes, 0);
         assert_eq!(item.total_bytes, 0);
         assert_eq!(item.speed_bps, 0);
-        event(&mut item, "LEACH 12.9 100.0 250.5");
+        event(&mut item, "SIPHON 12.9 100.0 250.5");
         assert_eq!(item.downloaded_bytes, 12);
         assert_eq!(item.total_bytes, 100);
         assert_eq!(item.speed_bps, 250);
@@ -916,7 +934,7 @@ mod tests {
     #[ignore = "requires local yt-dlp, ffmpeg and ffprobe"]
     async fn downloads_video_and_extracts_audio() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let dir = std::env::temp_dir().join(format!("leach-media-{}", rand::random::<u64>()));
+        let dir = std::env::temp_dir().join(format!("siphon-media-{}", rand::random::<u64>()));
         fs::create_dir(&dir).unwrap();
         let input = dir.join("source.mp4");
         assert!(
