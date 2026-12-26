@@ -29,6 +29,8 @@ pub struct TrustedPeer {
     pub incoming_token: String,
     #[serde(default)]
     pub outgoing_token: String,
+    #[serde(default)]
+    pub cert_fingerprint: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -323,6 +325,7 @@ pub fn trust_peer(
     name: &str,
     incoming: &str,
     outgoing: &str,
+    cert_fingerprint: &str,
 ) -> Result<(), String> {
     update(|prefs| {
         prefs.trusted.retain(|peer| peer.ip != ip);
@@ -333,6 +336,7 @@ pub fn trust_peer(
             paired_at: now_secs(),
             incoming_token: incoming.to_string(),
             outgoing_token: outgoing.to_string(),
+            cert_fingerprint: cert_fingerprint.to_string(),
         });
         prefs.trusted.sort_by_key(|a| a.name.to_lowercase());
     })

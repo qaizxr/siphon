@@ -1,13 +1,13 @@
 use super::{
     LanState, ReceivedSnippet, ct_eq, new_id, parse_ipv4, read_json, resolve_port,
-    sanitize_peer_name, str_field, transfer::connect_stream, write_json,
+    sanitize_peer_name, str_field, tls, transfer::connect_stream, write_json,
 };
 use crate::prefs;
 use std::{
     net::SocketAddr,
     time::{Duration, Instant},
 };
-use tokio::{io::BufReader, net::tcp::OwnedWriteHalf};
+use tokio::io::{AsyncWrite, AsyncWriteExt, BufReader};
 
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 const MAX_SNIPPETS: usize = 30;
@@ -49,6 +49,14 @@ pub async fn send_text(
     if text.len() > MAX_TEXT_BYTES {
         return Err("Text is too long (limit is 64 KB)".to_string());
     }
+    let prefs_now = state.local_prefs();
+    let Some(peer) = prefs_now.trusted.iter().find(|peer| peer.ip == ip) else {
+        return Err("Pair with this device first".to_string());
+    };
+    if peer.cert_fingerprint.trim().is_empty() {
+        return Err(tls::LEGACY_PAIR_MESSAGE.to_string());
+    }
+    let identity = state.identity()?;
     let port = resolve_port(&state, &ip, port);
     let stream = tokio::time::timeout(
         Duration::from_secs(10),
@@ -57,25 +65,20 @@ pub async fn send_text(
     .await
     .map_err(|_| "Connection timed out".to_string())??;
     let _ = stream.set_nodelay(true);
-    let (read_half, mut write_half) = stream.into_split();
+    let (tls_stream, _) = tls::connect_tls(&identity, stream, Some(&peer.cert_fingerprint)).await?;
+    let (read_half, mut write_half) = tokio::io::split(tls_stream);
     let mut reader = BufReader::new(read_half);
-    let prefs_now = prefs::snapshot();
-    let token = prefs_now
-        .trusted
-        .iter()
-        .find(|peer| peer.ip == ip)
-        .map(|peer| peer.outgoing_token.as_str())
-        .unwrap_or("");
     let payload = serde_json::json!({
         "type": "text",
         "from": prefs_now.device_name,
         "text": text,
-        "token": token,
+        "token": peer.outgoing_token,
     });
     write_json(&mut write_half, &payload).await?;
     let reply = tokio::time::timeout(Duration::from_secs(15), read_json(&mut reader))
         .await
         .map_err(|_| "Timed out waiting for response".to_string())??;
+    let _ = tokio::time::timeout(Duration::from_secs(5), write_half.shutdown()).await;
     if reply.get("ok").and_then(|v| v.as_bool()) == Some(true) {
         return Ok(());
     }
@@ -87,18 +90,41 @@ pub async fn send_text(
     })
 }
 
-pub(super) async fn handle_text_incoming(
+pub(super) async fn handle_text_incoming<W: AsyncWrite + Unpin>(
     state: &LanState,
-    mut write_half: OwnedWriteHalf,
+    mut write_half: W,
     addr: SocketAddr,
     first: serde_json::Value,
+    peer_info: tls::TlsPeerInfo,
 ) -> Result<(), String> {
     let ip = addr.ip().to_string();
+    let Some(peer) = state.find_trusted(&ip) else {
+        let _ = write_json(
+            &mut write_half,
+            &serde_json::json!({ "ok": false, "error": "Pair with this device first" }),
+        )
+        .await;
+        return Err("Untrusted peer".to_string());
+    };
+    if peer.cert_fingerprint.trim().is_empty() {
+        let _ = write_json(
+            &mut write_half,
+            &serde_json::json!({ "ok": false, "error": tls::LEGACY_PAIR_MESSAGE }),
+        )
+        .await;
+        return Err("Paired peer has no pinned certificate".to_string());
+    }
+    if !tls::fingerprints_match(&peer.cert_fingerprint, &peer_info.cert_fingerprint) {
+        let _ = write_json(
+            &mut write_half,
+            &serde_json::json!({ "ok": false, "error": tls::PIN_MISMATCH_MESSAGE }),
+        )
+        .await;
+        return Err("Peer certificate mismatch".to_string());
+    }
     let token = str_field(&first, "token");
-    let trusted = !token.is_empty()
-        && prefs::snapshot().trusted.iter().any(|peer| {
-            peer.ip == ip && !peer.incoming_token.is_empty() && ct_eq(&peer.incoming_token, &token)
-        });
+    let trusted =
+        !token.is_empty() && !peer.incoming_token.is_empty() && ct_eq(&peer.incoming_token, &token);
     if !trusted {
         let _ = write_json(
             &mut write_half,
@@ -171,6 +197,7 @@ pub(super) async fn handle_text_incoming(
         snippets.truncate(MAX_SNIPPETS);
     }
     write_json(&mut write_half, &serde_json::json!({ "ok": true })).await?;
+    let _ = tokio::time::timeout(Duration::from_secs(5), write_half.shutdown()).await;
     state.emit("snippets-updated");
     Ok(())
 }

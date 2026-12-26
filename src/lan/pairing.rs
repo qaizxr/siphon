@@ -1,19 +1,54 @@
 use super::{
-    LanState, MAX_PENDING_PAIRS, PAIR_TIMEOUT, PairPrompt, PendingPairEntry, new_id, pairing_code,
-    parse_ipv4, random_nonce, read_json, resolve_port, sanitize_peer_name, str_field,
-    wait_disconnect, write_json,
+    LanState, MAX_PENDING_PAIRS, PAIR_TIMEOUT, PairPrompt, PendingPairEntry, ct_eq, new_id,
+    pair_commit, pairing_code, parse_ipv4, random_nonce, read_json, resolve_port,
+    sanitize_peer_name, str_field, tls, wait_disconnect, write_json,
 };
 use crate::events;
-use crate::prefs;
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 use tokio::{
-    io::BufReader,
-    net::{
-        TcpStream,
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    net::TcpStream,
     sync::{mpsc, watch},
 };
+
+const PAIR_RATE_WINDOW: Duration = Duration::from_secs(60);
+const PAIR_MAX_PER_IP: usize = 3;
+const PAIR_MAX_GLOBAL: usize = 10;
+const PAIR_MAX_TRACKED_IPS: usize = 256;
+pub(super) const PAIR_RATE_LIMIT_MESSAGE: &str =
+    "Too many pairing attempts. Wait a minute and try again.";
+
+fn allow_pair_attempt(state: &LanState, ip: &str) -> bool {
+    let mut limiter = state
+        .inner
+        .pair_rate
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    limiter
+        .global
+        .retain(|at| now.duration_since(*at) < PAIR_RATE_WINDOW);
+    if limiter.global.len() >= PAIR_MAX_GLOBAL {
+        return false;
+    }
+    limiter.per_ip.retain(|_, attempts| {
+        attempts.retain(|at| now.duration_since(*at) < PAIR_RATE_WINDOW);
+        !attempts.is_empty()
+    });
+    if !limiter.per_ip.contains_key(ip) && limiter.per_ip.len() >= PAIR_MAX_TRACKED_IPS {
+        return false;
+    }
+    let attempts = limiter.per_ip.entry(ip.to_string()).or_default();
+    if attempts.len() >= PAIR_MAX_PER_IP {
+        return false;
+    }
+    attempts.push(now);
+    limiter.global.push(now);
+    true
+}
 pub fn pairs_list(state: &LanState) -> Vec<PairPrompt> {
     let mut list: Vec<PairPrompt> = state
         .inner
@@ -63,17 +98,20 @@ pub async fn start_pair(
     .map_err(|_| "Connection timed out".to_string())?
     .map_err(|e| format!("Could not reach {ip}:{port}: {e}"))?;
     let _ = stream.set_nodelay(true);
-    let (read_half, mut writer) = stream.into_split();
+    let identity = state.identity()?;
+    let (tls_stream, peer_info) = tls::connect_tls(&identity, stream, None).await?;
+    let (read_half, mut writer) = tokio::io::split(tls_stream);
     let mut reader = BufReader::new(read_half);
 
     let nonce = random_nonce();
-    let prefs_now = prefs::snapshot();
+    let commit = pair_commit(&identity.fingerprint, &nonce);
+    let prefs_now = state.local_prefs();
     write_json(
         &mut writer,
         &serde_json::json!({
             "type": "pair",
             "name": prefs_now.device_name,
-            "nonce": nonce,
+            "commit": commit,
             "port": prefs_now.port,
         }),
     )
@@ -81,15 +119,37 @@ pub async fn start_pair(
     let challenge = tokio::time::timeout(Duration::from_secs(10), read_json(&mut reader))
         .await
         .map_err(|_| "The other device did not respond".to_string())??;
+    if str_field(&challenge, "type") == "pair-error" {
+        let reason = str_field(&challenge, "error");
+        return Err(if reason.is_empty() {
+            "The other device rejected pairing".to_string()
+        } else {
+            reason
+        });
+    }
     if str_field(&challenge, "type") != "pair-challenge" {
         return Err("Unexpected response from the other device".to_string());
     }
     let peer_nonce = str_field(&challenge, "nonce");
-    if peer_nonce.is_empty() {
-        return Err("The other device did not send a pairing challenge".to_string());
+    if peer_nonce.len() < 32 {
+        return Err("The other device did not send a valid pairing challenge".to_string());
     }
+    write_json(
+        &mut writer,
+        &serde_json::json!({
+            "type": "pair-reveal",
+            "nonce": nonce,
+        }),
+    )
+    .await?;
     let peer_name = sanitize_peer_name(&str_field(&challenge, "name"), "Windows PC");
-    let code = pairing_code(&nonce, &peer_nonce);
+    let code = pairing_code(
+        &peer_info.pair_exporter,
+        &identity.fingerprint,
+        &peer_info.cert_fingerprint,
+        &nonce,
+        &peer_nonce,
+    );
     let id = new_id("pair");
     let (decide_tx, mut decide_rx) = mpsc::channel::<bool>(1);
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
@@ -121,9 +181,11 @@ pub async fn start_pair(
     let id2 = id.clone();
     let ip2 = ip.clone();
     let peer_name2 = peer_name.clone();
+    let peer_fp = peer_info.cert_fingerprint;
     crate::async_rt::spawn(async move {
         let result: Result<(), String> = async {
             let decision = tokio::select! {
+                biased;
                 _ = cancel_rx.changed() => return Err("Pairing cancelled".to_string()),
                 r = tokio::time::timeout(PAIR_TIMEOUT, read_json(&mut reader)) => match r {
                     Ok(Ok(v)) => v,
@@ -136,8 +198,12 @@ pub async fn start_pair(
             if !accepted {
                 return Err("Pairing was declined on the other device".to_string());
             }
+            if *cancel_rx.borrow() {
+                return Err("Pairing cancelled".to_string());
+            }
             set_pair_stage(&state2, &id2, "awaiting-you");
             let confirmed = tokio::select! {
+                biased;
                 _ = cancel_rx.changed() => return Err("Pairing cancelled".to_string()),
                 // The responder sends `pair-final` (ok: false) or closes the
                 // socket if it cancels or times out; `read_json` wakes on both.
@@ -154,6 +220,9 @@ pub async fn start_pair(
                 )
                 .await;
                 return Err("Pairing was declined".to_string());
+            }
+            if *cancel_rx.borrow() {
+                return Err("Pairing cancelled".to_string());
             }
             let token = random_nonce();
             write_json(
@@ -176,7 +245,11 @@ pub async fn start_pair(
             if peer_token.trim().is_empty() {
                 return Err("The other device did not send a valid pairing token".to_string());
             }
-            prefs::trust_peer(&ip2, port, &peer_name2, &token, &peer_token)?;
+            if *cancel_rx.borrow() {
+                return Err("Pairing cancelled".to_string());
+            }
+            state2.trust_peer(&ip2, port, &peer_name2, &token, &peer_token, &peer_fp)?;
+            let _ = tokio::time::timeout(Duration::from_secs(5), writer.shutdown()).await;
             events::emit(
                 "pair-result",
                 serde_json::json!({"ok": true, "name": peer_name2, "ip": ip2}),
@@ -232,27 +305,42 @@ pub fn cancel_pair(state: &LanState, id: &str) {
     finish_pair(state, id);
 }
 
-pub(super) async fn handle_pair_incoming(
+pub(super) async fn handle_pair_incoming<R, W>(
     state: &LanState,
-    mut reader: BufReader<OwnedReadHalf>,
-    mut writer: OwnedWriteHalf,
+    mut reader: BufReader<R>,
+    mut writer: W,
     addr: SocketAddr,
     first: serde_json::Value,
-) -> Result<(), String> {
+    peer_info: tls::TlsPeerInfo,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let ip = addr.ip().to_string();
+    if !allow_pair_attempt(state, &ip) {
+        let _ = write_json(
+            &mut writer,
+            &serde_json::json!({
+                "type": "pair-error",
+                "error": PAIR_RATE_LIMIT_MESSAGE,
+            }),
+        )
+        .await;
+        return Err("Pairing rate limit exceeded".to_string());
+    }
     let peer_name = sanitize_peer_name(&str_field(&first, "name"), "Windows PC");
-    let prefs_now = prefs::snapshot();
+    let prefs_now = state.local_prefs();
+    let identity = state.identity()?;
     let peer_port = first
         .get("port")
         .and_then(|v| v.as_u64())
         .filter(|p| *p >= 1 && *p <= 65535)
         .unwrap_or(prefs_now.port as u64) as u16;
-    let peer_nonce = str_field(&first, "nonce");
-    if peer_nonce.is_empty() {
-        return Err("Missing pairing nonce".to_string());
-    }
+    let peer_commit = str_field(&first, "commit");
+    tls::parse_fingerprint(&peer_commit)
+        .map_err(|_| "Missing or invalid pairing commitment".to_string())?;
     let nonce = random_nonce();
-    let code = pairing_code(&nonce, &peer_nonce);
     write_json(
         &mut writer,
         &serde_json::json!({
@@ -262,6 +350,27 @@ pub(super) async fn handle_pair_incoming(
         }),
     )
     .await?;
+    let reveal = tokio::time::timeout(Duration::from_secs(10), read_json(&mut reader))
+        .await
+        .map_err(|_| "Pairing timed out waiting for confirmation challenge".to_string())??;
+    if str_field(&reveal, "type") != "pair-reveal" {
+        return Err("Unexpected pairing message".to_string());
+    }
+    let peer_nonce = str_field(&reveal, "nonce");
+    if peer_nonce.len() < 32 {
+        return Err("Missing or invalid pairing nonce".to_string());
+    }
+    let expected_commit = pair_commit(&peer_info.cert_fingerprint, &peer_nonce);
+    if !ct_eq(&peer_commit.to_ascii_lowercase(), &expected_commit) {
+        return Err("Pairing commitment mismatch".to_string());
+    }
+    let code = pairing_code(
+        &peer_info.pair_exporter,
+        &peer_info.cert_fingerprint,
+        &identity.fingerprint,
+        &peer_nonce,
+        &nonce,
+    );
 
     let id = new_id("pair");
     let (decide_tx, mut decide_rx) = mpsc::channel::<bool>(1);
@@ -302,11 +411,12 @@ pub(super) async fn handle_pair_incoming(
     state.emit("pairing-updated");
 
     let decision = tokio::select! {
+        biased;
+        _ = cancel_rx.changed() => None,
         _ = wait_disconnect(&mut reader) => {
             finish_pair(state, &id);
             return Ok(());
         }
-        _ = cancel_rx.changed() => None,
         r = tokio::time::timeout(PAIR_TIMEOUT, decide_rx.recv()) => match r {
             Ok(Some(v)) => Some(v),
             _ => None,
@@ -349,19 +459,21 @@ pub(super) async fn handle_pair_incoming(
         return Err(err);
     }
     let confirm = tokio::select! {
+        biased;
         _ = cancel_rx.changed() => None,
         r = tokio::time::timeout(PAIR_TIMEOUT, read_json(&mut reader)) => match r {
             Ok(Ok(v)) => Some(v),
             _ => None,
         }
     };
-    let confirmed = confirm
-        .as_ref()
-        .map(|v| {
-            str_field(v, "type") == "pair-confirm"
-                && v.get("accept").and_then(|a| a.as_bool()) == Some(true)
-        })
-        .unwrap_or(false);
+    let confirmed = !*cancel_rx.borrow()
+        && confirm
+            .as_ref()
+            .map(|v| {
+                str_field(v, "type") == "pair-confirm"
+                    && v.get("accept").and_then(|a| a.as_bool()) == Some(true)
+            })
+            .unwrap_or(false);
     if confirmed {
         let token = random_nonce();
         let outgoing = confirm
@@ -386,7 +498,15 @@ pub(super) async fn handle_pair_incoming(
             finish_pair(state, &id);
             return Err("Missing peer pairing token".to_string());
         }
-        if let Err(err) = prefs::trust_peer(&ip, peer_port, &peer_name, &token, &outgoing) {
+        let previous_trusted = state.find_trusted(&ip);
+        if let Err(err) = state.trust_peer(
+            &ip,
+            peer_port,
+            &peer_name,
+            &token,
+            &outgoing,
+            &peer_info.cert_fingerprint,
+        ) {
             let _ = write_json(
                 &mut writer,
                 &serde_json::json!({"type": "pair-final", "ok": false}),
@@ -405,7 +525,11 @@ pub(super) async fn handle_pair_incoming(
         )
         .await
         {
-            let message = match prefs::remove_trusted(&ip) {
+            let rollback = match previous_trusted {
+                Some(prev) => state.restore_trusted(prev),
+                None => state.remove_trusted(&ip),
+            };
+            let message = match rollback {
                 Ok(_) => "Confirmation failed, so pairing was rolled back. Try again.".to_string(),
                 Err(rollback_err) => {
                     log::warn!("Failed to roll back partial trust for {ip}: {rollback_err}");
@@ -424,6 +548,7 @@ pub(super) async fn handle_pair_incoming(
             );
             return Err(err);
         }
+        let _ = tokio::time::timeout(Duration::from_secs(5), writer.shutdown()).await;
         events::emit(
             "pair-result",
             serde_json::json!({"ok": true, "name": peer_name, "ip": ip}),
