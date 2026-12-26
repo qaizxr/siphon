@@ -320,10 +320,12 @@ pub fn list() -> Result<Vec<Adapter>, String> {
 }
 
 pub fn refresh() -> Result<Vec<Adapter>, String> {
-    Ok(list_entries(true)?
+    let adapters = list_entries(true)?
         .into_iter()
         .map(|entry| entry.adapter)
-        .collect())
+        .collect();
+    crate::events::emit("adapters-updated", ());
+    Ok(adapters)
 }
 
 pub fn throughput() -> Result<Vec<AdapterThroughput>, String> {

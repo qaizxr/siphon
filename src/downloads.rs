@@ -13,8 +13,8 @@ use crate::events;
 use crate::prefs;
 use checkpoint::{check_probe_compatibility, has_valid_saved_chunks, verify_and_align_checkpoint};
 use http::{
-    active_adapter_ids, build_clients, download_segmented, download_single, probe_download,
-    verify_chunk_sample,
+    active_adapter_ids, build_clients, build_route_clients, download_segmented_live,
+    download_single, probe_download, verify_chunk_sample,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,6 +28,35 @@ use tokio::sync::watch;
 const CHUNK_SIZE: u64 = 2 * 1024 * 1024;
 const MIN_MULTI_SIZE: u64 = 1024 * 1024;
 const MAX_WORKERS: usize = 24;
+
+pub(super) fn partial_paths(dir: &Path, id: &str) -> (PathBuf, PathBuf) {
+    (
+        dir.join(format!(".siphon-{id}.part")),
+        dir.join(format!(".siphon-{id}.state.json")),
+    )
+}
+
+pub(super) fn legacy_partial_paths(dir: &Path, id: &str) -> (PathBuf, PathBuf) {
+    (
+        dir.join(format!(".leach-{id}.part")),
+        dir.join(format!(".leach-{id}.state.json")),
+    )
+}
+
+/// Returns the active partial/state paths for `id`. New downloads use
+/// `.siphon-{id}.*`, while existing `.leach-{id}.part` files from earlier
+/// versions continue to be recognized and resumed in place.
+pub(super) fn resolve_partial_paths(dir: &Path, id: &str) -> (PathBuf, PathBuf) {
+    let (new_part, new_state) = partial_paths(dir, id);
+    if matches!(new_part.try_exists(), Ok(true)) {
+        return (new_part, new_state);
+    }
+    let (old_part, old_state) = legacy_partial_paths(dir, id);
+    if matches!(old_part.try_exists(), Ok(true)) {
+        return (old_part, old_state);
+    }
+    (new_part, new_state)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,13 +163,19 @@ impl DownloadManager {
                 continue;
             }
             drop(file);
-            let partial = Path::new(&item.directory).join(format!(".leach-{}.part", item.id));
-            let state = Path::new(&item.directory).join(format!(".leach-{}.state.json", item.id));
-            if matches!(partial.try_exists(), Ok(false)) && Path::new(&item.directory).is_dir() {
-                let _ = fs::remove_file(state);
+            let dir = Path::new(&item.directory);
+            let (new_part, new_state) = partial_paths(dir, &item.id);
+            let (old_part, old_state) = legacy_partial_paths(dir, &item.id);
+            if matches!(new_part.try_exists(), Ok(false))
+                && matches!(old_part.try_exists(), Ok(false))
+                && dir.is_dir()
+            {
+                let _ = fs::remove_file(new_state);
+                let _ = fs::remove_file(old_state);
                 recovery.forget();
                 continue;
             }
+            let (partial, state) = resolve_partial_paths(dir, &item.id);
             if let Some((saved_bytes, saved_total)) = checkpoint::saved_progress(&partial, &state) {
                 item.downloaded_bytes = saved_bytes;
                 if saved_total > 0 {
@@ -408,10 +443,9 @@ impl DownloadManager {
                 }
             } else if removed.item.media.is_none() {
                 let dir = PathBuf::from(&removed.item.directory);
-                for path in [
-                    dir.join(format!(".leach-{id}.part")),
-                    dir.join(format!(".leach-{id}.state.json")),
-                ] {
+                let (new_part, new_state) = partial_paths(&dir, id);
+                let (old_part, old_state) = legacy_partial_paths(&dir, id);
+                for path in [new_part, new_state, old_part, old_state] {
                     if let Err(err) = fs::remove_file(&path)
                         && err.kind() != std::io::ErrorKind::NotFound
                     {
@@ -429,6 +463,8 @@ impl DownloadManager {
             } else {
                 let staging = MediaOptions::staging_dir(&removed.item);
                 let _ = fs::remove_dir_all(&staging);
+                let legacy_staging = MediaOptions::legacy_staging_dir(&removed.item);
+                let _ = fs::remove_dir_all(&legacy_staging);
                 if let Some(dest) = removed.item.dest_path.as_deref() {
                     let path = PathBuf::from(dest);
                     let result = if path.is_dir() {
@@ -505,8 +541,7 @@ impl DownloadManager {
         };
 
         let dir = PathBuf::from(&snapshot.directory);
-        let temp_path = dir.join(format!(".leach-{id}.part"));
-        let state_path = dir.join(format!(".leach-{id}.state.json"));
+        let (temp_path, state_path) = resolve_partial_paths(&dir, id);
 
         // Probe first so a broken or mismatched URL does not interrupt an active download.
         let probe = if snapshot.media.is_none() {
