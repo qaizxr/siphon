@@ -1,63 +1,44 @@
 # Siphon
 
-Siphon is a Windows desktop download manager and LAN transfer app written in Rust and built with [GPUI](https://www.gpui.rs), Zed's UI framework.
+**A native Windows download manager with local file sharing.**
 
-It combines direct downloads, torrents, media downloads via yt-dlp, multi-adapter networking, local device transfers, browser sharing, and network speed testing in one native desktop app.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+![Rust](https://img.shields.io/badge/Rust-2024-93450a)
+
+Siphon brings direct downloads, torrents, and media links into one queue. Send a folder to another PC or scan a QR code to download files on your phone. Browser sharing works without installing Siphon on the receiving device.
+
+[Quick start](#quick-start) · [Windows installer](#windows-installer) · [Security and limitations](#security-and-limitations) · [Contributing](#contributing)
 
 ## Features
 
-### Downloads
+| Task | What you can do |
+| --- | --- |
+| Direct downloads | Pause and resume HTTP or HTTPS downloads, retry failed transfers, and replace expired links. |
+| Torrents | Open magnet links or torrent files, select files, manage trackers, and control seeding. |
+| Media | Choose formats, quality, subtitles, and playlist items with yt-dlp. |
+| Networking | Use multiple adapters for segmented downloads, or test a single connection for speed, latency, and jitter. |
+| Local transfers | Pair two devices with a six-digit code to send files, folders, or text. |
+| Browser sharing | Share a local HTTP link or QR code and optionally accept uploads. Use this feature on trusted networks. |
+| Library | Search download and transfer history, open containing folders, and extract ZIP archives. |
 
-- One unified downloads page for HTTP/HTTPS files, torrents, magnet links, and media links.
-- Resumable direct downloads with parallel 2 MiB ranges and automatic network merging across enabled IPv4 adapters.
-- Torrent support powered by `librqbit`: inspect metadata, select files, add trackers, download sequentially, pause/resume, update links, and choose seeding behavior.
-- Media downloads through yt-dlp with format, quality, playlist, subtitle, metadata, and thumbnail options.
-- Pause/resume all, retry/update links, open files or folders, ZIP extraction, search and status filters.
-- Completed downloads and torrents can be removed from the list or deleted from disk after confirmation.
-- Optional clipboard link detection, shown only on the Downloads page.
+## Quick start
 
-### Media tools
-
-- Siphon downloads and manages media tools on demand - yt-dlp, FFmpeg/ffprobe, and Node.js - into `%LOCALAPPDATA%\Siphon\bin`.
-- Settings â†’ Advanced shows each tool's version and source, with per-tool Install actions and a Recheck button.
-- Managed installations are checksum-verified and used before PATH copies. No global installs, administrator rights, PATH changes, or restarts are required.
-
-### Networking
-
-- **Network merging** - combine enabled Wi-Fi, Ethernet, and tethering adapters for segmented direct downloads and outgoing TCP torrent peers. Toggle adapters from the Networks page.
-- **Transfer** - discover nearby Siphon devices, pair with a 6-digit code, filter by connection type (Auto, Wi-Fi, Ethernet, Thunderbolt), and send files, folders, or text snippets over the local network.
-- **Share** - start a local HTTP file share with a QR code and share link for phones or other devices on the same network, with optional browser uploads.
-- **Speed Test** - run an internet speed test through a selected adapter with ping, jitter, download/upload results, and local history.
-
-### App experience
-
-- **Library** - searchable history of files, media, torrents, and LAN transfers.
-- **Settings** - device name, theme, download folder, duplicate handling, concurrency and speed limits, torrent behavior, transfer pairing, media tools, and diagnostics export.
-- **Desktop integration** - single-instance guard, start with Windows, completion banners, and a frameless window with custom titlebar controls.
-- **Interface** - light and dark themes, neutral surfaces, tabular numerics, and keyboard shortcuts (`Ctrl+1`â€¦`Ctrl+7` for pages, `Ctrl+L` for the link input).
-
-## Requirements
-
-### End users
-
-- Windows 10 or Windows 11 (64-bit).
-- For media downloads, Siphon offers to download its managed tools on demand:
-  - `yt-dlp` - fetches and downloads media links.
-  - `ffmpeg` and `ffprobe` - merge streams, convert formats, and extract audio.
-  - Node.js - provides JavaScript support for sites that require it.
-
-No separate tool installation is necessary. If compatible copies already exist on `PATH`, Siphon can use them as a fallback.
-
-### Development
-
-- [Rust](https://rustup.rs) with the MSVC toolchain on Windows.
-- A GPU / graphics driver capable of running GPUI on Windows.
-
-## Development
+To build from source on **64-bit Windows 10 or 11**, install [Git](https://git-scm.com/download/win), [Rust with the MSVC toolchain](https://rustup.rs/), and [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload and Windows SDK. The interface uses [GPUI](https://www.gpui.rs/) and requires a compatible graphics driver.
 
 ```powershell
-cargo run
+git clone https://github.com/qaizxr/siphon.git
+cd siphon
+cargo run --locked
 ```
+
+Open **Downloads**, press **Ctrl+L**, and paste a link. Use **Ctrl+1** through **Ctrl+7** to switch pages.
+
+### Optional media tools
+
+Siphon can install yt-dlp, FFmpeg, ffprobe, and Node.js on demand. Open **Settings → Advanced** to check versions or install individual tools. Managed copies are checksum-verified and stored in `%LOCALAPPDATA%\Siphon\bin`. Siphon can also use compatible tools on your `PATH`.
+
+## Development
 
 The package contains a backend library (`src/lib.rs`) and a GPUI application
 (`src/main.rs`). The application uses `siphon_core::events` for change notifications
@@ -194,3 +175,13 @@ Siphon passes `--ffmpeg-location` to yt-dlp only when both managed FFmpeg execut
 - **Direct downloads** - parallel workers share a range queue. Network selection applies at start or retry; single-stream servers use one path. Each path needs a distinct usable IPv4 address. Link speed is not a measure of internet throughput.
 - **LAN discovery** - uses IPv4 broadcast. Networks that block broadcast or multicast may require connecting by IP address.
 - **Interrupted direct downloads** - downloads with partial files return paused after restart. Resume reuses saved ranges when the strong ETag matches. Replacing a link with a different or missing ETag requires checking samples of the saved data against the new source. Older partial files without recovery records are left untouched.
+
+## Contributing
+
+For bug reports, [open an issue](https://github.com/qaizxr/siphon/issues) with your Windows version, steps to reproduce the problem, and the expected and actual results. Remove private links, tokens, and personal file paths from logs.
+
+For pull requests, describe the change, include tests where applicable, and run the [quality checks](#quality-checks). Screenshots are helpful for interface changes.
+
+## License
+
+Siphon is available under the [MIT License](LICENSE). The bundled Inter fonts are distributed under the [SIL Open Font License](assets/fonts/OFL.txt). Third-party dependencies and optional media tools retain their respective licenses.
