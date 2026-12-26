@@ -28,7 +28,7 @@ pub async fn speed_test_drive(folder: Option<String>) -> Result<DriveSpeed, Stri
         let start = Instant::now();
         let temp_path = {
             let mut file = tempfile::Builder::new()
-                .prefix(".leach-speed-")
+                .prefix(".siphon-speed-")
                 .suffix(".tmp")
                 .tempfile_in(&folder)
                 .map_err(|e| format!("Could not create test file: {e}"))?;

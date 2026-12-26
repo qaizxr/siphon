@@ -2,7 +2,7 @@ use crate::{dependencies, prefs};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{ffi::OsStr, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command};
 
 const RELEASE_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
@@ -44,14 +44,22 @@ pub(crate) fn managed_path() -> PathBuf {
     prefs::storage_dir().join("bin").join(binary_name())
 }
 
-/// Resolves the yt-dlp executable, preferring an explicit override, then the
-/// copy installed by Siphon's updater, then a system/WinGet installation.
+fn override_executable_from(siphon: Option<&OsStr>, legacy: Option<&OsStr>) -> Option<PathBuf> {
+    let raw = siphon
+        .filter(|v| !v.is_empty())
+        .or_else(|| legacy.filter(|v| !v.is_empty()))?;
+    let path = PathBuf::from(raw);
+    path.is_file().then_some(path)
+}
+
+/// Resolves the yt-dlp executable, preferring an explicit override
+/// (`SIPHON_YT_DLP`, falling back to legacy `LEACH_YT_DLP` when unset), then
+/// the copy installed by Siphon's updater, then a system/WinGet installation.
 pub fn executable() -> PathBuf {
-    if let Ok(override_path) = std::env::var("LEACH_YT_DLP") {
-        let path = PathBuf::from(override_path);
-        if path.is_file() {
-            return path;
-        }
+    let siphon = std::env::var_os("SIPHON_YT_DLP");
+    let legacy = std::env::var_os("LEACH_YT_DLP");
+    if let Some(path) = override_executable_from(siphon.as_deref(), legacy.as_deref()) {
+        return path;
     }
     let managed = managed_path();
     if managed.is_file() {
@@ -373,5 +381,45 @@ mod tests {
         );
         assert!(validate_download_url("https://evil.example/yt-dlp.exe").is_err());
         assert!(validate_download_url("http://github.com/yt-dlp/yt-dlp/yt-dlp.exe").is_err());
+    }
+
+    #[test]
+    fn override_prefers_siphon_env_and_falls_back_to_legacy_leach_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let siphon_bin = dir.path().join("siphon-yt-dlp.exe");
+        let legacy_bin = dir.path().join("legacy-yt-dlp.exe");
+        let missing_bin = dir.path().join("missing-yt-dlp.exe");
+        std::fs::write(&siphon_bin, b"siphon").unwrap();
+        std::fs::write(&legacy_bin, b"legacy").unwrap();
+
+        // SIPHON_YT_DLP takes precedence over LEACH_YT_DLP when both are set.
+        assert_eq!(
+            override_executable_from(Some(siphon_bin.as_os_str()), Some(legacy_bin.as_os_str())),
+            Some(siphon_bin.clone())
+        );
+        // Falls back to LEACH_YT_DLP when SIPHON_YT_DLP is unset or empty.
+        assert_eq!(
+            override_executable_from(None, Some(legacy_bin.as_os_str())),
+            Some(legacy_bin.clone())
+        );
+        assert_eq!(
+            override_executable_from(Some(OsStr::new("")), Some(legacy_bin.as_os_str())),
+            Some(legacy_bin.clone())
+        );
+        // An explicitly set invalid SIPHON_YT_DLP does not silently run legacy LEACH_YT_DLP.
+        assert_eq!(
+            override_executable_from(Some(missing_bin.as_os_str()), Some(legacy_bin.as_os_str())),
+            None
+        );
+        // Directories and missing files are ignored.
+        assert_eq!(
+            override_executable_from(Some(dir.path().as_os_str()), None),
+            None
+        );
+        assert_eq!(
+            override_executable_from(None, Some(missing_bin.as_os_str())),
+            None
+        );
+        assert_eq!(override_executable_from(None, None), None);
     }
 }

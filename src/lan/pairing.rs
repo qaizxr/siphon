@@ -1,7 +1,7 @@
 use super::{
-    LanState, MAX_PENDING_PAIRS, PAIR_TIMEOUT, PairPrompt, PendingPairEntry, new_id, pairing_code,
-    parse_ipv4, random_nonce, read_json, resolve_port, sanitize_peer_name, str_field,
-    wait_disconnect, write_json,
+    LanState, MAX_PENDING_PAIRS, PAIR_PROTOCOL_V2, PAIR_TIMEOUT, PairPrompt, PendingPairEntry,
+    new_id, pairing_code, parse_ipv4, random_nonce, read_json, resolve_port, sanitize_peer_name,
+    str_field, wait_disconnect, write_json,
 };
 use crate::events;
 use crate::prefs;
@@ -75,6 +75,7 @@ pub async fn start_pair(
             "name": prefs_now.device_name,
             "nonce": nonce,
             "port": prefs_now.port,
+            "protocol": PAIR_PROTOCOL_V2,
         }),
     )
     .await?;
@@ -89,7 +90,8 @@ pub async fn start_pair(
         return Err("The other device did not send a pairing challenge".to_string());
     }
     let peer_name = sanitize_peer_name(&str_field(&challenge, "name"), "Windows PC");
-    let code = pairing_code(&nonce, &peer_nonce);
+    let use_v2 = challenge.get("protocol").and_then(|v| v.as_u64()) == Some(PAIR_PROTOCOL_V2);
+    let code = pairing_code(&nonce, &peer_nonce, use_v2);
     let id = new_id("pair");
     let (decide_tx, mut decide_rx) = mpsc::channel::<bool>(1);
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
@@ -252,16 +254,17 @@ pub(super) async fn handle_pair_incoming(
         return Err("Missing pairing nonce".to_string());
     }
     let nonce = random_nonce();
-    let code = pairing_code(&nonce, &peer_nonce);
-    write_json(
-        &mut writer,
-        &serde_json::json!({
-            "type": "pair-challenge",
-            "nonce": nonce,
-            "name": prefs_now.device_name,
-        }),
-    )
-    .await?;
+    let use_v2 = first.get("protocol").and_then(|v| v.as_u64()) == Some(PAIR_PROTOCOL_V2);
+    let code = pairing_code(&nonce, &peer_nonce, use_v2);
+    let mut challenge = serde_json::json!({
+        "type": "pair-challenge",
+        "nonce": nonce,
+        "name": prefs_now.device_name,
+    });
+    if use_v2 {
+        challenge["protocol"] = serde_json::json!(PAIR_PROTOCOL_V2);
+    }
+    write_json(&mut writer, &challenge).await?;
 
     let id = new_id("pair");
     let (decide_tx, mut decide_rx) = mpsc::channel::<bool>(1);
