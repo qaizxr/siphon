@@ -344,6 +344,12 @@ fn styled_action(
         ),
     };
 
+    let hover_fg = if tone == ButtonTone::GhostDanger {
+        theme.destructive
+    } else {
+        fg
+    };
+
     control(id, theme)
         .role(gpui::Role::Button)
         .aria_label(label.text)
@@ -354,13 +360,7 @@ fn styled_action(
         .font_weight(gpui::FontWeight::MEDIUM)
         .bg(fill)
         .text_color(fg)
-        .hover(|style| {
-            style
-                .bg(hover)
-                .when(tone == ButtonTone::GhostDanger, |style| {
-                    style.text_color(theme.destructive)
-                })
-        })
+        .hover(move |style| style.bg(hover).text_color(hover_fg))
         .active(|style| style.bg(pressed))
         .when_some(label.icon, |el, path| el.child(glyph(path, 16., fg)))
         .child(self::label(label.text))
@@ -732,7 +732,6 @@ pub fn segmented_group(theme: &Palette, controls: impl IntoElement) -> impl Into
 
 pub fn segment_strip(theme: &Palette) -> gpui::Div {
     div()
-        .role(gpui::Role::RadioGroup)
         .flex()
         .flex_wrap()
         .items_center()
@@ -746,17 +745,13 @@ pub fn segment_strip(theme: &Palette) -> gpui::Div {
 /// interactive states and align directly with the enclosing section.
 pub fn item_list(theme: &Palette, rows: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
     div()
-        .role(gpui::Role::List)
         .flex()
         .flex_col()
         .flex_shrink_0()
         .min_w_0()
         .gap(px(CONTROL_GAP))
         .text_color(theme.foreground)
-        .children(
-            rows.into_iter()
-                .map(|row| div().role(gpui::Role::ListItem).min_w_0().child(row)),
-        )
+        .children(rows.into_iter().map(|row| div().min_w_0().child(row)))
 }
 
 pub fn row_icon(path: &'static str, theme: &Palette) -> gpui::Svg {
