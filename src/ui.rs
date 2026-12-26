@@ -325,26 +325,26 @@ fn styled_action(
                 })
         })
         .when(tone == ButtonTone::Start, |el| {
-            el.bg(theme.success.opacity(0.14))
+            el.bg(theme.success.opacity(0.12))
                 .border_color(theme.success.opacity(0.36))
                 .text_color(theme.success)
                 .hover(|style| {
                     style
-                        .bg(theme.success.opacity(0.22))
+                        .bg(theme.success.opacity(0.18))
                         .border_color(theme.success.opacity(0.55))
                 })
-                .active(|style| style.bg(theme.success.opacity(0.28)))
+                .active(|style| style.bg(theme.success.opacity(0.22)))
         })
         .when(tone == ButtonTone::Stop, |el| {
-            el.bg(theme.destructive.opacity(0.13))
-                .border_color(theme.destructive.opacity(0.35))
+            el.bg(theme.destructive.opacity(0.11))
+                .border_color(theme.destructive.opacity(0.34))
                 .text_color(theme.destructive)
                 .hover(|style| {
                     style
-                        .bg(theme.destructive.opacity(0.22))
-                        .border_color(theme.destructive.opacity(0.55))
+                        .bg(theme.destructive.opacity(0.16))
+                        .border_color(theme.destructive.opacity(0.52))
                 })
-                .active(|style| style.bg(theme.destructive.opacity(0.30)))
+                .active(|style| style.bg(theme.destructive.opacity(0.19)))
         })
         .when(tone == ButtonTone::Destructive, |el| {
             el.bg(theme.destructive)
@@ -360,10 +360,10 @@ fn styled_action(
                 .hover(|style| {
                     style
                         .bg(theme.destructive.opacity(0.14))
-                        .border_color(theme.destructive.opacity(0.4))
+                        .border_color(theme.destructive.opacity(0.45))
                         .text_color(theme.destructive)
                 })
-                .active(|style| style.bg(theme.destructive.opacity(0.22)))
+                .active(|style| style.bg(theme.destructive.opacity(0.19)))
         })
         .when(tone == ButtonTone::Secondary, |el| {
             el.bg(theme.muted)
@@ -620,7 +620,7 @@ pub fn toggle<T: 'static>(
     let border_off = theme.control_off.opacity(0.55);
     let border_on = theme.primary;
     let thumb_off = theme.foreground.opacity(0.68);
-    let thumb_on = gpui::white();
+    let thumb_on = theme.primary_foreground;
     div()
         .id(SharedString::from(id))
         .role(gpui::Role::Switch)

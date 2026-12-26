@@ -1035,26 +1035,26 @@ fn row_action(
         .font_weight(FontWeight::MEDIUM)
         .gap(px(5.))
         .when(is_start, |el| {
-            el.bg(theme.success.opacity(0.14))
+            el.bg(theme.success.opacity(0.12))
                 .border_color(theme.success.opacity(0.36))
                 .text_color(theme.success)
                 .hover(|style| {
                     style
-                        .bg(theme.success.opacity(0.22))
+                        .bg(theme.success.opacity(0.18))
                         .border_color(theme.success.opacity(0.55))
                 })
-                .active(|style| style.bg(theme.success.opacity(0.28)))
+                .active(|style| style.bg(theme.success.opacity(0.22)))
         })
         .when(is_stop, |el| {
-            el.bg(theme.destructive.opacity(0.13))
-                .border_color(theme.destructive.opacity(0.35))
+            el.bg(theme.destructive.opacity(0.11))
+                .border_color(theme.destructive.opacity(0.34))
                 .text_color(theme.destructive)
                 .hover(|style| {
                     style
-                        .bg(theme.destructive.opacity(0.22))
-                        .border_color(theme.destructive.opacity(0.55))
+                        .bg(theme.destructive.opacity(0.16))
+                        .border_color(theme.destructive.opacity(0.52))
                 })
-                .active(|style| style.bg(theme.destructive.opacity(0.30)))
+                .active(|style| style.bg(theme.destructive.opacity(0.19)))
         })
         .when(!is_start && !is_stop && selected, |el| {
             el.bg(theme.control_selected)
