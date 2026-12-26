@@ -78,12 +78,13 @@ fn main() {
             }
         });
 
-    // Flush active HTTP download checkpoints and stop the torrent session
-    // cleanly before tearing down the Tokio runtime.
+    // Flush active HTTP download checkpoints, unregister LAN mDNS discovery,
+    // and stop the torrent session cleanly before tearing down the Tokio runtime.
     runtime.block_on(async {
         tokio::join!(
             shutdown_backend.downloads.shutdown(),
             shutdown_backend.torrents.shutdown(),
+            shutdown_backend.lan.shutdown(),
         );
     });
     drop(runtime);
