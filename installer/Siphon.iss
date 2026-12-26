@@ -26,6 +26,7 @@ SolidCompression=yes
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
+Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "Siphon-MIT.txt"; Flags: ignoreversion
 Source: "{#AppBinary}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RuntimeDll}"; DestDir: "{app}"
 Source: "..\assets\fonts\OFL.txt"; DestDir: "{app}\licenses"; DestName: "Inter-OFL.txt"; Flags: ignoreversion
