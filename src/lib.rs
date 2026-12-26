@@ -17,4 +17,5 @@ pub mod share;
 #[cfg(windows)]
 pub mod torrent_routes;
 pub mod torrents;
+pub mod updater;
 pub mod ytdlp;

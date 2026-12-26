@@ -15,6 +15,7 @@ impl SettingsPage {
                 "Application",
                 None,
                 vec![
+                    self.update_row(theme, cx),
                     Self::setting_row(
                         "Device name",
                         None,

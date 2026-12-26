@@ -564,6 +564,7 @@ impl Render for Shell {
                         }),
                     )),
             )
+            .child(self.settings.read(cx).updater.clone())
     }
 }
 
