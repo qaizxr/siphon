@@ -117,6 +117,7 @@ fn version_label(version: &str) -> String {
 }
 
 pub struct SettingsPage {
+    pub(crate) updater: Entity<updates::Updater>,
     backend: crate::backend::Backend,
     saved: Prefs,
     draft: Settings,
@@ -218,7 +219,10 @@ impl SettingsPage {
             },
         );
 
+        let updater = cx.new(updates::Updater::new);
+        cx.observe(&updater, |_, _, cx| cx.notify()).detach();
         let mut page = Self {
+            updater,
             backend,
             saved,
             draft,
@@ -867,6 +871,7 @@ impl SettingsPage {
             )
     }
 }
+mod updates;
 mod views;
 impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -929,6 +934,7 @@ impl Render for SettingsPage {
                     .when(dirty || self.saved_message.is_some(), |el| {
                         el.child(
                             div()
+                                .debug_selector(|| "settings-save-bar".to_owned())
                                 .flex()
                                 .items_center()
                                 .justify_between()
