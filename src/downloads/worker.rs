@@ -112,7 +112,8 @@ async fn run_download(
     let state_path = dir.join(format!(".leach-{id}.state.json"));
 
     let url = &item.url;
-    let clients = build_clients(&adapter_ids, merge);
+    let route_clients = build_route_clients(&adapter_ids, merge);
+    let clients: Vec<reqwest::Client> = route_clients.iter().map(|r| r.client.clone()).collect();
     let probe_result = tokio::select! {
         _ = wait_for_stop(stop_rx.clone()) => return Ok(()),
         result = probe_download(&clients, url) => result,
@@ -177,10 +178,11 @@ async fn run_download(
     };
     let use_segments = probe.supports_ranges && probe.total >= MIN_MULTI_SIZE;
     let result = if use_segments {
-        download_segmented(
+        download_segmented_live(
             manager,
             id,
-            &clients,
+            &route_clients,
+            merge,
             download_url,
             &temp_path,
             &state_path,

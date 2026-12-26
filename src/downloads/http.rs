@@ -1,12 +1,12 @@
 use super::checkpoint::{ReusableChunks, chunk_len, reusable_chunks, save_checkpoint_async};
 use super::{
     CHUNK_SIZE, DownloadManager, MAX_WORKERS, SpeedMeter, StopKind, current_stop,
-    filename_from_headers, update_progress, wait_for_stop,
+    filename_from_headers, update_progress, wait_for_stop, wait_until,
 };
 use crate::{adapters, events, prefs};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     net::IpAddr,
     path::Path,
@@ -16,7 +16,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 struct RateBucket {
     tokens: f64,
@@ -28,6 +28,7 @@ async fn throttle_download(
     bytes: usize,
     stop_rx: &watch::Receiver<StopKind>,
     abort_rx: Option<&watch::Receiver<bool>>,
+    ctrl_rx: Option<&watch::Receiver<WorkerMode>>,
 ) -> bool {
     if bytes == 0 {
         return true;
@@ -80,17 +81,38 @@ async fn throttle_download(
         // Sleep in short slices so raising or clearing speed_limit_kbps takes
         // effect promptly instead of stalling workers for an old delay.
         let slice = delay.min(Duration::from_millis(200));
-        if let Some(abort) = abort_rx {
-            let mut abort = abort.clone();
-            tokio::select! {
-                _ = wait_for_stop(stop_rx.clone()) => return false,
-                _ = abort.changed() => return false,
-                _ = tokio::time::sleep(slice) => {}
+        match (abort_rx, ctrl_rx) {
+            (Some(abort), Some(ctrl)) => {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_stop(stop_rx.clone()) => return false,
+                    _ = wait_until(abort.clone(), |aborted| *aborted) => return false,
+                    _ = wait_until(ctrl.clone(), |mode| *mode == WorkerMode::Cancel) => return false,
+                    _ = tokio::time::sleep(slice) => {}
+                }
             }
-        } else {
-            tokio::select! {
-                _ = wait_for_stop(stop_rx.clone()) => return false,
-                _ = tokio::time::sleep(slice) => {}
+            (Some(abort), None) => {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_stop(stop_rx.clone()) => return false,
+                    _ = wait_until(abort.clone(), |aborted| *aborted) => return false,
+                    _ = tokio::time::sleep(slice) => {}
+                }
+            }
+            (None, Some(ctrl)) => {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_stop(stop_rx.clone()) => return false,
+                    _ = wait_until(ctrl.clone(), |mode| *mode == WorkerMode::Cancel) => return false,
+                    _ = tokio::time::sleep(slice) => {}
+                }
+            }
+            (None, None) => {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_stop(stop_rx.clone()) => return false,
+                    _ = tokio::time::sleep(slice) => {}
+                }
             }
         }
     }
@@ -192,6 +214,92 @@ fn response_range(headers: &reqwest::header::HeaderMap) -> Option<(u64, u64, u64
         .then_some((start, end, total))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum RouteTarget {
+    Default,
+    Bound(IpAddr),
+}
+
+impl RouteTarget {
+    pub(super) fn id(&self) -> String {
+        match self {
+            Self::Default => "default".to_string(),
+            Self::Bound(ip) => format!("ip:{ip}"),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct RouteClient {
+    pub(super) id: String,
+    pub(super) client: reqwest::Client,
+}
+
+fn select_route_targets(
+    all_adapters: &[adapters::Adapter],
+    enabled_adapters: &[adapters::Adapter],
+    disabled_adapters: &[String],
+    merge: bool,
+    enforce_exclusions: bool,
+) -> Vec<RouteTarget> {
+    let user_excluded = !disabled_adapters.is_empty();
+
+    // Only bind local IPv4 addresses when the user explicitly excluded an
+    // adapter or when multiple physical adapters are active for merging.
+    // On single-NIC, VPN, VM, IPv6-only, or localhost setups with no disabled
+    // adapters, let the OS default routing pick the right source interface.
+    let should_bind = merge && (user_excluded || enabled_adapters.len() > 1);
+    let mut targets = Vec::new();
+    if should_bind {
+        let mut seen = HashSet::new();
+        for adapter in enabled_adapters {
+            if let Ok(ip) = adapter.ip.parse::<IpAddr>()
+                && seen.insert(ip)
+            {
+                targets.push(RouteTarget::Bound(ip));
+            }
+        }
+    }
+    // Never silently reuse an excluded adapter when the user disabled all of them.
+    if enforce_exclusions && merge && user_excluded && !all_adapters.is_empty() {
+        return targets;
+    }
+    if targets.is_empty() {
+        targets.push(RouteTarget::Default);
+    }
+    targets
+}
+
+fn materialize_route_clients(
+    targets: &[RouteTarget],
+    cache: &mut HashMap<String, reqwest::Client>,
+) -> Vec<RouteClient> {
+    let mut out = Vec::with_capacity(targets.len());
+    let mut active_ids = HashSet::with_capacity(targets.len());
+    for target in targets {
+        let id = target.id();
+        if !active_ids.insert(id.clone()) {
+            continue;
+        }
+        let client = if let Some(existing) = cache.get(&id) {
+            existing.clone()
+        } else {
+            let built = match target {
+                RouteTarget::Default => make_client(None).unwrap_or_default(),
+                RouteTarget::Bound(ip) => match make_client(Some(*ip)) {
+                    Some(client) => client,
+                    None => continue,
+                },
+            };
+            cache.insert(id.clone(), built.clone());
+            built
+        };
+        out.push(RouteClient { id, client });
+    }
+    cache.retain(|id, _| active_ids.contains(id));
+    out
+}
+
 pub(super) fn active_adapter_ids(prefs_now: &prefs::Prefs) -> Vec<String> {
     adapters::list()
         .unwrap_or_default()
@@ -201,39 +309,150 @@ pub(super) fn active_adapter_ids(prefs_now: &prefs::Prefs) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn build_clients(adapter_ids: &[String], merge: bool) -> Vec<reqwest::Client> {
-    let mut clients = Vec::new();
+pub(super) fn build_route_clients(adapter_ids: &[String], merge: bool) -> Vec<RouteClient> {
     let prefs_now = prefs::snapshot();
     let all_adapters = adapters::list().unwrap_or_default();
-    let user_excluded = !prefs_now.disabled_adapters.is_empty();
+    let enabled_adapters: Vec<adapters::Adapter> = all_adapters
+        .iter()
+        .filter(|adapter| adapters::is_disabled(adapter, adapter_ids))
+        .cloned()
+        .collect();
+    let targets = select_route_targets(
+        &all_adapters,
+        &enabled_adapters,
+        &prefs_now.disabled_adapters,
+        merge,
+        cfg!(windows),
+    );
+    materialize_route_clients(&targets, &mut HashMap::new())
+}
 
-    // Only bind local IPv4 addresses when the user explicitly excluded an
-    // adapter or when multiple physical adapters are active for merging.
-    // On single-NIC, VPN, VM, IPv6-only, or localhost setups with no disabled
-    // adapters, let the OS default routing pick the right source interface.
-    let should_bind = merge && (user_excluded || adapter_ids.len() > 1);
-    if should_bind && !adapter_ids.is_empty() {
-        for adapter in adapters::find_by_ids(adapter_ids) {
-            if let Ok(ip) = adapter.ip.parse::<IpAddr>()
-                && let Some(client) = make_client(Some(ip))
-            {
-                clients.push(client);
+pub(super) fn build_clients(adapter_ids: &[String], merge: bool) -> Vec<reqwest::Client> {
+    build_route_clients(adapter_ids, merge)
+        .into_iter()
+        .map(|route| route.client)
+        .collect()
+}
+
+fn resolve_current_targets(merge: bool) -> Option<Vec<RouteTarget>> {
+    let prefs_now = prefs::snapshot();
+    let all_adapters = match adapters::list() {
+        Ok(list) => list,
+        Err(err) => {
+            log::warn!("Could not refresh network adapters for download rebalancing: {err}");
+            return None;
+        }
+    };
+    let enabled: Vec<adapters::Adapter> = all_adapters
+        .iter()
+        .filter(|adapter| !adapters::is_disabled(adapter, &prefs_now.disabled_adapters))
+        .cloned()
+        .collect();
+    Some(select_route_targets(
+        &all_adapters,
+        &enabled,
+        &prefs_now.disabled_adapters,
+        merge,
+        cfg!(windows),
+    ))
+}
+
+fn spawn_route_watcher<F>(
+    initial: Vec<RouteClient>,
+    resolve: F,
+    poll_interval: Duration,
+    stop_rx: watch::Receiver<StopKind>,
+    done_rx: watch::Receiver<bool>,
+) -> watch::Receiver<Vec<RouteClient>>
+where
+    F: Fn() -> Option<Vec<RouteTarget>> + Send + Sync + 'static,
+{
+    let (tx, rx) = watch::channel(initial.clone());
+    let resolve = Arc::new(resolve);
+    crate::async_rt::spawn(async move {
+        let mut events_rx = events::subscribe();
+        let mut cache: HashMap<String, reqwest::Client> = initial
+            .iter()
+            .map(|route| (route.id.clone(), route.client.clone()))
+            .collect();
+        let mut last_target_ids: Vec<String> =
+            initial.iter().map(|route| route.id.clone()).collect();
+        let mut last_sent_ids = last_target_ids.clone();
+        let mut poll =
+            tokio::time::interval_at(tokio::time::Instant::now() + poll_interval, poll_interval);
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        let mut check_now = true;
+        loop {
+            if check_now {
+                check_now = false;
+                if current_stop(&stop_rx) != StopKind::Running || *done_rx.borrow() {
+                    break;
+                }
+                let resolver = resolve.clone();
+                let resolved = tokio::task::spawn_blocking(move || resolver()).await;
+                if current_stop(&stop_rx) != StopKind::Running || *done_rx.borrow() {
+                    break;
+                }
+                if let Ok(Some(targets)) = resolved {
+                    let mut seen = HashSet::with_capacity(targets.len());
+                    let next_target_ids: Vec<String> = targets
+                        .iter()
+                        .map(RouteTarget::id)
+                        .filter(|id| seen.insert(id.clone()))
+                        .collect();
+                    if next_target_ids != last_target_ids {
+                        last_target_ids = next_target_ids;
+                        let next_clients = materialize_route_clients(&targets, &mut cache);
+                        let next_sent_ids: Vec<String> =
+                            next_clients.iter().map(|route| route.id.clone()).collect();
+                        if next_sent_ids != last_sent_ids {
+                            last_sent_ids = next_sent_ids;
+                            if tx.send(next_clients).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            tokio::select! {
+                biased;
+                _ = wait_for_stop(stop_rx.clone()) => break,
+                _ = wait_until(done_rx.clone(), |done| *done) => break,
+                _ = tx.closed() => break,
+                event = events_rx.recv() => {
+                    match event {
+                        Ok(("prefs-updated" | "adapters-updated", _))
+                        | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            check_now = true;
+                        }
+                        Ok(_) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = poll.tick() => {
+                    check_now = true;
+                }
             }
         }
-    }
-    // Never silently reuse an excluded adapter when the user disabled all of them.
-    if cfg!(windows) && merge && user_excluded && !all_adapters.is_empty() {
-        return clients;
-    }
-    if clients.is_empty()
-        && let Some(default_client) = make_client(None)
-    {
-        clients.push(default_client);
-    }
-    if clients.is_empty() {
-        clients.push(reqwest::Client::new());
-    }
-    clients
+    });
+    rx
+}
+
+fn spawn_system_route_watcher(
+    initial: Vec<RouteClient>,
+    merge: bool,
+    stop_rx: watch::Receiver<StopKind>,
+    done_rx: watch::Receiver<bool>,
+) -> watch::Receiver<Vec<RouteClient>> {
+    spawn_route_watcher(
+        initial,
+        move || resolve_current_targets(merge),
+        Duration::from_secs(1),
+        stop_rx,
+        done_rx,
+    )
 }
 
 fn make_client(local_ip: Option<IpAddr>) -> Option<reqwest::Client> {
@@ -419,6 +638,318 @@ fn write_at(file: &File, buf: &[u8], offset: u64) -> std::io::Result<usize> {
     file.write_at(buf, offset)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerMode {
+    Run,
+    Drain,
+    Cancel,
+}
+
+struct WorkerSlot {
+    worker_id: u64,
+    ctrl_tx: watch::Sender<WorkerMode>,
+    mode: WorkerMode,
+}
+
+#[derive(Default)]
+struct ChunkFailures {
+    per_route: HashMap<String, usize>,
+}
+
+struct SegmentQueueState {
+    pending: BTreeSet<u64>,
+    in_flight: HashSet<u64>,
+    active_routes: HashSet<String>,
+    failures: HashMap<u64, ChunkFailures>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClaimResult {
+    Claimed(u64),
+    Wait,
+    Done,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FailureOutcome {
+    Retry,
+    Retired,
+    Exhausted,
+}
+
+struct SegmentQueue {
+    state: Mutex<SegmentQueueState>,
+    notify: Notify,
+}
+
+impl SegmentQueue {
+    fn new(chunk_count: u64, completed: &HashSet<u64>) -> Self {
+        let pending = (0..chunk_count)
+            .filter(|index| !completed.contains(index))
+            .collect();
+        Self {
+            state: Mutex::new(SegmentQueueState {
+                pending,
+                in_flight: HashSet::new(),
+                active_routes: HashSet::new(),
+                failures: HashMap::new(),
+            }),
+            notify: Notify::new(),
+        }
+    }
+
+    fn set_active_routes(&self, routes: &HashSet<String>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.active_routes = routes.clone();
+        // Prune failure history for removed routes so stale failures from a
+        // dropped adapter never poison the retry budget of healthy adapters.
+        state.failures.retain(|_, failures| {
+            failures
+                .per_route
+                .retain(|route_id, _| routes.contains(route_id));
+            !failures.per_route.is_empty()
+        });
+        drop(state);
+        self.notify.notify_waiters();
+    }
+
+    fn is_route_active(&self, route_id: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_routes
+            .contains(route_id)
+    }
+
+    fn is_complete(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending.is_empty() && state.in_flight.is_empty()
+    }
+
+    fn try_claim(&self, route_id: &str) -> ClaimResult {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.pending.is_empty() && state.in_flight.is_empty() {
+            return ClaimResult::Done;
+        }
+        if state.pending.is_empty()
+            || state.active_routes.is_empty()
+            || !state.active_routes.contains(route_id)
+        {
+            return ClaimResult::Wait;
+        }
+
+        // Prefer the lowest-index pending chunk that has not failed on this route.
+        if let Some(&index) = state.pending.iter().find(|&&idx| {
+            state
+                .failures
+                .get(&idx)
+                .is_none_or(|f| !f.per_route.contains_key(route_id))
+        }) {
+            state.pending.remove(&index);
+            state.in_flight.insert(index);
+            return ClaimResult::Claimed(index);
+        }
+
+        // Only retry a chunk on a route that already failed it when every
+        // currently active route has already attempted and failed it.
+        if let Some(&index) = state.pending.iter().find(|&&idx| {
+            let failed = state.failures.get(&idx);
+            state
+                .active_routes
+                .iter()
+                .all(|active| failed.is_some_and(|f| f.per_route.contains_key(active)))
+        }) {
+            state.pending.remove(&index);
+            state.in_flight.insert(index);
+            return ClaimResult::Claimed(index);
+        }
+
+        ClaimResult::Wait
+    }
+
+    fn mark_completed(&self, index: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.in_flight.remove(&index);
+        state.failures.remove(&index);
+        let done = state.pending.is_empty() && state.in_flight.is_empty();
+        drop(state);
+        if done {
+            self.notify.notify_waiters();
+        }
+    }
+
+    fn requeue_without_failure(&self, index: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.in_flight.remove(&index) {
+            state.pending.insert(index);
+        }
+        drop(state);
+        self.notify.notify_waiters();
+    }
+
+    fn record_failure(&self, index: u64, route_id: &str) -> FailureOutcome {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *guard;
+        state.in_flight.remove(&index);
+
+        // If this route was already retired, hand the chunk back cleanly
+        // without poisoning retry budgets for healthy adapters.
+        if !state.active_routes.contains(route_id) {
+            state.pending.insert(index);
+            drop(guard);
+            self.notify.notify_waiters();
+            return FailureOutcome::Retired;
+        }
+
+        let entry = state.failures.entry(index).or_default();
+        *entry.per_route.entry(route_id.to_owned()).or_insert(0) += 1;
+
+        let active_count = state.active_routes.len();
+        let max_attempts = active_count + 1;
+        let active_failures: usize = state
+            .active_routes
+            .iter()
+            .map(|active| entry.per_route.get(active).copied().unwrap_or(0))
+            .sum();
+        let all_active_failed = active_count > 0
+            && state
+                .active_routes
+                .iter()
+                .all(|active| entry.per_route.get(active).copied().unwrap_or(0) > 0);
+        let exhausted = all_active_failed && active_failures >= max_attempts;
+
+        state.pending.insert(index);
+        drop(guard);
+        self.notify.notify_waiters();
+        if exhausted {
+            FailureOutcome::Exhausted
+        } else {
+            FailureOutcome::Retry
+        }
+    }
+}
+
+struct ChunkClaim<'a> {
+    queue: &'a SegmentQueue,
+    index: u64,
+    active: bool,
+}
+
+impl<'a> ChunkClaim<'a> {
+    fn new(queue: &'a SegmentQueue, index: u64) -> Self {
+        Self {
+            queue,
+            index,
+            active: true,
+        }
+    }
+
+    fn complete(mut self) {
+        self.active = false;
+        self.queue.mark_completed(self.index);
+    }
+
+    fn fail(mut self, route_id: &str) -> FailureOutcome {
+        self.active = false;
+        self.queue.record_failure(self.index, route_id)
+    }
+}
+
+impl Drop for ChunkClaim<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.queue.requeue_without_failure(self.index);
+        }
+    }
+}
+
+struct ActiveBytes<'a> {
+    counter: &'a AtomicU64,
+    added: u64,
+    committed: bool,
+}
+
+impl<'a> ActiveBytes<'a> {
+    fn new(counter: &'a AtomicU64) -> Self {
+        Self {
+            counter,
+            added: 0,
+            committed: false,
+        }
+    }
+
+    fn add(&mut self, bytes: u64) {
+        self.counter.fetch_add(bytes, Ordering::Relaxed);
+        self.added += bytes;
+    }
+
+    fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for ActiveBytes<'_> {
+    fn drop(&mut self) {
+        if !self.committed && self.added > 0 {
+            self.counter.fetch_sub(self.added, Ordering::Relaxed);
+        }
+    }
+}
+
+fn remove_worker_slot(
+    route_workers: &mut HashMap<String, Vec<WorkerSlot>>,
+    route_id: &str,
+    worker_id: u64,
+) {
+    if let Some(slots) = route_workers.get_mut(route_id) {
+        slots.retain(|slot| slot.worker_id != worker_id);
+        if slots.is_empty() {
+            route_workers.remove(route_id);
+        }
+    }
+}
+
+type WorkerJoinResult = (u64, String, Result<(), String>);
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn download_segmented_live(
+    manager: &DownloadManager,
+    id: &str,
+    initial_routes: &[RouteClient],
+    merge: bool,
+    url: &str,
+    temp_path: &Path,
+    state_path: &Path,
+    etag: Option<&str>,
+    total: u64,
+    stop_rx: &mut watch::Receiver<StopKind>,
+) -> Result<(), String> {
+    const EMPTY_ROUTES_GRACE: Duration = Duration::from_secs(30);
+    let (done_tx, done_rx) = watch::channel(false);
+    let routes_rx = if merge {
+        spawn_system_route_watcher(initial_routes.to_vec(), true, stop_rx.clone(), done_rx)
+    } else {
+        let (_tx, rx) = watch::channel(initial_routes.to_vec());
+        rx
+    };
+    let result = download_segmented_with_routes(
+        manager,
+        id,
+        routes_rx,
+        url,
+        temp_path,
+        state_path,
+        etag,
+        total,
+        stop_rx,
+        EMPTY_ROUTES_GRACE,
+    )
+    .await;
+    let _ = done_tx.send(true);
+    result
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn download_segmented(
     manager: &DownloadManager,
@@ -429,11 +960,54 @@ pub(super) async fn download_segmented(
     state_path: &Path,
     etag: Option<&str>,
     total: u64,
-
     stop_rx: &mut watch::Receiver<StopKind>,
+) -> Result<(), String> {
+    let initial: Vec<RouteClient> = clients
+        .iter()
+        .enumerate()
+        .map(|(i, client)| RouteClient {
+            id: format!("static-{i}"),
+            client: client.clone(),
+        })
+        .collect();
+    let (_tx, rx) = watch::channel(initial);
+    drop(_tx);
+    download_segmented_with_routes(
+        manager,
+        id,
+        rx,
+        url,
+        temp_path,
+        state_path,
+        etag,
+        total,
+        stop_rx,
+        Duration::ZERO,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_segmented_with_routes(
+    manager: &DownloadManager,
+    id: &str,
+    mut routes_rx: watch::Receiver<Vec<RouteClient>>,
+    url: &str,
+    temp_path: &Path,
+    state_path: &Path,
+    etag: Option<&str>,
+    total: u64,
+    stop_rx: &mut watch::Receiver<StopKind>,
+    empty_routes_grace: Duration,
 ) -> Result<(), String> {
     let chunk_size = CHUNK_SIZE;
     let chunk_count = total.div_ceil(chunk_size);
+    let initial_routes = routes_rx.borrow_and_update().clone();
+    let initial_clients: Vec<reqwest::Client> = initial_routes
+        .iter()
+        .map(|route| route.client.clone())
+        .collect();
+
     let (completed, allow_untagged) = match reusable_chunks(temp_path, state_path, etag, total) {
         ReusableChunks::None => (HashSet::new(), false),
         ReusableChunks::Reuse {
@@ -441,10 +1015,17 @@ pub(super) async fn download_segmented(
             allow_untagged,
         } => (completed, allow_untagged),
         ReusableChunks::VerifyUntagged(candidate) => {
-            if !clients.is_empty()
-                && verify_chunk_sample(clients, url, temp_path, total, chunk_size, &candidate)
-                    .await
-                    .is_ok()
+            if !initial_clients.is_empty()
+                && verify_chunk_sample(
+                    &initial_clients,
+                    url,
+                    temp_path,
+                    total,
+                    chunk_size,
+                    &candidate,
+                )
+                .await
+                .is_ok()
             {
                 (candidate, true)
             } else {
@@ -466,7 +1047,7 @@ pub(super) async fn download_segmented(
     }
     let file = Arc::new(file);
 
-    let queue = Arc::new(Mutex::new(0..chunk_count));
+    let queue = Arc::new(SegmentQueue::new(chunk_count, &completed));
     let completed_bytes: u64 = completed
         .iter()
         .map(|index| chunk_len(*index, total, chunk_size))
@@ -475,46 +1056,198 @@ pub(super) async fn download_segmented(
     let completed_chunks = Arc::new(Mutex::new(completed));
     let downloaded = Arc::new(AtomicU64::new(completed_bytes));
 
-    let worker_count = (clients.len() * 6).min(MAX_WORKERS).max(clients.len());
     let (abort_tx, abort_rx) = watch::channel(false);
-    let mut handles = FuturesUnordered::new();
-    for worker_index in 0..worker_count {
-        let clients = clients.to_vec();
-        let url = url.to_string();
-        let file = file.clone();
-        let queue = queue.clone();
-        let completed_chunks = completed_chunks.clone();
-        let downloaded = downloaded.clone();
-        let etag = etag.map(str::to_owned);
-        let mut worker_stop = stop_rx.clone();
-        let abort_rx = abort_rx.clone();
-        handles.push(crate::async_rt::spawn(async move {
-            worker_loop(
-                worker_index,
-                &clients,
-                &url,
-                &file,
-                &queue,
-                &completed_chunks,
-                &downloaded,
-                etag.as_deref(),
-                total,
-                chunk_size,
-                &mut worker_stop,
-                abort_rx,
-            )
-            .await
-        }));
+    let mut handles: FuturesUnordered<tokio::task::JoinHandle<WorkerJoinResult>> =
+        FuturesUnordered::new();
+    let mut route_workers: HashMap<String, Vec<WorkerSlot>> = HashMap::new();
+    let mut next_worker_id = 0u64;
+    let mut active_route_count = 0usize;
+    let mut empty_routes_since: Option<Instant> = None;
+    let mut routes_closed = routes_rx.has_changed().is_err();
+
+    let mut rebalance =
+        |next_routes: Vec<RouteClient>,
+         route_workers: &mut HashMap<String, Vec<WorkerSlot>>,
+         handles: &mut FuturesUnordered<tokio::task::JoinHandle<WorkerJoinResult>>,
+         active_route_count: &mut usize,
+         empty_routes_since: &mut Option<Instant>| {
+            let mut seen = HashSet::with_capacity(next_routes.len());
+            let deduped: Vec<RouteClient> = next_routes
+                .into_iter()
+                .filter(|route| seen.insert(route.id.clone()))
+                .collect();
+            let next_ids: HashSet<String> = deduped.iter().map(|route| route.id.clone()).collect();
+
+            // Update active route membership before cancelling retired workers so
+            // any concurrent socket errors on dying routes are treated as retired.
+            queue.set_active_routes(&next_ids);
+
+            for (route_id, slots) in route_workers.iter_mut() {
+                if !next_ids.contains(route_id) {
+                    for slot in slots.iter_mut() {
+                        if slot.mode != WorkerMode::Cancel {
+                            slot.mode = WorkerMode::Cancel;
+                            slot.ctrl_tx.send_replace(WorkerMode::Cancel);
+                        }
+                    }
+                }
+            }
+
+            *active_route_count = deduped.len();
+            if deduped.is_empty() {
+                if empty_routes_since.is_none() {
+                    *empty_routes_since = Some(Instant::now());
+                }
+                return;
+            }
+            *empty_routes_since = None;
+
+            let n = deduped.len();
+            let total_target = (n * 6).min(MAX_WORKERS).max(n);
+            let base = total_target / n;
+            let extra = total_target % n;
+
+            for (idx, route) in deduped.into_iter().enumerate() {
+                let target = base + usize::from(idx < extra);
+                let slots = route_workers.entry(route.id.clone()).or_default();
+                let mut running = slots
+                    .iter()
+                    .filter(|slot| slot.mode == WorkerMode::Run)
+                    .count();
+
+                if running < target {
+                    // Always spawn fresh workers rather than reviving Drain slots:
+                    // a Drain worker may have already exited before its JoinHandle
+                    // is polled, so reviving it could permanently under-staff the route.
+                    while running < target {
+                        let worker_id = next_worker_id;
+                        next_worker_id += 1;
+                        let (ctrl_tx, ctrl_rx) = watch::channel(WorkerMode::Run);
+                        let route_id = route.id.clone();
+                        let client = route.client.clone();
+                        let url = url.to_string();
+                        let file = file.clone();
+                        let queue = queue.clone();
+                        let completed_chunks = completed_chunks.clone();
+                        let downloaded = downloaded.clone();
+                        let etag = etag.map(str::to_owned);
+                        let mut worker_stop = stop_rx.clone();
+                        let worker_abort = abort_rx.clone();
+                        handles.push(crate::async_rt::spawn(async move {
+                            let result = worker_loop(
+                                &route_id,
+                                &client,
+                                &url,
+                                &file,
+                                &queue,
+                                &completed_chunks,
+                                &downloaded,
+                                etag.as_deref(),
+                                total,
+                                chunk_size,
+                                &mut worker_stop,
+                                worker_abort,
+                                ctrl_rx,
+                            )
+                            .await;
+                            (worker_id, route_id, result)
+                        }));
+                        slots.push(WorkerSlot {
+                            worker_id,
+                            ctrl_tx,
+                            mode: WorkerMode::Run,
+                        });
+                        running += 1;
+                    }
+                } else if running > target {
+                    let mut to_drain = running - target;
+                    for slot in slots.iter_mut().rev() {
+                        if to_drain == 0 {
+                            break;
+                        }
+                        if slot.mode == WorkerMode::Run {
+                            slot.mode = WorkerMode::Drain;
+                            slot.ctrl_tx.send_replace(WorkerMode::Drain);
+                            to_drain -= 1;
+                        }
+                    }
+                }
+            }
+            queue.notify.notify_waiters();
+        };
+
+    if !queue.is_complete() {
+        rebalance(
+            initial_routes,
+            &mut route_workers,
+            &mut handles,
+            &mut active_route_count,
+            &mut empty_routes_since,
+        );
     }
 
     let mut last_checkpoint = Instant::now();
     let start = Instant::now();
     let mut meter = SpeedMeter::new(completed_bytes);
     let mut worker_error: Option<String> = None;
+    let mut tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_millis(300),
+        Duration::from_millis(300),
+    );
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    while !handles.is_empty() {
+    loop {
+        let stop_now = current_stop(stop_rx);
+        if stop_now != StopKind::Running || worker_error.is_some() || queue.is_complete() {
+            if handles.is_empty() {
+                break;
+            }
+        } else if active_route_count == 0 {
+            let expired =
+                empty_routes_since.is_some_and(|since| since.elapsed() >= empty_routes_grace);
+            if routes_closed || expired {
+                worker_error = Some("Enable a connected adapter in Networks".to_string());
+                let _ = abort_tx.send(true);
+                if handles.is_empty() {
+                    break;
+                }
+            }
+        } else if handles.is_empty() {
+            worker_error = Some("Download ended before all segments were received".to_string());
+            let _ = abort_tx.send(true);
+            break;
+        }
+
+        let draining =
+            stop_now != StopKind::Running || worker_error.is_some() || queue.is_complete();
+        let empty_deadline = if !draining && active_route_count == 0 && !routes_closed {
+            empty_routes_since
+                .map(|since| tokio::time::Instant::from_std(since + empty_routes_grace))
+        } else {
+            None
+        };
+
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_millis(300)) => {
+            _ = wait_for_stop(stop_rx.clone()), if stop_now == StopKind::Running => {}
+            _ = async { tokio::time::sleep_until(empty_deadline.unwrap()).await }, if empty_deadline.is_some() => {}
+            changed = routes_rx.changed(), if !draining && !routes_closed => {
+                match changed {
+                    Ok(()) => {
+                        let next_routes = routes_rx.borrow_and_update().clone();
+                        rebalance(
+                            next_routes,
+                            &mut route_workers,
+                            &mut handles,
+                            &mut active_route_count,
+                            &mut empty_routes_since,
+                        );
+                    }
+                    Err(_) => {
+                        routes_closed = true;
+                    }
+                }
+            }
+            _ = tick.tick(), if !draining => {
                 let bytes = downloaded.load(Ordering::Relaxed);
                 let now = Instant::now();
                 if now.duration_since(last_checkpoint) >= Duration::from_secs(3) {
@@ -537,10 +1270,16 @@ pub(super) async fn download_segmented(
                 });
                 events::emit("downloads-updated", ());
             }
-            Some(result) = handles.next() => {
+            Some(result) = handles.next(), if !handles.is_empty() => {
                 let error = match result {
-                    Ok(Ok(())) => continue,
-                    Ok(Err(err)) => err,
+                    Ok((worker_id, route_id, Ok(()))) => {
+                        remove_worker_slot(&mut route_workers, &route_id, worker_id);
+                        continue;
+                    }
+                    Ok((worker_id, route_id, Err(err))) => {
+                        remove_worker_slot(&mut route_workers, &route_id, worker_id);
+                        err
+                    }
                     Err(err) => format!("Download worker stopped: {err}"),
                 };
                 if worker_error.is_none() {
@@ -550,6 +1289,7 @@ pub(super) async fn download_segmented(
             }
         }
     }
+
     // Drain every worker before pause, retry or removal can reuse the file.
     if current_stop(stop_rx) != StopKind::Remove {
         save_checkpoint_async(
@@ -626,196 +1366,251 @@ pub(super) async fn download_segmented(
 
 #[allow(clippy::too_many_arguments)]
 async fn worker_loop(
-    worker_index: usize,
-    clients: &[reqwest::Client],
+    route_id: &str,
+    client: &reqwest::Client,
     url: &str,
     file: &Arc<File>,
-    queue: &Mutex<std::ops::Range<u64>>,
+    queue: &SegmentQueue,
     completed: &Arc<Mutex<HashSet<u64>>>,
     downloaded: &Arc<AtomicU64>,
     etag: Option<&str>,
     total: u64,
     chunk_size: u64,
     stop_rx: &mut watch::Receiver<StopKind>,
-    mut abort_rx: watch::Receiver<bool>,
+    abort_rx: watch::Receiver<bool>,
+    ctrl_rx: watch::Receiver<WorkerMode>,
 ) -> Result<(), String> {
+    let mut consecutive_failures = 0u32;
+
     loop {
-        if current_stop(stop_rx) != StopKind::Running || *abort_rx.borrow() {
+        if current_stop(stop_rx) != StopKind::Running
+            || *abort_rx.borrow()
+            || *ctrl_rx.borrow() != WorkerMode::Run
+        {
             return Ok(());
         }
-        let next_index = { queue.lock().unwrap_or_else(|e| e.into_inner()).next() };
-        let Some(index) = next_index else {
-            return Ok(());
+
+        // Register for queue wakeups before checking state to avoid missed
+        // notifications if another worker re-queues a range concurrently.
+        let notified = queue.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let index = match queue.try_claim(route_id) {
+            ClaimResult::Claimed(index) => index,
+            ClaimResult::Done => return Ok(()),
+            ClaimResult::Wait => {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_stop(stop_rx.clone()) => return Ok(()),
+                    _ = wait_until(abort_rx.clone(), |aborted| *aborted) => return Ok(()),
+                    _ = wait_until(ctrl_rx.clone(), |mode| *mode != WorkerMode::Run) => return Ok(()),
+                    _ = &mut notified => continue,
+                }
+            }
         };
+
+        let claim = ChunkClaim::new(queue, index);
         if completed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(&index)
         {
+            claim.complete();
             continue;
         }
+
         let start = index * chunk_size;
         let end = (start + chunk_len(index, total, chunk_size) - 1).min(total - 1);
         let expected = end - start + 1;
 
-        let mut attempt = 0usize;
-        let mut last_error = String::new();
-        while attempt < clients.len() + 1 {
-            if attempt > 0 {
-                let backoff_ms = (200u64 << (attempt - 1).min(4)).min(2000);
+        let is_cancelled = || {
+            current_stop(stop_rx) != StopKind::Running
+                || *abort_rx.borrow()
+                || *ctrl_rx.borrow() == WorkerMode::Cancel
+        };
+
+        let mut request = client
+            .get(url)
+            .header(reqwest::header::RANGE, format!("bytes={start}-{end}"));
+        if let Some(tag) = etag {
+            request = request.header(reqwest::header::IF_RANGE, tag);
+        }
+
+        let send_future = request.send();
+        let response = tokio::select! {
+            biased;
+            _ = wait_for_stop(stop_rx.clone()) => return Ok(()),
+            _ = wait_until(abort_rx.clone(), |aborted| *aborted) => return Ok(()),
+            _ = wait_until(ctrl_rx.clone(), |mode| *mode == WorkerMode::Cancel) => return Ok(()),
+            result = send_future => result,
+        };
+
+        let failure_err: Option<String> = match response {
+            Err(err) => Some(format!("Network error: {err}")),
+            Ok(response) => {
+                if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                    Some(format!(
+                        "Server rejected range request ({})",
+                        response.status()
+                    ))
+                } else if has_unsupported_encoding(response.headers()) {
+                    if is_cancelled() || !queue.is_route_active(route_id) {
+                        return Ok(());
+                    }
+                    return Err(
+                        "Server sent compressed data for a byte range, which would corrupt the file."
+                            .to_string(),
+                    );
+                } else if let Some(expected_tag) = etag
+                    && let Some(resp_tag) = response
+                        .headers()
+                        .get(reqwest::header::ETAG)
+                        .and_then(|v| v.to_str().ok())
+                    && resp_tag != expected_tag
+                {
+                    if is_cancelled() || !queue.is_route_active(route_id) {
+                        return Ok(());
+                    }
+                    return Err(
+                        "The file changed on the server while downloading. Restart or update the link."
+                            .to_string(),
+                    );
+                } else if response_range(response.headers()) != Some((start, end, total)) {
+                    Some("Server returned a mismatched byte range".to_string())
+                } else {
+                    let mut stream = response.bytes_stream();
+                    let mut offset = start;
+                    let mut received = 0u64;
+                    let mut active_bytes = ActiveBytes::new(downloaded);
+                    let mut failed: Option<String> = None;
+                    let mut cancelled = false;
+                    const WRITE_BATCH_BYTES: usize = 256 * 1024;
+                    let mut write_buf = Vec::with_capacity(WRITE_BATCH_BYTES);
+                    let mut write_offset = start;
+                    let flush_buf = |file: &Arc<File>, buf: &mut Vec<u8>, off: &mut u64| {
+                        let data = std::mem::replace(buf, Vec::with_capacity(WRITE_BATCH_BYTES));
+                        let file_clone = file.clone();
+                        let pos = *off;
+                        *off += data.len() as u64;
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                write_at_all(&file_clone, &data, pos)
+                            })
+                            .await
+                            .map_err(|e| format!("Disk write failed: {e}"))?
+                            .map_err(|e| format!("Disk write failed: {e}"))
+                        }
+                    };
+
+                    loop {
+                        let next = tokio::select! {
+                            biased;
+                            _ = wait_for_stop(stop_rx.clone()) => {
+                                cancelled = true;
+                                break;
+                            }
+                            _ = wait_until(abort_rx.clone(), |aborted| *aborted) => {
+                                cancelled = true;
+                                break;
+                            }
+                            _ = wait_until(ctrl_rx.clone(), |mode| *mode == WorkerMode::Cancel) => {
+                                cancelled = true;
+                                break;
+                            }
+                            item = stream.next() => item,
+                        };
+                        match next {
+                            Some(Ok(bytes)) => {
+                                if bytes.is_empty() {
+                                    continue;
+                                }
+                                if received + bytes.len() as u64 > expected {
+                                    failed =
+                                        Some("Server sent more data than requested".to_string());
+                                    break;
+                                }
+                                write_buf.extend_from_slice(&bytes);
+                                offset += bytes.len() as u64;
+                                received += bytes.len() as u64;
+                                active_bytes.add(bytes.len() as u64);
+                                if !throttle_download(
+                                    bytes.len(),
+                                    stop_rx,
+                                    Some(&abort_rx),
+                                    Some(&ctrl_rx),
+                                )
+                                .await
+                                {
+                                    cancelled = true;
+                                    break;
+                                }
+                                if write_buf.len() >= WRITE_BATCH_BYTES
+                                    && let Err(err) =
+                                        flush_buf(file, &mut write_buf, &mut write_offset).await
+                                {
+                                    failed = Some(err);
+                                    break;
+                                }
+                            }
+                            Some(Err(err)) => {
+                                failed = Some(format!("Connection interrupted: {err}"));
+                                break;
+                            }
+                            None => break,
+                        }
+                    }
+
+                    if cancelled {
+                        return Ok(());
+                    }
+
+                    if failed.is_none()
+                        && !write_buf.is_empty()
+                        && let Err(err) = flush_buf(file, &mut write_buf, &mut write_offset).await
+                    {
+                        failed = Some(err);
+                    }
+                    debug_assert!(failed.is_some() || offset == start + received);
+
+                    if let Some(err) = failed {
+                        Some(err)
+                    } else if received != expected {
+                        Some(format!(
+                            "Incomplete segment ({received} of {expected} bytes)"
+                        ))
+                    } else {
+                        completed
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(index);
+                        active_bytes.commit();
+                        claim.complete();
+                        consecutive_failures = 0;
+                        continue;
+                    }
+                }
+            }
+        };
+
+        let err = failure_err.unwrap_or_else(|| "Could not download segment".to_string());
+        if is_cancelled() {
+            return Ok(());
+        }
+
+        match claim.fail(route_id) {
+            FailureOutcome::Retired => return Ok(()),
+            FailureOutcome::Exhausted => return Err(err),
+            FailureOutcome::Retry => {
+                let backoff_ms = (200u64 << consecutive_failures.min(4)).min(2000);
+                consecutive_failures = consecutive_failures.saturating_add(1);
                 tokio::select! {
+                    biased;
                     _ = wait_for_stop(stop_rx.clone()) => return Ok(()),
-                    _ = abort_rx.changed() => return Ok(()),
+                    _ = wait_until(abort_rx.clone(), |aborted| *aborted) => return Ok(()),
+                    _ = wait_until(ctrl_rx.clone(), |mode| *mode != WorkerMode::Run) => return Ok(()),
                     _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
                 }
-            }
-            if current_stop(stop_rx) != StopKind::Running || *abort_rx.borrow() {
-                return Ok(());
-            }
-            let client = &clients[(worker_index + attempt) % clients.len()];
-            attempt += 1;
-
-            let mut request = client
-                .get(url)
-                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"));
-            if let Some(tag) = etag {
-                request = request.header(reqwest::header::IF_RANGE, tag);
-            }
-            let send_future = request.send();
-            let response = tokio::select! {
-                _ = wait_for_stop(stop_rx.clone()) => return Ok(()),
-                _ = abort_rx.changed() => return Ok(()),
-                result = send_future => result,
-            };
-            let response = match response {
-                Ok(response) => response,
-                Err(err) => {
-                    last_error = format!("Network error: {err}");
-                    continue;
-                }
-            };
-            if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-                last_error = format!("Server rejected range request ({})", response.status());
-                continue;
-            }
-            if has_unsupported_encoding(response.headers()) {
-                return Err(
-                    "Server sent compressed data for a byte range, which would corrupt the file."
-                        .to_string(),
-                );
-            }
-            if let Some(expected_tag) = etag
-                && let Some(resp_tag) = response
-                    .headers()
-                    .get(reqwest::header::ETAG)
-                    .and_then(|v| v.to_str().ok())
-                && resp_tag != expected_tag
-            {
-                return Err(
-                    "The file changed on the server while downloading. Restart or update the link."
-                        .to_string(),
-                );
-            }
-
-            if response_range(response.headers()) != Some((start, end, total)) {
-                last_error = "Server returned a mismatched byte range".to_string();
-                continue;
-            }
-            let mut stream = response.bytes_stream();
-            let mut offset = start;
-            let mut received = 0u64;
-            let mut failed: Option<String> = None;
-            const WRITE_BATCH_BYTES: usize = 256 * 1024;
-            let mut write_buf = Vec::with_capacity(WRITE_BATCH_BYTES);
-            let mut write_offset = start;
-            let flush_buf = |file: &Arc<File>, buf: &mut Vec<u8>, off: &mut u64| {
-                let data = std::mem::replace(buf, Vec::with_capacity(WRITE_BATCH_BYTES));
-                let file_clone = file.clone();
-                let pos = *off;
-                *off += data.len() as u64;
-                async move {
-                    tokio::task::spawn_blocking(move || write_at_all(&file_clone, &data, pos))
-                        .await
-                        .map_err(|e| format!("Disk write failed: {e}"))?
-                        .map_err(|e| format!("Disk write failed: {e}"))
-                }
-            };
-            loop {
-                let next = tokio::select! {
-                    _ = wait_for_stop(stop_rx.clone()) => return Ok(()),
-                    _ = abort_rx.changed() => return Ok(()),
-                    item = stream.next() => item,
-                };
-                match next {
-                    Some(Ok(bytes)) => {
-                        if bytes.is_empty() {
-                            continue;
-                        }
-                        if received + bytes.len() as u64 > expected {
-                            failed = Some("Server sent more data than requested".to_string());
-                            downloaded.fetch_sub(received, Ordering::Relaxed);
-                            break;
-                        }
-                        write_buf.extend_from_slice(&bytes);
-                        offset += bytes.len() as u64;
-                        received += bytes.len() as u64;
-                        downloaded.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                        if !throttle_download(bytes.len(), stop_rx, Some(&abort_rx)).await {
-                            return Ok(());
-                        }
-                        if write_buf.len() >= WRITE_BATCH_BYTES
-                            && let Err(err) =
-                                flush_buf(file, &mut write_buf, &mut write_offset).await
-                        {
-                            failed = Some(err);
-                            downloaded.fetch_sub(received, Ordering::Relaxed);
-                            break;
-                        }
-                    }
-                    Some(Err(err)) => {
-                        downloaded.fetch_sub(received, Ordering::Relaxed);
-                        failed = Some(format!("Connection interrupted: {err}"));
-                        break;
-                    }
-                    None => break,
-                }
-            }
-            if failed.is_none()
-                && !write_buf.is_empty()
-                && let Err(err) = flush_buf(file, &mut write_buf, &mut write_offset).await
-            {
-                failed = Some(err);
-                downloaded.fetch_sub(received, Ordering::Relaxed);
-            }
-            debug_assert!(failed.is_some() || offset == start + received);
-
-            if let Some(err) = failed {
-                last_error = err;
-                continue;
-            }
-            if received != expected {
-                downloaded.fetch_sub(received, Ordering::Relaxed);
-                last_error = format!("Incomplete segment ({received} of {expected} bytes)");
-                continue;
-            }
-
-            completed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(index);
-            break;
-        }
-        if attempt > clients.len() {
-            let done = completed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(&index);
-            if !done {
-                return Err(if last_error.is_empty() {
-                    "Could not download segment".to_string()
-                } else {
-                    last_error
-                });
             }
         }
     }
@@ -878,7 +1673,7 @@ pub(super) async fn download_single(
                         .await
                         .map_err(|e| format!("Disk write failed: {e}"))?;
                     downloaded += bytes.len() as u64;
-                    if !throttle_download(bytes.len(), stop_rx, None).await {
+                    if !throttle_download(bytes.len(), stop_rx, None, None).await {
                         drop(file);
                         let _ = fs::remove_file(temp_path);
                         return Ok(());
