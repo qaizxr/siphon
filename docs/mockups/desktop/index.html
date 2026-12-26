@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Siphon Desktop — flat workspace mockups</title>
+    <style>
+      :root {
+        --ink: var(--foreground, #ededed);
+        --dim: var(--muted-foreground, #a3a3a3);
+        --hair: var(--border, rgba(128, 128, 128, 0.24));
+        --accent: #53b7ff;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: auto;
+        height: auto;
+        background: transparent;
+      }
+      body {
+        color: var(--ink);
+        font-family: var(--font-sans, 'Inter', 'Segoe UI', system-ui, sans-serif);
+        font-size: 13px;
+        line-height: 1.45;
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      .head {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .eyebrow {
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: var(--accent);
+      }
+      h1 {
+        margin: 0;
+        font-size: 24px;
+        line-height: 1.15;
+        font-weight: 600;
+        letter-spacing: -0.03em;
+      }
+      .lede {
+        margin: 0;
+        max-width: 640px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--dim);
+      }
+      .principles {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 14px;
+        margin-top: 4px;
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--dim);
+      }
+      .palette {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 12px;
+        margin-top: 2px;
+        font-size: 10.5px;
+        color: var(--dim);
+      }
+      .palette .label {
+        margin-right: 2px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      .sw {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+        font-size: 10px;
+        color: var(--dim);
+      }
+      .sw b {
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        border: 1px solid var(--hair);
+        display: inline-block;
+      }
+      figure {
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        min-width: 0;
+      }
+      figure img {
+        width: 100%;
+        height: auto;
+        display: block;
+        border-radius: 11px;
+        border: 1px solid var(--hair);
+        background: #0b0b0b;
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+      }
+      figcaption {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 0 2px;
+      }
+      .cap-title {
+        display: flex;
+        align-items: baseline;
+        gap: 7px;
+        font-size: 12.5px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .cap-title .no {
+        font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+        font-size: 10px;
+        font-weight: 500;
+        color: var(--dim);
+      }
+      .cap-desc {
+        font-size: 11px;
+        line-height: 1.4;
+        color: var(--dim);
+      }
+      .hero figcaption .cap-title { font-size: 13.5px; }
+      .hero figcaption .cap-desc { font-size: 11.5px; }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px 12px;
+      }
+      .foot {
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding-top: 2px;
+        font-size: 10.5px;
+        color: var(--dim);
+      }
+      .foot .mono {
+        font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+      }
+      @media (max-width: 440px) {
+        .grid { grid-template-columns: 1fr; }
+        h1 { font-size: 21px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="head">
+        <div class="eyebrow">Siphon Desktop · Visual direction</div>
+        <h1>A flat dark workspace for Siphon</h1>
+        <p class="lede">
+          A dark-first workspace: near-black chrome, flat rounded panes with hairline borders, a quiet top tab strip
+          in place of sidebars, and rounded-rectangle controls. Siphon sky is reserved for primary actions and live
+          state, and statuses are written out plainly — no dots, no badges.
+        </p>
+        <div class="principles">
+          <span>Flat panes, hairline borders</span>
+          <span>Top tab strip, no sidebar</span>
+          <span>Rounded-rectangle controls at 7px radius</span>
+          <span>34–36px button targets</span>
+          <span>Sky = action + live state</span>
+          <span>Plain text statuses</span>
+        </div>
+        <div class="palette">
+          <span class="label">Palette</span>
+          <span class="sw"><b style="background:#080808"></b>Window #080808</span>
+          <span class="sw"><b style="background:#151515"></b>Pane #151515</span>
+          <span class="sw"><b style="background:#1a1a1a"></b>Raised #1A1A1A</span>
+          <span class="sw"><b style="background:#242424"></b>Active #242424</span>
+          <span class="sw"><b style="background:#53b7ff"></b>Sky #53B7FF</span>
+          <span class="sw"><b style="background:#ededed"></b>Text #EDEDED</span>
+        </div>
+      </header>
+
+      <figure class="hero">
+        <img src="01-downloads.png" alt="Siphon Downloads screen restyled with flat dark panes, top tab strip, and sky accent">
+        <figcaption>
+          <div class="cap-title"><span class="no">01</span>Downloads — two-pane workspace</div>
+          <div class="cap-desc">The list gets room to breathe on the left; the right pane pairs a live throughput graph with the selected transfer card and merged-adapter bars. One sky primary action, everything else quiet.</div>
+        </figcaption>
+      </figure>
+
+      <div class="grid">
+        <figure>
+          <img src="02-networks.png" alt="Networks screen with merged adapters summary and toggle rows">
+          <figcaption>
+            <div class="cap-title"><span class="no">02</span>Networks</div>
+            <div class="cap-desc">A single full-width pane: merging hero, then clean adapter rows with throughput, share and toggles. The explanation note anchors to the bottom.</div>
+          </figcaption>
+        </figure>
+        <figure>
+          <img src="03-transfer.png" alt="Transfer screen with nearby devices, active transfer and pairing code">
+          <figcaption>
+            <div class="cap-title"><span class="no">03</span>Transfer</div>
+            <div class="cap-desc">Devices and recents on the left; active transfer, progress and the pairing-code / this-device card on the right.</div>
+          </figcaption>
+        </figure>
+        <figure>
+          <img src="04-share.png" alt="Share screen with shared files and browser sharing QR code">
+          <figcaption>
+            <div class="cap-title"><span class="no">04</span>Share</div>
+            <div class="cap-desc">Shared files beside a focused browser-sharing pane. The QR, link field, upload toggle and save path sit on one rail.</div>
+          </figcaption>
+        </figure>
+        <figure>
+          <img src="05-speedtest.png" alt="Speed Test screen with dark gauge, result tiles, sparklines and history">
+          <figcaption>
+            <div class="cap-title"><span class="no">05</span>Speed Test</div>
+            <div class="cap-desc">A gauge-led left pane; the right pane stacks metric tiles with sparklines above test history and a bottom note.</div>
+          </figcaption>
+        </figure>
+        <figure>
+          <img src="06-library.png" alt="Library screen with left category nav and grouped completed downloads">
+          <figcaption>
+            <div class="cap-title"><span class="no">06</span>Library</div>
+            <div class="cap-desc">Settings-style left nav for categories, with grouped completed items and low-noise row actions. Search lives at the top right.</div>
+          </figcaption>
+        </figure>
+        <figure>
+          <img src="07-settings.png" alt="Settings screen with left section nav and a rounded settings card">
+          <figcaption>
+            <div class="cap-title"><span class="no">07</span>Settings</div>
+            <div class="cap-desc">Left section nav and one rounded settings card. Toggles, steppers and selects share a single right-hand rail.</div>
+          </figcaption>
+        </figure>
+        <figure>
+          <img src="08-components.png" alt="History modal over a dimmed pane and a component and token specimen sheet">
+          <figcaption>
+            <div class="cap-title"><span class="no">08</span>History modal &amp; components</div>
+            <div class="cap-desc">A dimmed-backdrop History dialog beside the foundations sheet: rounded-rect buttons, 34px icon buttons, toggles, segmented control, inputs and tokens.</div>
+          </figcaption>
+        </figure>
+        <figure>
+          <img src="09-downloads-light.png" alt="Downloads screen in a light neutral theme variant">
+          <figcaption>
+            <div class="cap-title"><span class="no">09</span>Downloads — light variant</div>
+            <div class="cap-desc">The same layout in daylight neutrals. Sky deepens for text and graph strokes so contrast holds without changing the hierarchy.</div>
+          </figcaption>
+        </figure>
+      </div>
+
+      <footer class="foot">
+        <span>Static HTML/CSS artboards rendered at 1120 × 700 (2× PNG) — mockups only, no app source changed.</span>
+        <span class="mono">docs/mockups/desktop/</span>
+      </footer>
+    </div>
+  </body>
+</html>

@@ -63,7 +63,7 @@ fn brand_color(rgb: [u8; 3]) -> Hsla {
     rgb_to_hsla(r, g, b, 1.0)
 }
 
-/// True neutral monochrome surfaces and controls with semantic transfer states.
+/// Neutral surfaces, sky actions, and distinct transfer states.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub background: Hsla,
@@ -85,7 +85,7 @@ pub struct Palette {
     pub primary_hover: Hsla,
     pub primary_active: Hsla,
     pub primary_foreground: Hsla,
-    /// High-contrast neutral tone for active text, icons, links, and progress.
+    /// High-contrast tone for active text, icons, links, and progress.
     pub accent_text: Hsla,
     pub control_selected: Hsla,
     pub control_off: Hsla,
@@ -101,35 +101,38 @@ pub struct Palette {
 
 impl Palette {
     pub fn dark() -> Self {
+        let sky = brand_color(crate::brand::PRIMARY);
+        let success = oklch(0.79, 0.135, 155.0, 1.0);
+        let warning = oklch(0.85, 0.135, 78.0, 1.0);
         Self {
-            background: oklch(0.198, 0.0, 0.0, 1.0),
+            background: brand_color([28; 3]),
             foreground: oklch(0.96, 0.0, 0.0, 1.0),
-            card: oklch(0.238, 0.0, 0.0, 1.0),
-            muted: oklch(0.282, 0.0, 0.0, 1.0),
-            muted_foreground: oklch(0.74, 0.0, 0.0, 1.0),
-            accent: oklch(0.358, 0.0, 0.0, 1.0),
+            card: brand_color([36; 3]),
+            muted: brand_color([48; 3]),
+            muted_foreground: brand_color([190; 3]),
+            accent: brand_color([64; 3]),
             border: oklch(1.0, 0.0, 0.0, 0.08),
             control_border: oklch(1.0, 0.0, 0.0, 0.135),
-            ring: oklch(0.76, 0.0, 0.0, 1.0),
-            surface_hover: oklch(0.326, 0.0, 0.0, 1.0),
-            destructive: oklch(0.75, 0.155, 22.0, 1.0),
-            success: oklch(0.76, 0.135, 155.0, 1.0),
-            warning: oklch(0.81, 0.135, 78.0, 1.0),
-            primary: brand_color(crate::brand::PRIMARY),
-            primary_hover: oklch(0.985, 0.0, 0.0, 1.0),
-            primary_active: oklch(0.835, 0.0, 0.0, 1.0),
+            ring: sky,
+            surface_hover: brand_color([56; 3]),
+            destructive: oklch(0.785, 0.145, 22.0, 1.0),
+            success,
+            warning,
+            primary: sky,
+            primary_hover: brand_color([122, 200, 255]),
+            primary_active: brand_color([53, 160, 237]),
             primary_foreground: brand_color(crate::brand::PRIMARY_FOREGROUND),
-            accent_text: oklch(0.91, 0.0, 0.0, 1.0),
-            control_selected: oklch(0.305, 0.0, 0.0, 1.0),
-            control_off: oklch(0.46, 0.0, 0.0, 1.0),
-            sidebar: oklch(0.165, 0.0, 0.0, 1.0),
+            accent_text: sky,
+            control_selected: brand_color([58; 3]),
+            control_off: brand_color([128; 3]),
+            sidebar: brand_color([0; 3]),
             sidebar_foreground: oklch(0.96, 0.0, 0.0, 1.0),
             sidebar_accent: oklch(0.268, 0.0, 0.0, 1.0),
             sidebar_accent_foreground: oklch(0.96, 0.0, 0.0, 1.0),
-            chart_1: oklch(0.76, 0.135, 155.0, 1.0),
-            chart_2: oklch(0.91, 0.0, 0.0, 1.0),
+            chart_1: success,
+            chart_2: sky,
             chart_3: oklch(0.81, 0.0, 0.0, 1.0),
-            chart_4: oklch(0.81, 0.135, 78.0, 1.0),
+            chart_4: warning,
         }
     }
 }
@@ -147,10 +150,10 @@ pub fn apply_palette_to_component_theme(cx: &mut gpui::App) {
     gpui_component::Theme::update(cx, |theme| {
         theme.font_family = crate::fonts::FAMILY.into();
         theme.font_size = px(13.);
-        theme.radius = px(6.);
-        theme.radius_lg = px(10.);
+        theme.radius = px(16.);
+        theme.radius_lg = px(18.);
         theme.shadow = true;
-        theme.colors.background = p.card;
+        theme.colors.background = p.background;
         theme.colors.foreground = p.foreground;
         theme.colors.popover = p.card;
         theme.colors.popover_foreground = p.foreground;
@@ -170,7 +173,9 @@ pub fn apply_palette_to_component_theme(cx: &mut gpui::App) {
         theme.colors.secondary_hover = p.surface_hover;
         theme.colors.secondary_active = p.accent;
         theme.colors.border = p.border;
-        theme.colors.input = p.control_border;
+        // GPUI Component gates its native focus ring on a bordered input.
+        // Hide the resting stroke while retaining focus handling and geometry.
+        theme.colors.input = gpui::transparent_black();
         theme.colors.primary = p.primary;
         theme.colors.primary_foreground = p.primary_foreground;
         theme.colors.primary_hover = p.primary_hover;
@@ -188,13 +193,13 @@ pub fn apply_palette_to_component_theme(cx: &mut gpui::App) {
         theme.colors.progress_bar = p.accent_text;
         theme.colors.drag_border = p.ring;
         theme.colors.drop_target = p.accent_text.opacity(0.12);
-        theme.colors.switch = p.muted;
-        theme.colors.switch_thumb = oklch(0.59, 0.0, 0.0, 1.0);
+        theme.colors.switch = p.control_off;
+        theme.colors.switch_thumb = p.foreground;
         theme.colors.slider_bar = p.primary;
         theme.colors.slider_thumb = p.foreground;
         theme.colors.info = p.accent_text;
-        theme.colors.info_hover = p.foreground;
-        theme.colors.info_active = p.muted_foreground;
+        theme.colors.info_hover = p.primary_hover;
+        theme.colors.info_active = p.primary_active;
         theme.colors.info_foreground = p.primary_foreground;
         theme.colors.button_info = p.muted;
         theme.colors.button_info_hover = p.surface_hover;
@@ -213,7 +218,7 @@ pub fn apply_palette_to_component_theme(cx: &mut gpui::App) {
         theme.colors.warning_active = p.warning.opacity(0.84);
         theme.colors.warning_foreground = p.background;
         theme.colors.table_active = p.control_selected;
-        theme.colors.table_active_border = p.accent_text.opacity(0.32);
+        theme.colors.table_active_border = p.control_selected;
         theme.colors.table_hover = p.surface_hover;
         theme.colors.tab_active = p.card;
         theme.colors.tab_active_foreground = p.foreground;
@@ -226,7 +231,7 @@ pub fn apply_palette_to_component_theme(cx: &mut gpui::App) {
         theme.colors.chart_bearish = p.destructive;
         theme.colors.chart_grid = p.border;
         theme.colors.blue = p.accent_text;
-        theme.colors.blue_light = p.foreground;
+        theme.colors.blue_light = p.primary_hover;
         theme.colors.cyan = p.chart_3;
         theme.colors.cyan_light = p.accent_text;
         theme.colors.scrollbar_thumb = p.muted_foreground.opacity(0.45);
@@ -276,9 +281,13 @@ mod tests {
     }
 
     #[test]
-    fn surfaces_step_up_from_navigation_to_controls() {
+    fn surfaces_step_up_from_shell_to_controls() {
         let p = Palette::dark();
-        assert!(p.sidebar.l < p.background.l);
+        assert_eq!(p.sidebar, brand_color([0; 3]));
+        assert_eq!(p.background, brand_color([28; 3]));
+        assert_eq!(p.primary, brand_color([83, 183, 255]));
+        assert_eq!(p.primary_foreground, brand_color([10, 18, 26]));
+        assert!(p.primary_active.l < p.primary.l && p.primary.l < p.primary_hover.l);
         assert!(p.background.l < p.card.l);
         assert!(p.card.l < p.muted.l);
         assert!(p.muted.l < p.surface_hover.l);
@@ -313,6 +322,13 @@ mod tests {
             (p.accent_text, p.control_selected),
             (p.accent_text, p.card),
             (p.ring, p.background),
+            (p.ring, p.muted),
+            (p.warning, p.primary_foreground),
+            (p.success, p.primary_foreground),
+            (p.destructive, p.primary_foreground),
+            (p.foreground, p.muted),
+            (p.foreground, p.surface_hover),
+            (p.foreground, p.accent),
             (p.chart_2, p.card),
             (p.chart_3, p.card),
             (p.success, p.control_selected),
@@ -320,6 +336,10 @@ mod tests {
             (p.destructive, p.control_selected),
         ] {
             assert!((luminance(lighter) + 0.05) / (luminance(darker) + 0.05) >= 4.5);
+        }
+
+        for (lighter, darker) in [(p.foreground, p.control_off), (p.control_off, p.card)] {
+            assert!((luminance(lighter) + 0.05) / (luminance(darker) + 0.05) >= 3.);
         }
 
         // Alpha-composited tinted semantic buttons (Start / Stop / GhostDanger)
@@ -354,36 +374,32 @@ mod tests {
             gpui_component::init(cx);
             sync_component_theme(cx);
             let colors = gpui_component::Theme::global(cx).colors;
-            for (name, color) in [
-                ("primary", colors.primary),
-                ("primary_foreground", colors.primary_foreground),
-                ("ring", colors.ring),
-                ("caret", colors.caret),
-                ("selection", colors.selection),
-                ("link", colors.link),
-                ("progress_bar", colors.progress_bar),
-                ("drag_border", colors.drag_border),
-                ("drop_target", colors.drop_target),
-                ("info", colors.info),
-                ("button_info", colors.button_info),
-                ("switch", colors.switch),
-                ("switch_thumb", colors.switch_thumb),
-                ("slider_bar", colors.slider_bar),
-                ("slider_thumb", colors.slider_thumb),
-                ("chart_2", colors.chart_2),
-                ("chart_3", colors.chart_3),
-                ("chart_5", colors.chart_5),
-                ("blue", colors.blue),
-                ("blue_light", colors.blue_light),
-                ("cyan", colors.cyan),
-                ("cyan_light", colors.cyan_light),
+            let p = palette();
+            assert_eq!(colors.background, p.background);
+            assert_eq!(colors.title_bar, p.sidebar);
+            assert_eq!(colors.input.a, 0.);
+            assert_eq!(colors.button_primary_foreground, p.primary_foreground);
+            assert_eq!(colors.button_primary_hover, p.primary_hover);
+            assert_eq!(colors.button_primary_active, p.primary_active);
+            for color in [
+                colors.primary,
+                colors.button_primary,
+                colors.ring,
+                colors.caret,
+                colors.link,
+                colors.progress_bar,
+                colors.drag_border,
+                colors.info,
+                colors.slider_bar,
+                colors.chart_2,
+                colors.blue,
             ] {
-                assert!(
-                    color.s <= 0.001,
-                    "component theme {name} has non-zero saturation {}",
-                    color.s
-                );
+                assert_eq!(color, p.primary);
             }
+            assert_eq!(colors.selection, p.primary.opacity(0.24));
+            assert_eq!(colors.drop_target, p.primary.opacity(0.12));
+            assert_eq!(colors.switch, p.control_off);
+            assert_eq!(colors.switch_thumb, p.foreground);
         });
     }
 
@@ -406,13 +422,6 @@ mod tests {
             ("sidebar_accent_foreground", p.sidebar_accent_foreground),
             ("border", p.border),
             ("control_border", p.control_border),
-            ("ring", p.ring),
-            ("primary", p.primary),
-            ("primary_hover", p.primary_hover),
-            ("primary_active", p.primary_active),
-            ("primary_foreground", p.primary_foreground),
-            ("accent_text", p.accent_text),
-            ("chart_2", p.chart_2),
             ("chart_3", p.chart_3),
         ] {
             assert!(
@@ -433,15 +442,5 @@ mod tests {
                 rgb.b
             );
         }
-        assert_eq!(crate::brand::PRIMARY[0], crate::brand::PRIMARY[1]);
-        assert_eq!(crate::brand::PRIMARY[1], crate::brand::PRIMARY[2]);
-        assert_eq!(
-            crate::brand::PRIMARY_FOREGROUND[0],
-            crate::brand::PRIMARY_FOREGROUND[1]
-        );
-        assert_eq!(
-            crate::brand::PRIMARY_FOREGROUND[1],
-            crate::brand::PRIMARY_FOREGROUND[2]
-        );
     }
 }
