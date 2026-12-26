@@ -18,6 +18,8 @@ impl TransferPage {
 
         div()
             .id(SharedString::from(format!("peer-{ip}")))
+            .debug_selector(|| "peer-row".into())
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(palette().control_selected))
             .on_drop(
                 cx.listener(move |page, paths: &ExternalPaths, _window, cx| {
                     let paths: Vec<String> = paths
@@ -32,17 +34,17 @@ impl TransferPage {
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(13.))
+            .gap(px(8.))
+            .py(px(8.))
+            .rounded(px(8.))
             .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(190.))
                     .items_center()
-                    .gap(px(12.))
+                    .gap(px(8.))
                     .child(row_icon(kind_icon(&peer.kind), theme))
                     .child(
                         div()
@@ -78,24 +80,28 @@ impl TransferPage {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(6.))
-                    .child(window_action_button(
-                        SharedString::from(format!("text-{ip}")),
-                        "Text",
-                        false,
-                        theme,
-                        cx,
-                        move |page, window, cx| {
-                            page.text_target = Some(TextTarget {
-                                ip: ip_text.clone(),
-                                port,
-                                name: name.clone(),
-                            });
-                            page.text
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            cx.notify();
-                        },
-                    ))
+                    .gap(px(8.))
+                    .child(
+                        window_action_button(
+                            SharedString::from(format!("text-{ip}")),
+                            "Text",
+                            false,
+                            theme,
+                            cx,
+                            move |page, window, cx| {
+                                page.text_target = Some(TextTarget {
+                                    ip: ip_text.clone(),
+                                    port,
+                                    name: name.clone(),
+                                });
+                                page.text
+                                    .update(cx, |state, cx| state.set_value("", window, cx));
+                                page.text.read(cx).focus_handle(cx).focus(window, cx);
+                                cx.notify();
+                            },
+                        )
+                        .debug_selector(|| "peer-text".into()),
+                    )
                     .when(!trusted, |el| {
                         el.child(action_button(
                             SharedString::from(format!("pair-{ip}")),
@@ -129,14 +135,17 @@ impl TransferPage {
                         cx,
                         move |page, cx| page.send_files(ip_files.clone(), port, false, cx),
                     ))
-                    .child(action_button(
-                        SharedString::from(format!("folder-{ip}")),
-                        icon_label("icons/folder-open.svg", "Folder"),
-                        false,
-                        theme,
-                        cx,
-                        move |page, cx| page.send_files(ip_folder.clone(), port, true, cx),
-                    )),
+                    .child(
+                        action_button(
+                            SharedString::from(format!("folder-{ip}")),
+                            icon_label("icons/folder-open.svg", "Folder"),
+                            false,
+                            theme,
+                            cx,
+                            move |page, cx| page.send_files(ip_folder.clone(), port, true, cx),
+                        )
+                        .debug_selector(|| "send-folder".into()),
+                    ),
             )
             .into_any_element()
     }
@@ -168,11 +177,11 @@ impl TransferPage {
         };
 
         div()
+            .debug_selector(|| "pair-request".into())
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .px(px(16.))
-            .py(px(14.))
+            .gap(px(8.))
+            .py(px(8.))
             .child(
                 div()
                     .flex()
@@ -183,12 +192,16 @@ impl TransferPage {
                     .child(
                         div()
                             .flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .items_center()
                             .gap(px(8.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(14.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
+                                    .truncate()
                                     .child(prompt.name.clone()),
                             )
                             .child(muted(
@@ -210,13 +223,7 @@ impl TransferPage {
                             )
                             .child(
                                 div()
-                                    .px(px(10.))
-                                    .py(px(3.))
-                                    .rounded(px(6.))
-                                    .bg(theme.background)
-                                    .border_1()
-                                    .border_color(theme.control_border)
-                                    .text_size(px(15.))
+                                    .text_size(px(17.))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme.accent_text)
                                     .child(format_code(&prompt.code)),
@@ -235,7 +242,7 @@ impl TransferPage {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(8.))
                             .when(awaiting, |el| {
                                 el.child(crate::ui::start_button(
                                     SharedString::from(format!("pair-accept-{id}")),
@@ -306,7 +313,7 @@ impl TransferPage {
             .into_any_element()
     }
 
-    pub(super) fn offer_card(
+    pub(super) fn offer_row(
         &self,
         offer: &PendingOffer,
         theme: &Palette,
@@ -331,11 +338,11 @@ impl TransferPage {
         let id_pick = id.clone();
 
         div()
+            .debug_selector(|| "offer-row".into())
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(14.))
+            .gap(px(8.))
+            .py(px(8.))
             .child(
                 div()
                     .flex()
@@ -346,19 +353,23 @@ impl TransferPage {
                     .child(
                         div()
                             .flex()
+                            .flex_1()
                             .min_w(px(0.))
                             .flex_col()
                             .gap(px(2.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(14.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
+                                    .truncate()
                                     .child(offer.from_name.clone()),
                             )
                             .child(muted(offer.ip.clone(), 12., theme)),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(12.))
                             .text_color(theme.muted_foreground)
                             .child(format!(
@@ -378,16 +389,14 @@ impl TransferPage {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .border_l_2()
-                    .border_color(theme.border)
-                    .pl(px(10.))
+                    .pl(px(16.))
                     .py(px(2.))
                     .children(preview.into_iter().map(|file| {
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(12.))
+                            .gap(px(8.))
                             .text_size(px(12.))
                             .child(div().flex_1().min_w_0().truncate().child(format!(
                                 "{}{}",
@@ -488,56 +497,67 @@ impl TransferPage {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(px(6.))
-                    .child(crate::ui::stop_button(
-                        SharedString::from(format!("offer-decline-{id_decline}")),
-                        icon_label("icons/close.svg", "Decline"),
-                        theme,
-                        cx,
-                        move |page, cx| {
-                            match lan::decline_offer(&page.lan, &id_decline) {
-                                Ok(_) => page.error = None,
-                                Err(err) => page.error = Some(err.into()),
-                            }
-                            page.reload();
-                            cx.notify();
-                        },
-                    ))
-                    .child(crate::ui::start_button(
-                        SharedString::from(format!("offer-accept-{id_accept}")),
-                        icon_label("icons/check.svg", "Accept and save"),
-                        theme,
-                        cx,
-                        move |page, cx| {
-                            let lan = page.lan.clone();
-                            let id = id_accept.clone();
-                            let destination = page
-                                .offer_destinations
-                                .get(&id)
-                                .cloned()
-                                .unwrap_or_else(|| prefs::snapshot().download_dir);
-                            let policy = page
-                                .offer_policies
-                                .get(&id)
-                                .copied()
-                                .unwrap_or_else(|| prefs::snapshot().conflict_policy);
-                            crate::ui::run_async(
-                                cx,
-                                async move {
-                                    lan::accept_offer(&lan, &id, Some(destination), Some(policy))
+                    .gap(px(8.))
+                    .child(
+                        crate::ui::stop_button(
+                            SharedString::from(format!("offer-decline-{id_decline}")),
+                            icon_label("icons/close.svg", "Decline"),
+                            theme,
+                            cx,
+                            move |page, cx| {
+                                match lan::decline_offer(&page.lan, &id_decline) {
+                                    Ok(_) => page.error = None,
+                                    Err(err) => page.error = Some(err.into()),
+                                }
+                                page.reload();
+                                cx.notify();
+                            },
+                        )
+                        .debug_selector(|| "offer-decline".into()),
+                    )
+                    .child(
+                        crate::ui::start_button(
+                            SharedString::from(format!("offer-accept-{id_accept}")),
+                            icon_label("icons/check.svg", "Accept and save"),
+                            theme,
+                            cx,
+                            move |page, cx| {
+                                let lan = page.lan.clone();
+                                let id = id_accept.clone();
+                                let destination = page
+                                    .offer_destinations
+                                    .get(&id)
+                                    .cloned()
+                                    .unwrap_or_else(|| prefs::snapshot().download_dir);
+                                let policy = page
+                                    .offer_policies
+                                    .get(&id)
+                                    .copied()
+                                    .unwrap_or_else(|| prefs::snapshot().conflict_policy);
+                                crate::ui::run_async(
+                                    cx,
+                                    async move {
+                                        lan::accept_offer(
+                                            &lan,
+                                            &id,
+                                            Some(destination),
+                                            Some(policy),
+                                        )
                                         .await
-                                },
-                                |page, result, cx| {
-                                    match result {
-                                        Ok(_) => page.error = None,
-                                        Err(err) => page.error = Some(err.into()),
-                                    }
-                                    page.reload();
-                                    cx.notify();
-                                },
-                            );
-                        },
-                    )),
+                                    },
+                                    |page, result, cx| {
+                                        match result {
+                                            Ok(_) => page.error = None,
+                                            Err(err) => page.error = Some(err.into()),
+                                        }
+                                        page.reload();
+                                        cx.notify();
+                                    },
+                                );
+                            },
+                        )
+                        .debug_selector(|| "offer-accept".into()),
+                    ),
             )
             .into_any_element()
     }
@@ -585,10 +605,12 @@ impl TransferPage {
             "receive" => ("Receiving from", "icons/down.svg"),
             other => (other, "icons/transfer.svg"),
         };
-        let color = if transfer.error.is_some() {
+        let color = if transfer.error.is_some() || transfer.status == "failed" {
             theme.destructive
-        } else if finished {
+        } else if transfer.status == "completed" {
             theme.success
+        } else if finished {
+            theme.muted_foreground
         } else {
             theme.accent_text
         };
@@ -596,25 +618,22 @@ impl TransferPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .border_b_1()
-            .border_color(theme.border)
-            .px(px(14.))
-            .py(px(12.))
+            .gap(px(8.))
+            .py(px(8.))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.))
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex()
                             .flex_1()
                             .min_w(px(0.))
                             .items_center()
-                            .gap(px(10.))
+                            .gap(px(8.))
                             .child(
                                 crate::ui::row_icon(dir_icon, theme)
                                     .size(px(16.))
@@ -657,17 +676,20 @@ impl TransferPage {
                             ),
                     )
                     .when(!finished, |el| {
-                        el.child(crate::ui::stop_button(
-                            SharedString::from(format!("transfer-cancel-{id}")),
-                            icon_label("icons/stop-circle.svg", "Cancel"),
-                            theme,
-                            cx,
-                            move |page, cx| {
-                                lan::cancel_transfer(&page.lan, &id);
-                                page.reload();
-                                cx.notify();
-                            },
-                        ))
+                        el.child(
+                            crate::ui::stop_button(
+                                SharedString::from(format!("transfer-cancel-{id}")),
+                                icon_label("icons/stop-circle.svg", "Cancel"),
+                                theme,
+                                cx,
+                                move |page, cx| {
+                                    lan::cancel_transfer(&page.lan, &id);
+                                    page.reload();
+                                    cx.notify();
+                                },
+                            )
+                            .debug_selector(|| "cancel-transfer".into()),
+                        )
                     })
                     .when(
                         finished && transfer.status == "completed" && !destination.is_empty(),
