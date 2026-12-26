@@ -1,83 +1,114 @@
-<h1 align="center"><img src="docs/images/brand.svg" width="36" alt=""> Siphon</h1>
-
 <p align="center">
-  A native Windows app for downloads, torrents, and local file transfers.
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.svg">
+    <img alt="Siphon — Native Windows download manager, multi-adapter accelerator and LAN transfer app" src="docs/images/hero-dark.svg" width="100%">
+  </picture>
 </p>
 
 <p align="center">
-  <a href="https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe"><img alt="Download Siphon 2.0.0 for Windows x64" src="https://img.shields.io/badge/Download_for_Windows_x64-v2.0.0-1574C4?style=for-the-badge"></a>
+  <a href="https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe"><img alt="Download Siphon v2.0.0 for Windows x64" src="https://img.shields.io/badge/Download_for_Windows_x64-v2.0.0-2B8CE0?style=for-the-badge&logo=windows11&logoColor=white" height="36"></a>
+  &nbsp;
+  <a href="https://github.com/qaizxr/siphon/releases/latest"><img alt="Release Notes" src="https://img.shields.io/badge/Release_Notes-v2.0.0-1C2331?style=for-the-badge&logo=github&logoColor=white" height="36"></a>
+  &nbsp;
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-0F766E?style=for-the-badge" height="36"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/qaizxr/siphon/releases/latest">Release notes</a> &nbsp; · &nbsp;
-  <a href="docs/BUILDING.md">Build from source</a> &nbsp; · &nbsp;
-  <a href="docs/REFERENCE.md">Technical reference</a> &nbsp; · &nbsp;
-  <a href="LICENSE">MIT license</a>
+  <a href="#features">Features</a> &nbsp;&middot;&nbsp;
+  <a href="#showcase">Showcase</a> &nbsp;&middot;&nbsp;
+  <a href="#quick-start">Quick Start</a> &nbsp;&middot;&nbsp;
+  <a href="docs/BUILDING.md">Build from Source</a> &nbsp;&middot;&nbsp;
+  <a href="docs/REFERENCE.md">Technical Reference</a>
 </p>
 
-![Siphon download queue with active, paused, and completed files and a live bandwidth graph](docs/images/downloads.png)
+<br>
 
-## Get started
+<p align="center">
+  <a href="docs/images/showcase-hero.png">
+    <img src="docs/images/showcase-hero.png" alt="Siphon download queue with active, paused, and completed files and a live bandwidth graph" width="100%">
+  </a>
+</p>
 
-1. [Download the Windows installer](https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe) for **Windows 10 or 11 (x64)**. Setup installs Siphon for your account and adds a Start menu shortcut.
-2. Open **Downloads** and press <kbd>Ctrl</kbd> + <kbd>L</kbd> to paste a file, media, or magnet link. Choose **Open torrent** for a local torrent file.
-3. For media downloads, open **Settings → Advanced** to install or check yt-dlp, FFmpeg, and Node.js.
+---
 
-The installer is unsigned. Windows may display a publisher warning. You can compare the file's SHA-256 hash with the [release checksum](https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe.sha256).
+## Features
 
-## What you can do
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/features-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/features-light.svg">
+    <img alt="Siphon features: Unified Downloads, Multi-Adapter Merging, LAN Device Transfer, Instant Browser Share, Per-Adapter Speed Test, and Native Rust and GPUI" src="docs/images/features-dark.svg" width="100%">
+  </picture>
+</p>
 
-<table>
-<tr>
-<td width="50%" valign="top">
+> [!WARNING]
+> **Use trusted networks for local sharing.** LAN transfers and browser shares use unencrypted local TCP/HTTP traffic for maximum throughput. Read the [security and networking limitations](docs/REFERENCE.md#security-and-limitations) before sharing sensitive files.
 
-### <img src="docs/images/download.svg" width="22" alt=""> Manage downloads
+---
 
-Pause and resume files, replace expired links, select individual files from a torrent, or choose a video format and subtitles.
+## Showcase
 
-</td>
-<td width="50%" valign="top">
+<p align="center">
+  <a href="docs/images/showcase-networks.png"><img src="docs/images/showcase-networks.png" alt="Multi-Adapter Merging combining Ethernet and Wi-Fi throughput" width="48.5%"></a>
+  &nbsp;&nbsp;
+  <a href="docs/images/showcase-transfer.png"><img src="docs/images/showcase-transfer.png" alt="LAN Device Transfer sending a folder to a paired laptop" width="48.5%"></a>
+</p>
 
-### <img src="docs/images/networks.svg" width="22" alt=""> Combine connections
+<p align="center">
+  <a href="docs/images/showcase-share.png"><img src="docs/images/showcase-share.png" alt="Instant Browser Share with QR code and upload support" width="48.5%"></a>
+  &nbsp;&nbsp;
+  <a href="docs/images/showcase-speedtest.png"><img src="docs/images/showcase-speedtest.png" alt="Per-Adapter Speed Test showing download, upload, ping, and jitter" width="48.5%"></a>
+</p>
 
-Use Wi-Fi and Ethernet together on supported downloads. Test each adapter separately to compare throughput, latency, and jitter.
+<p align="center">
+  <sub>Screenshots use sample files, devices, and network readings. Click any card to inspect at full resolution.</sub>
+</p>
 
-</td>
-</tr>
-<tr>
-<td valign="top">
+---
 
-### <img src="docs/images/transfer.svg" width="22" alt=""> Transfer between PCs
+## Quick Start
 
-Pair nearby devices with a six-digit code, then send files, folders, or text directly over your local network.
+1. **[Download Siphon 2.0.0 for Windows x64](https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe)** (Windows 10 or 11). Setup installs for your user account and adds a Start menu shortcut.
+2. Press <kbd>Ctrl</kbd> + <kbd>L</kbd> in **Downloads** to paste a direct file URL, media link, or magnet link — or click **Open torrent** for a `.torrent` file.
+3. For video and audio downloads, open **Settings &rarr; Advanced** to install or check managed copies of **yt-dlp**, **FFmpeg**, and **Node.js**.
 
-</td>
-<td valign="top">
+> [!NOTE]
+> The installer is currently unsigned, so Windows SmartScreen may show a publisher warning. You can verify the download against the [release SHA-256 checksum](https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe.sha256):
+>
+> ```powershell
+> Get-FileHash .\Siphon-2.0.0-Setup-x64.exe -Algorithm SHA256
+> ```
 
-### <img src="docs/images/share.svg" width="22" alt=""> Share with a browser
+<details>
+<summary><strong>Keyboard shortcuts</strong></summary>
+<br>
 
-Scan a QR code on your phone to download files without installing an app. Enable uploads to send files back to your PC.
-
-</td>
-</tr>
-</table>
-
-**Use trusted networks for sharing.** LAN transfers and browser shares are unencrypted. Read the [networking limitations](docs/REFERENCE.md#security-and-limitations) before sharing sensitive files.
-
-## Screenshots
-
-| LAN transfer | Speed test |
+| Shortcut | Action |
 | :--- | :--- |
-| [![Sending a folder to a paired laptop](docs/images/transfer.png)](docs/images/transfer.png) | [![Speed test showing download, upload, ping, and jitter](docs/images/speed-test.png)](docs/images/speed-test.png) |
+| <kbd>Ctrl</kbd> + <kbd>L</kbd> | Focus link / magnet input |
+| <kbd>Ctrl</kbd> + <kbd>F</kbd> | Search downloads or library |
+| <kbd>Ctrl</kbd> + <kbd>1</kbd> &ndash; <kbd>7</kbd> | Switch between Downloads, Transfer, Share, Networks, Speed Test, Library, and Settings |
 
-Screenshots use sample files, devices, and network results. Select an image to view it at full size.
+</details>
+
+<details>
+<summary><strong>Architecture &amp; built with</strong></summary>
+<br>
+
+- **UI:** [GPUI](https://www.gpui.rs/) + `gpui-component` — GPU-accelerated native rendering on Windows without a browser runtime.
+- **Engine:** `tokio`, `reqwest` (HTTP/2 + rustls), `librqbit` (BitTorrent), and optional managed `yt-dlp` + `FFmpeg`.
+- **Docs:** See [Building Siphon](docs/BUILDING.md) to compile from source or build the installer, and [Technical Reference](docs/REFERENCE.md) for data paths, recovery behavior, and routing details.
+
+</details>
+
+---
 
 ## Contributing
 
-For bug reports, [open an issue](https://github.com/qaizxr/siphon/issues) with your Windows version, steps to reproduce the problem, and the expected and actual results. Remove private links, tokens, and personal file paths from logs.
-
-For pull requests, describe the change, include tests where applicable, and run the [quality checks](docs/BUILDING.md#quality-checks). Screenshots are helpful for interface changes.
+- **Bug reports:** [Open an issue](https://github.com/qaizxr/siphon/issues) with your Windows version, reproduction steps, and expected vs. actual behavior. Redact private links, tokens, and personal file paths from logs.
+- **Pull requests:** Keep changes focused, include tests where applicable, and run the [quality checks](docs/BUILDING.md#quality-checks) (`cargo fmt --check`, `cargo test --locked`, `cargo clippy`).
 
 ## License
 
-Siphon is available under the [MIT License](LICENSE). The bundled Inter fonts are distributed under the [SIL Open Font License](assets/fonts/OFL.txt). Third-party dependencies and optional media tools retain their respective licenses.
+Siphon is released under the [MIT License](LICENSE). The bundled Inter fonts are distributed under the [SIL Open Font License](assets/fonts/OFL.txt). Third-party crates and optional media tools retain their respective licenses.
