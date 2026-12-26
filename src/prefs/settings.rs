@@ -75,6 +75,7 @@ fn saving_settings_preserves_live_records() {
         paired_at: 1,
         incoming_token: String::new(),
         outgoing_token: String::new(),
+        cert_fingerprint: String::new(),
     });
     p.history.push(HistoryRecord {
         id: "new".into(),

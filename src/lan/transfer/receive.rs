@@ -84,14 +84,14 @@ impl Drop for PartialReceive {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn receive_loop(
+pub(super) async fn receive_loop<R: AsyncRead + Unpin>(
     state: &LanState,
     transfer_id: &str,
     files: &[OfferFile],
     dest: &str,
     policy: prefs::ConflictPolicy,
     total: u64,
-    mut reader: BufReader<OwnedReadHalf>,
+    mut reader: BufReader<R>,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<(), String> {
     let dest_root = PathBuf::from(dest);

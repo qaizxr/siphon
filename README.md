@@ -30,7 +30,7 @@
 - **Native Windows UI** — Fast, GPU-accelerated desktop interface built in Rust with GPUI.
 
 > [!WARNING]
-> LAN transfers and browser shares are unencrypted. Pairing codes prevent accidental cross-pairing, not determined attacks. Use sharing only on trusted networks, and read the [networking limitations](docs/REFERENCE.md#security-and-limitations) before sharing sensitive files.
+> Paired LAN transfers and text messages are encrypted with mutual TLS 1.3 using pinned device certificates verified via the 6-digit pairing code. **Browser Share (HTTP)** and **LAN discovery broadcasts** remain unencrypted, and unpaired transfers are not authenticated against active man-in-the-middle attacks. Read the [security and limitations](docs/REFERENCE.md#security-and-limitations) before sharing sensitive files on untrusted networks.
 
 ## Screenshots
 
