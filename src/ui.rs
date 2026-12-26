@@ -1,4 +1,4 @@
-//! Small shared building blocks for the ported pages.
+//! Shared controls, layout and motion. See docs/DESIGN.md.
 
 use std::time::Duration;
 
@@ -11,6 +11,41 @@ use gpui_component::input::Input;
 
 use crate::theme::Palette;
 
+const CONTROL_HEIGHT: f32 = 32.;
+const CONTROL_GAP: f32 = 8.;
+const INSET: f32 = 16.;
+const GROUP_GAP: f32 = 16.;
+const CLOSE_ICON: &str = "icons/close.svg";
+
+// GPUI only paints an SVG if the SVG itself has a text color.
+fn glyph(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
+    svg()
+        .path(path)
+        .size(px(size))
+        .flex_shrink_0()
+        .text_color(color)
+}
+
+// The shadow leaves both layout and the pointer target unchanged.
+fn control(id: impl Into<ElementId>, theme: &Palette) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .tab_index(0)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .h(px(CONTROL_HEIGHT))
+        .rounded_full()
+        .focus_visible(|style| {
+            style.shadow(vec![
+                gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(3.)),
+                gpui::BoxShadow::new(px(0.), px(0.), theme.background).spread_radius(px(1.)),
+            ])
+        })
+}
+
 /// Critically-damped snappy spring (~130ms settle, zero bounce) for tabs,
 /// segments, toggles, and row selection highlights.
 pub const SNAPPY_SPRING: SpringConfig = SpringConfig::new(560.0, 47.4, 1.0);
@@ -19,7 +54,7 @@ pub const SNAPPY_SPRING: SpringConfig = SpringConfig::new(560.0, 47.4, 1.0);
 /// bars and live gauge motion.
 pub const SMOOTH_SPRING: SpringConfig = SpringConfig::new(240.0, 31.0, 1.0);
 
-/// Smoothly interpolates two colors in linear RGB without hue-wheel artifacts
+/// Smoothly interpolates two colors in sRGB without hue-wheel artifacts
 /// or dark fringes when transitioning to or from transparency.
 pub fn blend_color(from: Hsla, to: Hsla, phase: f32) -> Hsla {
     let t = phase.clamp(0.0, 1.0);
@@ -75,36 +110,33 @@ pub fn text_offset() -> gpui::Pixels {
 
 /// Single-line text optically centered alongside icons and controls.
 pub fn label(text: impl Into<SharedString>) -> gpui::Div {
-    div().relative().top(text_offset()).child(text.into())
+    div()
+        .min_w_0()
+        .relative()
+        .top(text_offset())
+        .child(text.into())
 }
 
-/// Prefix icon for `gpui_component::input::Input`, nudged to match the
-/// internal input text's optical centerline on Windows.
+/// Prefix icon centered on the text input's line.
 pub fn input_icon(path: &'static str, size_px: f32, theme: &Palette) -> gpui::Div {
     div()
-        .relative()
-        .top(px(-TEXT_OPTICAL_OFFSET * 0.67))
         .flex()
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .child(
-            svg()
-                .path(path)
-                .size(px(size_px))
-                .text_color(theme.muted_foreground),
-        )
+        .child(glyph(path, size_px, theme.muted_foreground))
 }
 
 pub fn page_frame(id: &'static str, theme: &Palette) -> gpui::Stateful<gpui::Div> {
     div()
         .flex()
         .flex_col()
-        .gap(px(12.))
+        .gap(px(GROUP_GAP))
         .flex_1()
+        .min_w_0()
         .min_h_0()
         .w_full()
-        .p(px(16.))
+        .p(px(INSET))
         .text_size(px(13.))
         .id(id)
         .overflow_y_scroll()
@@ -118,23 +150,17 @@ pub fn toolbar(theme: &Palette) -> gpui::Div {
         .items_center()
         .flex_shrink_0()
         .flex_wrap()
-        .gap(px(8.))
-        .min_h(px(48.))
-        .px(px(14.))
-        .py(px(8.))
+        .gap(px(CONTROL_GAP))
+        .min_w_0()
+        .px(px(INSET))
+        .py(px(CONTROL_GAP))
         .text_size(px(13.))
-        .bg(theme.card.opacity(0.65))
-        .border_b_1()
-        .border_color(theme.border)
+        .text_color(theme.foreground)
 }
 
-pub fn divider(theme: &Palette) -> gpui::Div {
-    div()
-        .flex_shrink_0()
-        .w(px(1.))
-        .h(px(16.))
-        .mx(px(4.))
-        .bg(theme.border)
+/// Compatibility spacer between control groups. No separator line.
+pub fn divider(_theme: &Palette) -> gpui::Div {
+    div().flex_shrink_0().w(px(0.))
 }
 
 pub fn status_bar(theme: &Palette) -> gpui::Div {
@@ -142,14 +168,11 @@ pub fn status_bar(theme: &Palette) -> gpui::Div {
         .flex()
         .items_center()
         .flex_shrink_0()
-        .gap(px(10.))
-        .px(px(14.))
-        .h(px(32.))
+        .gap(px(CONTROL_GAP))
+        .px(px(INSET))
+        .min_h(px(CONTROL_HEIGHT))
         .text_size(px(12.))
         .text_color(theme.muted_foreground)
-        .border_t_1()
-        .border_color(theme.border)
-        .bg(theme.sidebar)
 }
 
 pub fn pane() -> gpui::Div {
@@ -157,13 +180,14 @@ pub fn pane() -> gpui::Div {
         .flex()
         .flex_col()
         .size_full()
+        .min_w_0()
         .min_h_0()
         .text_size(px(13.))
 }
 
 /// Filled field with the native focus ring.
 pub fn text_input(input: Input, theme: &Palette) -> Input {
-    input.bg(theme.background).rounded(px(6.)).h(px(31.))
+    input.bg(theme.muted).rounded_full().h(px(CONTROL_HEIGHT))
 }
 
 /// Consistent page header with strong title hierarchy and optional subtitle + trailing actions.
@@ -178,17 +202,15 @@ pub fn page_header(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(12.))
-        .pb(px(14.))
-        .border_b_1()
-        .border_color(theme.border)
+        .gap(px(CONTROL_GAP))
+        .flex_shrink_0()
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(3.))
                 .flex_1()
-                .min_w(px(240.))
+                .min_w(px(160.))
                 .child(
                     div()
                         .text_size(px(18.))
@@ -259,7 +281,6 @@ impl From<&'static str> for ActionLabel {
     }
 }
 
-#[allow(dead_code)]
 pub fn icon_label(path: &'static str, text: &'static str) -> ActionLabel {
     ActionLabel {
         icon: Some(path),
@@ -284,108 +305,82 @@ fn styled_action(
     theme: &Palette,
 ) -> gpui::Stateful<gpui::Div> {
     let label = label.into();
-    let icon_color = match tone {
-        ButtonTone::Primary => theme.primary_foreground,
-        ButtonTone::Start => theme.success,
-        ButtonTone::Stop => theme.destructive,
-        ButtonTone::Destructive => theme.background,
-        ButtonTone::Secondary => theme.foreground,
-        ButtonTone::GhostDanger => theme.muted_foreground,
+    let (fg, fill, hover, pressed) = match tone {
+        ButtonTone::Primary => (
+            theme.primary_foreground,
+            theme.primary,
+            theme.primary_hover,
+            theme.primary_active,
+        ),
+        ButtonTone::Secondary => (
+            theme.foreground,
+            theme.muted,
+            theme.surface_hover,
+            theme.accent,
+        ),
+        ButtonTone::Start => (
+            theme.success,
+            theme.success.opacity(0.12),
+            theme.success.opacity(0.18),
+            theme.success.opacity(0.22),
+        ),
+        ButtonTone::Stop => (
+            theme.destructive,
+            theme.destructive.opacity(0.11),
+            theme.destructive.opacity(0.16),
+            theme.destructive.opacity(0.19),
+        ),
+        ButtonTone::Destructive => (
+            theme.primary_foreground,
+            theme.destructive,
+            theme.destructive.opacity(0.92),
+            theme.destructive.opacity(0.84),
+        ),
+        ButtonTone::GhostDanger => (
+            theme.muted_foreground,
+            gpui::transparent_black(),
+            theme.destructive.opacity(0.14),
+            theme.destructive.opacity(0.19),
+        ),
     };
-    div()
-        .id(id)
+
+    let hover_fg = if tone == ButtonTone::GhostDanger {
+        theme.destructive
+    } else {
+        fg
+    };
+
+    control(id, theme)
         .role(gpui::Role::Button)
         .aria_label(label.text)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
         .gap(px(6.))
-        .h(px(30.))
-        .flex_shrink_0()
         .whitespace_nowrap()
-        .px(px(11.))
-        .rounded(px(6.))
-        .border_1()
+        .px(px(12.))
         .text_size(px(13.))
         .font_weight(gpui::FontWeight::MEDIUM)
-        .when(tone == ButtonTone::Primary, |el| {
-            el.bg(theme.primary)
-                .border_color(theme.primary)
-                .text_color(theme.primary_foreground)
-                .hover(|style| {
-                    style
-                        .bg(theme.primary_hover)
-                        .border_color(theme.primary_hover)
-                })
-                .active(|style| {
-                    style
-                        .bg(theme.primary_active)
-                        .border_color(theme.primary_active)
-                })
-        })
-        .when(tone == ButtonTone::Start, |el| {
-            el.bg(theme.success.opacity(0.12))
-                .border_color(theme.success.opacity(0.36))
-                .text_color(theme.success)
-                .hover(|style| {
-                    style
-                        .bg(theme.success.opacity(0.18))
-                        .border_color(theme.success.opacity(0.55))
-                })
-                .active(|style| style.bg(theme.success.opacity(0.22)))
-        })
-        .when(tone == ButtonTone::Stop, |el| {
-            el.bg(theme.destructive.opacity(0.11))
-                .border_color(theme.destructive.opacity(0.34))
-                .text_color(theme.destructive)
-                .hover(|style| {
-                    style
-                        .bg(theme.destructive.opacity(0.16))
-                        .border_color(theme.destructive.opacity(0.52))
-                })
-                .active(|style| style.bg(theme.destructive.opacity(0.19)))
-        })
-        .when(tone == ButtonTone::Destructive, |el| {
-            el.bg(theme.destructive)
-                .border_color(theme.destructive)
-                .text_color(theme.background)
-                .hover(|style| style.opacity(0.92))
-                .active(|style| style.opacity(0.84))
-        })
-        .when(tone == ButtonTone::GhostDanger, |el| {
-            el.bg(gpui::transparent_black())
-                .border_color(theme.border)
-                .text_color(theme.muted_foreground)
-                .hover(|style| {
-                    style
-                        .bg(theme.destructive.opacity(0.14))
-                        .border_color(theme.destructive.opacity(0.45))
-                        .text_color(theme.destructive)
-                })
-                .active(|style| style.bg(theme.destructive.opacity(0.19)))
-        })
-        .when(tone == ButtonTone::Secondary, |el| {
-            el.bg(theme.muted)
-                .border_color(theme.control_border)
-                .text_color(theme.foreground)
-                .hover(|style| {
-                    style
-                        .bg(theme.surface_hover)
-                        .border_color(theme.muted_foreground.opacity(0.3))
-                })
-                .active(|style| style.bg(theme.accent))
-        })
-        .when_some(label.icon, |el, path| {
-            el.child(
-                svg()
-                    .path(path)
-                    .size(px(14.))
-                    .flex_shrink_0()
-                    .text_color(icon_color),
-            )
-        })
+        .bg(fill)
+        .text_color(fg)
+        .hover(move |style| style.bg(hover).text_color(hover_fg))
+        .active(|style| style.bg(pressed))
+        .when_some(label.icon, |el, path| el.child(glyph(path, 16., fg)))
         .child(self::label(label.text))
+}
+
+/// A circular action with an accessible name and a full-size pointer target.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    path: &'static str,
+    name: &'static str,
+    theme: &Palette,
+) -> gpui::Stateful<gpui::Div> {
+    control(id, theme)
+        .role(gpui::Role::Button)
+        .aria_label(name)
+        .w(px(CONTROL_HEIGHT))
+        .bg(theme.muted)
+        .hover(|style| style.bg(theme.surface_hover))
+        .active(|style| style.bg(theme.accent))
+        .child(glyph(path, 16., theme.foreground))
 }
 
 pub fn action_button<T: 'static>(
@@ -480,10 +475,12 @@ pub fn window_action_button<T: 'static>(
     .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
 }
 
-/// Unified width for every left sidebar across pages so switching tabs never
-/// shifts the vertical divider.
+// Compatibility for pages migrating independently to the single workspace.
+// Remove these five items together when the last sidebar caller has moved.
+#[allow(dead_code, reason = "legacy sidebar width")]
 pub const SIDEBAR_WIDTH: f32 = 232.0;
 
+#[allow(dead_code, reason = "legacy sidebar API during page migration")]
 pub fn sidebar_shell(theme: &Palette) -> gpui::Div {
     div()
         .flex()
@@ -491,11 +488,10 @@ pub fn sidebar_shell(theme: &Palette) -> gpui::Div {
         .flex_shrink_0()
         .w(px(SIDEBAR_WIDTH))
         .h_full()
-        .bg(theme.sidebar)
-        .border_r_1()
-        .border_color(theme.border)
+        .bg(theme.background)
 }
 
+#[allow(dead_code, reason = "legacy sidebar API during page migration")]
 pub fn sidebar_heading(text: &'static str, theme: &Palette) -> gpui::Div {
     div()
         .pt(px(2.))
@@ -507,7 +503,8 @@ pub fn sidebar_heading(text: &'static str, theme: &Palette) -> gpui::Div {
         .child(text)
 }
 
-pub fn sidebar_footer(theme: &Palette) -> gpui::Div {
+#[allow(dead_code, reason = "legacy sidebar API during page migration")]
+pub fn sidebar_footer(_theme: &Palette) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -515,12 +512,11 @@ pub fn sidebar_footer(theme: &Palette) -> gpui::Div {
         .min_h(px(48.))
         .px(px(12.))
         .py(px(8.))
-        .border_t_1()
-        .border_color(theme.border)
 }
 
 /// Sidebar labels stay aligned when counts appear or change.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code, reason = "legacy sidebar API during page migration")]
 pub fn sidebar_nav_row(
     id: impl Into<ElementId>,
     spring_id: impl Into<ElementId>,
@@ -582,13 +578,7 @@ pub fn sidebar_nav_row(
                             .flex_1()
                             .gap(px(9.))
                             .when_some(icon, |el, path| {
-                                el.child(
-                                    svg()
-                                        .path(path)
-                                        .size(px(15.))
-                                        .flex_shrink_0()
-                                        .text_color(blend_color(fg_off, accent, p)),
-                                )
+                                el.child(glyph(path, 16., blend_color(fg_off, accent, p)))
                             })
                             .child(div().truncate().child(label(text.clone()))),
                     )
@@ -615,43 +605,58 @@ pub fn toggle<T: 'static>(
     action: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> impl IntoElement {
     let spring_id = SharedString::from(format!("spring-{id}"));
-    let track_off = theme.muted;
+    let track_off = theme.control_off;
     let track_on = theme.primary;
-    let border_off = theme.control_off.opacity(0.55);
-    let border_on = theme.primary;
-    let thumb_off = theme.foreground.opacity(0.68);
+    let thumb_off = theme.foreground;
     let thumb_on = theme.primary_foreground;
-    div()
-        .id(SharedString::from(id))
+    let name = id
+        .strip_prefix("setting-")
+        .or_else(|| id.strip_prefix("toggle-"))
+        .unwrap_or(&id)
+        .replace('-', " ");
+
+    control(SharedString::from(id), theme)
         .role(gpui::Role::Switch)
-        .cursor_pointer()
-        .relative()
-        .flex()
-        .items_center()
-        .w(px(36.))
-        .h(px(20.))
-        .flex_shrink_0()
-        .rounded(px(99.))
-        .border_1()
-        .hover(|style| style.border_color(theme.muted_foreground.opacity(0.55)))
+        .aria_label(name)
+        .aria_toggled(checked.into())
+        .w(px(40.))
+        .hover(|style| style.bg(theme.surface_hover))
         .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
         .with_spring(
             spring_id,
             SpringAnimation::new(SNAPPY_SPRING).to(checked),
             move |el, phase| {
                 let p = phase.0.clamp(0.0, 1.0);
-                let thumb_x = 2.0 + 16.0 * p;
-                el.bg(blend_color(track_off, track_on, p))
-                    .border_color(blend_color(border_off, border_on, p))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(2.0))
-                            .left(px(thumb_x))
-                            .size(px(14.))
-                            .rounded(px(99.))
-                            .bg(blend_color(thumb_off, thumb_on, p)),
+                el.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            // Snap the track once. Derive the thumb from those same
+                            // device pixels so both caps have identical padding.
+                            let scale = window.scale_factor();
+                            let snap = |v: gpui::Pixels| (v * scale).round() / scale;
+                            let track =
+                                gpui::Bounds::new(bounds.origin.map(snap), bounds.size.map(snap));
+                            let inset = snap(px(4.));
+                            let diameter = track.size.height - inset * 2.;
+                            let travel = track.size.width - track.size.height;
+                            let thumb = gpui::Bounds::new(
+                                track.origin + gpui::point(inset + snap(travel * p), inset),
+                                gpui::size(diameter, diameter),
+                            );
+                            window.paint_quad(
+                                gpui::fill(track, blend_color(track_off, track_on, p))
+                                    .corner_radii(track.size.height / 2.),
+                            );
+                            window.paint_quad(
+                                gpui::fill(thumb, blend_color(thumb_off, thumb_on, p))
+                                    .corner_radii(diameter / 2.),
+                            );
+                        },
                     )
+                    .w_full()
+                    .h(px(24.)),
+                )
             },
         )
 }
@@ -661,34 +666,24 @@ pub fn segment(
     selected: bool,
     theme: &Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
+    control(id, theme)
+        .role(gpui::Role::RadioButton)
+        .aria_toggled(selected.into())
         .gap(px(6.))
-        .h(px(26.))
-        .flex_shrink_0()
         .whitespace_nowrap()
-        .px(px(10.))
-        .rounded(px(5.))
-        .border_1()
+        .px(px(12.))
         .text_size(px(12.))
-        .font_weight(gpui::FontWeight::MEDIUM)
+        .font_weight(if selected {
+            gpui::FontWeight::SEMIBOLD
+        } else {
+            gpui::FontWeight::MEDIUM
+        })
         .when(selected, |el| {
-            el.bg(theme.control_selected)
-                .border_color(theme.accent_text.opacity(0.32))
-                .text_color(theme.foreground)
+            el.bg(theme.control_selected).text_color(theme.accent_text)
         })
         .when(!selected, |el| {
-            el.border_color(gpui::transparent_black())
-                .text_color(theme.muted_foreground)
-                .hover(|style| {
-                    style
-                        .bg(theme.surface_hover.opacity(0.75))
-                        .text_color(theme.foreground)
-                })
+            el.text_color(theme.muted_foreground)
+                .hover(|style| style.bg(theme.surface_hover).text_color(theme.foreground))
                 .active(|style| style.bg(theme.accent))
         })
 }
@@ -702,20 +697,14 @@ pub fn animated_segment(
     theme: &Palette,
 ) -> impl IntoElement {
     let selected_bg = theme.control_selected;
-    let selected_border = theme.accent_text.opacity(0.32);
     let fg_off = theme.muted_foreground;
-    let fg_on = theme.foreground;
+    let fg_on = theme.accent_text;
     el.with_spring(
         spring_id,
         SpringAnimation::new(SNAPPY_SPRING).to(selected),
         move |el, phase| {
             let p = phase.0.clamp(0.0, 1.0);
             el.bg(blend_color(selected_bg.opacity(0.0), selected_bg, p))
-                .border_color(blend_color(
-                    selected_border.opacity(0.0),
-                    selected_border,
-                    p,
-                ))
                 .text_color(blend_color(fg_off, fg_on, p))
         },
     )
@@ -731,11 +720,12 @@ pub fn choice_button<T: 'static>(
     action: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     segment(id, selected, theme)
+        .aria_label(label)
         .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
         .child(self::label(label))
 }
 
-/// Recessed segmented control track for a set of [`choice_button`]s.
+/// Group mutually exclusive options, allowing longer sets to wrap.
 pub fn segmented_group(theme: &Palette, controls: impl IntoElement) -> impl IntoElement {
     segment_strip(theme).child(controls)
 }
@@ -745,35 +735,27 @@ pub fn segment_strip(theme: &Palette) -> gpui::Div {
         .flex()
         .flex_wrap()
         .items_center()
+        .min_w_0()
         .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(7.))
-        .bg(theme.background)
-        .border_1()
-        .border_color(theme.border)
+        .rounded(px(CONTROL_HEIGHT / 2.))
+        .bg(theme.card)
 }
 
-/// Group related rows without giving each entry its own border and shadow.
+/// Keep the list in the enclosing page's scroll region. Rows own their
+/// interactive states and align directly with the enclosing section.
 pub fn item_list(theme: &Palette, rows: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .children(rows.into_iter().enumerate().map(|(index, row)| {
-            div()
-                .when(index > 0, |item| {
-                    item.border_t_1().border_color(theme.border)
-                })
-                .child(row)
-        }))
+        .min_w_0()
+        .gap(px(CONTROL_GAP))
+        .text_color(theme.foreground)
+        .children(rows.into_iter().map(|row| div().min_w_0().child(row)))
 }
 
 pub fn row_icon(path: &'static str, theme: &Palette) -> gpui::Svg {
-    svg()
-        .path(path)
-        .size(px(20.))
-        .flex_shrink_0()
-        .text_color(theme.muted_foreground)
+    glyph(path, 20., theme.muted_foreground)
 }
 
 pub fn empty_state(title: &'static str, hint: &'static str, theme: &Palette) -> gpui::Div {
@@ -811,12 +793,11 @@ pub fn card(theme: &Palette) -> gpui::Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(12.))
-        .rounded(px(10.))
+        .min_w_0()
+        .gap(px(GROUP_GAP))
+        .rounded(px(18.))
         .bg(theme.card)
-        .border_1()
-        .border_color(theme.border)
-        .p(px(16.))
+        .p(px(INSET))
 }
 
 /// Shared modal scrim for the current page.
@@ -824,6 +805,8 @@ pub fn modal_overlay(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .occlude()
+        .role(gpui::Role::Dialog)
+        .tab_group()
         .absolute()
         .top(px(0.))
         .right(px(0.))
@@ -832,11 +815,11 @@ pub fn modal_overlay(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
         .flex()
         .items_center()
         .justify_center()
-        .p(px(24.))
+        .p(px(INSET))
         .bg(gpui::hsla(0., 0., 0., 0.68))
 }
 
-/// Consistent modal header with optional subtitle, bottom hairline, and close button.
+/// Consistent modal header with optional subtitle and close button.
 pub fn modal_header<T: 'static>(
     close_id: impl Into<ElementId>,
     title: &'static str,
@@ -850,10 +833,7 @@ pub fn modal_header<T: 'static>(
         .flex_shrink_0()
         .items_center()
         .justify_between()
-        .gap(px(12.))
-        .pb(px(14.))
-        .border_b_1()
-        .border_color(theme.border)
+        .gap(px(CONTROL_GAP))
         .child(
             div()
                 .flex()
@@ -879,42 +859,21 @@ pub fn modal_header<T: 'static>(
                 }),
         )
         .child(
-            div()
-                .id(close_id)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(28.))
-                .flex_shrink_0()
-                .rounded(px(6.))
-                .bg(theme.muted.opacity(0.7))
-                .border_1()
-                .border_color(theme.control_border)
-                .text_color(theme.muted_foreground)
-                .hover(|style| {
-                    style
-                        .bg(theme.surface_hover)
-                        .border_color(theme.muted_foreground.opacity(0.45))
-                        .text_color(theme.foreground)
-                })
-                .active(|style| style.bg(theme.accent))
-                .on_click(cx.listener(move |this, _, window, cx| on_close(this, window, cx)))
-                .child(svg().path("icons/close.svg").size(px(13.))),
+            icon_button(close_id, CLOSE_ICON, "Close", theme)
+                .debug_selector(|| "modal-close".to_string())
+                .on_click(cx.listener(move |this, _, window, cx| on_close(this, window, cx))),
         )
 }
 
-/// Consistent modal footer with subtle top hairline separator.
-pub fn modal_footer(theme: &Palette) -> gpui::Div {
+/// The enclosing modal supplies the gap above its actions.
+pub fn modal_footer(_theme: &Palette) -> gpui::Div {
     div()
         .flex()
+        .flex_wrap()
         .flex_shrink_0()
         .items_center()
         .justify_end()
-        .gap(px(8.))
-        .pt(px(12.))
-        .border_t_1()
-        .border_color(theme.border)
+        .gap(px(CONTROL_GAP))
 }
 
 pub fn error_line(message: SharedString, theme: &Palette) -> impl IntoElement {
@@ -922,21 +881,13 @@ pub fn error_line(message: SharedString, theme: &Palette) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(px(8.))
-        .rounded(px(5.))
+        .rounded(px(16.))
         .bg(theme.destructive.opacity(0.12))
-        .border_1()
-        .border_color(theme.destructive.opacity(0.45))
         .px(px(12.))
         .py(px(9.))
         .text_size(px(13.))
         .text_color(theme.destructive)
-        .child(
-            svg()
-                .path("icons/close.svg")
-                .size(px(14.))
-                .flex_shrink_0()
-                .text_color(theme.destructive),
-        )
+        .child(glyph(CLOSE_ICON, 16., theme.destructive))
         .child(label(message))
 }
 
@@ -1085,3 +1036,133 @@ pub fn run_async_in<T: 'static, R: Send + 'static>(
 
 #[allow(dead_code)]
 pub fn noop(_: &mut Window, _: &mut App) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        AssetSource as _, DevicePixels, Render, SvgRenderer, SvgSize, TestAppContext,
+        VisualTestContext, size,
+    };
+
+    #[test]
+    fn embedded_close_glyph_has_two_visible_diagonals() {
+        let bytes = crate::assets::Assets.load(CLOSE_ICON).unwrap().unwrap();
+        let renderer = SvgRenderer::new(std::sync::Arc::new(crate::assets::Assets));
+        let svg = renderer.parse_svg(&bytes).unwrap();
+        for edge in [16, 20] {
+            let side = DevicePixels(edge);
+            let image = renderer
+                .render_parsed(&svg, SvgSize::ExactSize(size(side, side)))
+                .unwrap();
+            let pixels = image.as_bytes(0).unwrap();
+            let alpha = |x: i32, y: i32| pixels[((y * edge + x) * 4 + 3) as usize];
+            let near = edge / 4;
+            let far = edge - 1 - near;
+            for x in [near, far] {
+                for y in [near, far] {
+                    assert!(alpha(x, y) > 128, "missing X stroke at ({x}, {y})");
+                }
+            }
+            assert_eq!(alpha(near, edge / 2), 0);
+        }
+    }
+
+    struct Header(usize);
+
+    impl Render for Header {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            card(crate::theme::palette()).w_full().child(modal_header(
+                "close-history",
+                "History",
+                Some("long subtitle ".repeat(100)),
+                crate::theme::palette(),
+                cx,
+                |this, _, _| this.0 += 1,
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn modal_close_keeps_its_target_and_accepts_keyboard_and_pointer(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(760.), px(520.)), |_, _| Header(0));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_scale_factor_change(1.25);
+        let header = window.root(&mut cx).unwrap();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            window.dispatch_keystroke(keystroke.clone(), cx);
+            window.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                cx,
+            );
+        });
+        header.read_with(&cx, |header, _| assert_eq!(header.0, 1));
+        let target = cx.debug_bounds("modal-close").unwrap();
+        assert_eq!(target.size, size(px(32.), px(32.)));
+        assert!(target.right() <= px(760.));
+        cx.simulate_click(
+            target.center() + gpui::point(px(13.), px(0.)),
+            Default::default(),
+        );
+        header.read_with(&cx, |header, _| assert_eq!(header.0, 2));
+    }
+
+    struct Switch(bool);
+
+    impl Render for Switch {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().flex().p(px(11.)).child(toggle(
+                "test-toggle".into(),
+                self.0,
+                crate::theme::palette(),
+                cx,
+                |_, _| {},
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn toggle_thumb_has_equal_device_pixel_insets_on_both_ends(cx: &mut TestAppContext) {
+        for checked in [false, true] {
+            let window = cx.add_window(move |_, _| Switch(checked));
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            for scale in [1., 1.25, 1.33, 1.5, 1.75, 2.] {
+                cx.simulate_scale_factor_change(scale);
+                let quads = cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    assert_eq!(window.scale_factor(), scale);
+                    window.painted_quads()
+                });
+                let track = quads
+                    .iter()
+                    .find(|q| {
+                        q.bounds.size.width.0 == (40. * scale).round()
+                            && q.bounds.size.height.0 == (24. * scale).round()
+                    })
+                    .unwrap()
+                    .bounds;
+                let thumb = quads
+                    .iter()
+                    .find(|q| {
+                        q.bounds.size.width == q.bounds.size.height
+                            && track.contains(&q.bounds.center())
+                    })
+                    .unwrap()
+                    .bounds;
+                let inset = (4. * scale).round();
+                let horizontal = if checked {
+                    track.right() - thumb.right()
+                } else {
+                    thumb.left() - track.left()
+                };
+                assert_eq!(horizontal.0, inset, "checked={checked}, scale={scale}");
+                assert_eq!((thumb.top() - track.top()).0, inset);
+                assert_eq!((track.bottom() - thumb.bottom()).0, inset);
+            }
+        }
+    }
+}
