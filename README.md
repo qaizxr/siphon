@@ -1,20 +1,26 @@
-<div align="center">
-  <img src="docs/images/logo.svg" alt="Siphon" width="72" height="72">
-  <h1>Siphon</h1>
-  <p>A native Windows download manager, multi-adapter accelerator, and LAN file transfer app.</p>
-  <p>
-    <a href="https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe"><img alt="Download for Windows x64" src="https://img.shields.io/badge/Download-Windows_x64_v2.0.0-3FA4F0?style=flat-square&logo=windows11&logoColor=white"></a>
-    <a href="https://github.com/qaizxr/siphon/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/qaizxr/siphon?style=flat-square&color=2d333b"></a>
-    <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-2d333b?style=flat-square"></a>
-  </p>
-  <p>
-    <a href="#features">Features</a> &middot;
-    <a href="#screenshots">Screenshots</a> &middot;
-    <a href="#quick-start">Quick Start</a> &middot;
-    <a href="docs/BUILDING.md">Build from Source</a> &middot;
-    <a href="docs/REFERENCE.md">Reference</a>
-  </p>
-</div>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.png">
+    <img alt="Siphon — Native Windows download manager, multi-adapter accelerator, and LAN transfer app" src="docs/images/hero-dark.png" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe"><img alt="Download Siphon v2.0.0 for Windows x64" src="https://img.shields.io/badge/Download-Windows_x64_v2.0.0-3FA4F0?style=flat-square&logo=windows11&logoColor=white" height="28"></a>
+  &nbsp;
+  <a href="https://github.com/qaizxr/siphon/releases/latest"><img alt="Release Notes" src="https://img.shields.io/badge/Release_Notes-v2.0.0-22272E?style=flat-square&logo=github&logoColor=white" height="28"></a>
+  &nbsp;
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-22272E?style=flat-square" height="28"></a>
+</p>
+
+<p align="center">
+  <a href="#features">Features</a> &nbsp;&middot;&nbsp;
+  <a href="#screenshots">Screenshots</a> &nbsp;&middot;&nbsp;
+  <a href="#quick-start">Quick Start</a> &nbsp;&middot;&nbsp;
+  <a href="docs/BUILDING.md">Build from Source</a> &nbsp;&middot;&nbsp;
+  <a href="docs/REFERENCE.md">Reference</a>
+</p>
 
 <br>
 
@@ -26,13 +32,13 @@
 
 ## Features
 
-- **Unified downloads** — Handle direct HTTP/HTTPS downloads, magnet links, `.torrent` files, and `yt-dlp` media links in one queue. Pause, resume, replace expired links, pick files inside a torrent, or choose video formats and subtitles.
-- **Multi-adapter merging** — Use Wi-Fi and Ethernet together on supported segmented downloads and route torrent peer connections across selected adapters.
-- **LAN device transfer** — Discover nearby Siphon PCs over your local network, pair with a six-digit code, and send files, folders, or text directly.
-- **Browser sharing** — Share a local HTTP link or QR code so any phone or browser can download files without installing an app, with optional uploads back to your PC.
-- **Per-adapter speed test** — Measure download speed, upload speed, latency, and jitter per network interface with saved history.
-- **Library & archives** — Search download and transfer history, reveal files in Explorer, and extract ZIP archives.
-- **Native Windows app** — Written in Rust with [GPUI](https://www.gpui.rs/) for low overhead, fast startup, and dark/light themes.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/features-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/features-light.png">
+    <img alt="Siphon features: Unified downloads, Multi-adapter merging, LAN device transfer, Browser sharing, Per-adapter speed test, and Native Windows UI" src="docs/images/features-dark.png" width="100%">
+  </picture>
+</p>
 
 > [!WARNING]
 > LAN transfers and browser shares are unencrypted. Pairing codes prevent accidental cross-pairing, not determined attacks. Use sharing only on trusted networks, and read the [networking limitations](docs/REFERENCE.md#security-and-limitations) before sharing sensitive files.
