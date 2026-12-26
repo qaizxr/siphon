@@ -29,9 +29,9 @@ use siphon_core::torrents::{
 
 use crate::theme::{Palette, palette};
 use crate::ui::{
-    action_button, card, choice_button, empty_state, error_line, format_bytes, format_speed,
-    format_when, muted, page_frame, run_async, run_async_in, section_heading, segmented_group,
-    subscribe_events, toggle, window_action_button,
+    action_button, card, choice_button, empty_state, error_line, format_bytes, format_speed, muted,
+    page_frame, run_async, run_async_in, section_heading, segmented_group, subscribe_events,
+    toggle, window_action_button,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,11 +42,11 @@ enum StatusFilter {
     Completed,
 }
 
-const FILTERS: [(StatusFilter, &str, &str); 4] = [
-    (StatusFilter::All, "All", "icons/download.svg"),
-    (StatusFilter::Active, "Active", "icons/down.svg"),
-    (StatusFilter::Paused, "Paused", "icons/pause.svg"),
-    (StatusFilter::Completed, "Completed", "icons/check.svg"),
+const FILTERS: [(StatusFilter, &str); 4] = [
+    (StatusFilter::All, "All"),
+    (StatusFilter::Active, "Active"),
+    (StatusFilter::Paused, "Paused"),
+    (StatusFilter::Completed, "Completed"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,6 +283,7 @@ pub struct DownloadsPage {
     ignored_clipboard: Option<String>,
     sleep_when_done: bool,
     sleep_pending: bool,
+    history_search: Entity<InputState>,
     history_open: bool,
     confirm_clear_history: bool,
     modal_focus: FocusHandle,
@@ -318,6 +319,15 @@ impl DownloadsPage {
             InputState::new(window, cx).placeholder("File, media, or magnet link (Ctrl+L)")
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search (Ctrl+F)"));
+        let history_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search history (Ctrl+F)"));
+        cx.subscribe(&history_search, |page, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                page.confirm_clear_history = false;
+                cx.notify();
+            }
+        })
+        .detach();
         let link_input = cx.new(|cx| InputState::new(window, cx).placeholder("New link…"));
         let verify_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Expected SHA-256…"));
@@ -524,6 +534,7 @@ impl DownloadsPage {
             ignored_clipboard: None,
             sleep_when_done: false,
             sleep_pending: false,
+            history_search,
             history_open: false,
             confirm_clear_history: false,
             modal_focus: cx.focus_handle(),
@@ -706,7 +717,7 @@ impl DownloadsPage {
         self.peak_download_bps = self.peak_download_bps.max(down_bps);
     }
 
-    fn live_activity_card(&self, theme: &Palette) -> impl IntoElement {
+    fn live_activity(&self, compact: bool, theme: &Palette) -> impl IntoElement {
         const MAX_SAMPLES: usize = 60;
         let active_downloads: Vec<&DownloadItem> = self
             .items
@@ -730,14 +741,9 @@ impl DownloadsPage {
             .collect();
         let active_down_count = active_downloads.len() + downloading_torrents.len();
         let seeding_count = seeding_torrents.len();
-        let is_active = active_down_count + seeding_count > 0;
         let has_active_down = active_down_count > 0;
 
-        let (current_down, current_up) = if is_active {
-            self.live_throughput()
-        } else {
-            (0, 0)
-        };
+        let (current_down, _) = self.live_throughput();
         let downloaded_total: u64 = active_downloads
             .iter()
             .map(|item| item.downloaded_bytes)
@@ -819,28 +825,20 @@ impl DownloadsPage {
 
             if !paused_downloads.is_empty() || !paused_torrents.is_empty() {
                 (
-                    "Download activity · Paused".to_string(),
+                    "Paused".to_string(),
                     theme.warning,
                     progress_of(&paused_downloads, &paused_torrents),
                 )
             } else if !failed_downloads.is_empty() || !failed_torrents.is_empty() {
                 (
-                    "Download activity · Failed".to_string(),
+                    "Failed".to_string(),
                     theme.destructive,
                     progress_of(&failed_downloads, &failed_torrents),
                 )
             } else if has_completed {
-                (
-                    "Download activity · Complete".to_string(),
-                    theme.success,
-                    1.0,
-                )
+                ("Complete".to_string(), theme.success, 1.0)
             } else {
-                (
-                    "Download activity · Stopped".to_string(),
-                    theme.muted_foreground,
-                    0.0,
-                )
+                ("Stopped".to_string(), theme.muted_foreground, 0.0)
             }
         };
         let eta_text = if has_active_down && current_down > 0 && grand_total > downloaded_total {
@@ -921,136 +919,60 @@ impl DownloadsPage {
             },
         )
         .w_full()
-        .h(px(60.));
+        .h(px(if compact { 36. } else { 64. }));
 
+        // Current transfer rates stay in the footer, even with the graph collapsed.
         div()
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .gap(px(6.))
-            .px(px(12.))
-            .py(px(8.))
-            .bg(theme.card)
-            .border_t_1()
-            .border_color(theme.border)
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        div().flex().items_center().gap(px(8.)).child(
-                            div()
-                                .relative()
-                                .top(crate::ui::text_offset())
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(status_color)
-                                .child(status_text),
-                        ),
-                    )
+                    .gap(px(16.))
+                    .text_size(px(12.))
                     .child(
                         div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(16.))
-                            .child(activity_stat(
-                                "Current",
-                                format_speed(current_down),
-                                theme.accent_text,
-                                theme,
-                            ))
-                            .child(activity_stat(
-                                "Peak",
-                                format_speed(self.peak_download_bps),
-                                theme.foreground,
-                                theme,
-                            ))
-                            .when(current_up > 0, |el| {
-                                el.child(activity_stat(
-                                    "Upload",
-                                    format_speed(current_up),
-                                    theme.chart_3,
-                                    theme,
-                                ))
-                            })
-                            .when(has_active_down, |el| {
-                                el.child(activity_stat(
-                                    "Total",
-                                    if grand_total > 0 {
-                                        format!(
-                                            "{} / {}",
-                                            format_bytes(downloaded_total),
-                                            format_bytes(grand_total)
-                                        )
-                                    } else {
-                                        format_bytes(downloaded_total)
-                                    },
-                                    theme.foreground,
-                                    theme,
-                                ))
-                                .child(activity_stat(
-                                    "ETA",
-                                    eta_text,
-                                    theme.foreground,
-                                    theme,
-                                ))
-                            }),
-                    ),
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(status_color)
+                            .child(format!("{status_text} · {:.1}%", fraction * 100.)),
+                    )
+                    .when(has_active_down, |el| {
+                        let mut total = format_bytes(downloaded_total);
+                        if grand_total > 0 {
+                            total.push_str(&format!(" / {}", format_bytes(grand_total)));
+                        }
+                        el.child(crate::ui::label(total)).child(muted(
+                            format!("ETA {eta_text}"),
+                            12.,
+                            theme,
+                        ))
+                    })
+                    .child(muted(
+                        format!("Peak {}", format_speed(self.peak_download_bps)),
+                        12.,
+                        theme,
+                    )),
             )
             .child(
                 div()
                     .relative()
                     .w_full()
-                    .rounded(px(6.))
                     .overflow_hidden()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.background)
                     .child(graph)
                     .child(
                         div()
                             .absolute()
-                            .top(px(4.))
-                            .left(px(6.))
-                            .rounded(px(4.))
-                            .bg(theme.background.opacity(0.90))
-                            .px(px(5.))
-                            .py(px(1.))
+                            .top_0()
+                            .left_0()
+                            .bg(theme.background)
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
                             .child(scale_label),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(4.))
-                            .rounded(px(2.))
-                            .overflow_hidden()
-                            .bg(theme.muted)
-                            .child(div().h_full().rounded(px(2.)).bg(status_color).w(
-                                gpui::Length::Definite(gpui::DefiniteLength::Fraction(fraction)),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .top(crate::ui::text_offset())
-                            .w(px(46.))
-                            .flex_shrink_0()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{:.1}%", fraction * 100.0)),
                     ),
             )
     }
@@ -1090,13 +1012,20 @@ impl DownloadsPage {
     }
 
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.history_open && matches!(self.dialog, AddDialog::Closed) {
+        if self.history_open {
+            self.history_search
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        } else if matches!(self.dialog, AddDialog::Closed) {
             self.search.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
 
     pub fn focus_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.read(cx).focus_handle(cx).focus(window, cx);
+        if !self.history_open && matches!(self.dialog, AddDialog::Closed) {
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
+        }
     }
 
     #[cfg(test)]
@@ -1203,213 +1132,112 @@ impl DownloadsPage {
         dl + tr
     }
 
-    fn sidebar(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_paused = self
-            .items
-            .iter()
-            .any(|item| item.status == DownloadStatus::Paused)
-            || self.torrent_items.iter().any(|item| item.is_paused());
-        let has_activity = self.has_activity();
-        let total = self.items.len() + self.torrent_items.len();
+    fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history = prefs::snapshot().history;
+        self.confirm_clear_history = false;
+        self.history_open = true;
+        self.history_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        if self.history.is_empty() {
+            self.modal_focus.focus(window, cx);
+        } else {
+            self.focus_search(window, cx);
+        }
+        cx.notify();
+    }
 
-        crate::ui::sidebar_shell(theme)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(48.))
-                    .px(px(12.))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        crate::ui::text_input(Input::new(&self.search), theme)
-                            .prefix(crate::ui::input_icon("icons/search.svg", 14., theme))
-                            .w_full(),
-                    ),
-            )
-            .child(
-                div()
-                    .id("downloads-sidebar-scroll")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(12.))
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_shrink_0()
-                            .gap(px(2.))
-                            .child(crate::ui::sidebar_heading("Views", theme))
-                            .children(FILTERS.into_iter().enumerate().map(
-                                |(idx, (filter, label, icon))| {
-                                    let active = self.filter == filter;
-                                    let count = self.filter_count(filter);
-                                    crate::ui::sidebar_nav_row(
-                                        SharedString::from(format!("filter-{label}")),
-                                        ("spring-downloads-filter", idx),
-                                        Some(icon),
-                                        label,
-                                        Some(count.to_string()),
-                                        active,
-                                        false,
-                                        theme,
-                                        cx.listener(move |page, _, _, cx| {
-                                            page.filter = filter;
-                                            page.reset_queue_selection();
-                                            cx.notify();
-                                        }),
-                                        Some(label),
-                                    )
-                                },
-                            )),
+    fn close_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_open = false;
+        self.queue_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn queue_tools(&self, width: f32, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_counts =
+            width >= 900. && (!self.items.is_empty() || !self.torrent_items.is_empty());
+        let filters = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .children(FILTERS.map(|(filter, label)| {
+                let selected = self.filter == filter;
+                choice_button(
+                    SharedString::from(format!("filter-{label}")),
+                    label,
+                    selected,
+                    theme,
+                    cx,
+                    move |page, cx| {
+                        page.filter = filter;
+                        page.reset_queue_selection();
+                        cx.notify();
+                    },
+                )
+                .debug_selector(move || label.into())
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .aria_selected(selected)
+                .tab_index(0)
+                .focus_visible(|style| style.bg(theme.control_selected).text_color(theme.primary))
+                .h(px(32.))
+                .when(show_counts, |el| {
+                    el.child(
+                        crate::ui::label(self.filter_count(filter).to_string())
+                            .text_color(theme.muted_foreground),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_shrink_0()
-                            .gap(px(8.))
-                            .pt(px(12.))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(crate::ui::sidebar_heading("Queue", theme))
-                            .child(Self::torrent_button(theme, cx).w_full())
-                            .when(has_activity, |el| {
-                                el.child(
-                                    action_button(
-                                        "pause-all",
-                                        crate::ui::icon_label("icons/pause.svg", "Pause all"),
-                                        false,
-                                        theme,
-                                        cx,
-                                        Self::pause_all,
-                                    )
-                                    .w_full(),
-                                )
-                            })
-                            .when(has_paused, |el| {
-                                el.child(
-                                    crate::ui::start_button(
-                                        "resume-all",
-                                        crate::ui::icon_label("icons/resume.svg", "Resume all"),
-                                        theme,
-                                        cx,
-                                        Self::resume_all,
-                                    )
-                                    .w_full(),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id("sleep-when-done")
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.))
-                                    .h(px(30.))
-                                    .px(px(6.))
-                                    .rounded(px(6.))
-                                    .hover(|style| style.bg(theme.card.opacity(0.65)))
-                                    .on_click(cx.listener(|page, _, _, cx| {
-                                        page.toggle_sleep(cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if self.sleep_when_done {
-                                                theme.warning
-                                            } else {
-                                                theme.muted_foreground
-                                            })
-                                            .child("Sleep when done"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("sleep-when-done-wrap")
-                                            .on_click(|_, _, cx| cx.stop_propagation())
-                                            .child(toggle(
-                                                "toggle-sleep-when-done".into(),
-                                                self.sleep_when_done,
-                                                theme,
-                                                cx,
-                                                Self::toggle_sleep,
-                                            )),
-                                    ),
-                            )
-                            .when(total > 0, |el| {
-                                el.child(
-                                    div()
-                                        .id("toggle-graph")
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.))
-                                        .h(px(30.))
-                                        .px(px(6.))
-                                        .rounded(px(6.))
-                                        .hover(|style| style.bg(theme.card.opacity(0.65)))
-                                        .on_click(cx.listener(|page, _, _, cx| {
-                                            page.expand_graph = !page.expand_graph;
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(if self.expand_graph {
-                                                    theme.foreground
-                                                } else {
-                                                    theme.muted_foreground
-                                                })
-                                                .child("Activity graph"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("toggle-graph-wrap")
-                                                .on_click(|_, _, cx| cx.stop_propagation())
-                                                .child(toggle(
-                                                    "toggle-activity-graph".into(),
-                                                    self.expand_graph,
-                                                    theme,
-                                                    cx,
-                                                    |page, cx| {
-                                                        page.expand_graph = !page.expand_graph;
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                        ),
-                                )
-                            }),
-                    ),
-            )
+                })
+            }));
+        let paused = self.filter_count(StatusFilter::Paused) > 0;
+        let active = self.has_activity();
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(16.))
+            .child(filters)
             .child(
-                crate::ui::sidebar_footer(theme).child(
-                    window_action_button(
-                        "toggle-history",
-                        crate::ui::icon_label("icons/clock.svg", "History"),
-                        false,
-                        theme,
-                        cx,
-                        |page, window, cx| {
-                            page.history = prefs::snapshot().history;
-                            page.confirm_clear_history = false;
-                            page.history_open = !page.history_open;
-                            if page.history_open {
-                                page.modal_focus.focus(window, cx);
-                            }
-                            cx.notify();
-                        },
-                    )
-                    .w_full(),
+                div().flex_1().min_w_0().flex().justify_end().child(
+                    crate::ui::text_input(Input::new(&self.search), theme)
+                        .prefix(crate::ui::input_icon("icons/search.svg", 14., theme))
+                        .w_full()
+                        .max_w(px(280.)),
                 ),
             )
+            .when(active || paused, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .gap(px(8.))
+                        .when(active, |el| {
+                            el.child(
+                                action_button(
+                                    "pause-all",
+                                    "Pause all",
+                                    false,
+                                    theme,
+                                    cx,
+                                    Self::pause_all,
+                                )
+                                .text_color(theme.warning)
+                                .debug_selector(|| "pause-all".into()),
+                            )
+                        })
+                        .when(paused, |el| {
+                            el.child(
+                                crate::ui::start_button(
+                                    "resume-all",
+                                    "Resume all",
+                                    theme,
+                                    cx,
+                                    Self::resume_all,
+                                )
+                                .debug_selector(|| "resume-all".into()),
+                            )
+                        }),
+                )
+            })
     }
 }
 
@@ -1418,13 +1246,25 @@ impl Render for DownloadsPage {
         let theme = palette();
         let batch_count = self.input.read(cx).value().split_whitespace().count();
         let history_open = self.history_open;
-        let queue_width = f32::from(window.viewport_size().width) - crate::ui::SIDEBAR_WIDTH;
+        // Once clearing history removes the focused search field, move focus back
+        // to the overlay so Escape still dismisses the modal.
+        if history_open && self.history.is_empty() && !self.modal_focus.is_focused(window) {
+            self.modal_focus.focus(window, cx);
+        }
+        // The shell renders the route full-width; only the page's 16px insets apply.
+        let queue_width = f32::from(window.viewport_size().width) - 2. * 16.;
+        let compact = window.viewport_size().height < px(640.);
         let link_bar = crate::ui::toolbar(theme)
+            // The workspace owns the base surface; the toolbar is just an inline row.
+            .min_h(px(0.))
+            .p(px(0.))
+            .bg(theme.background)
+            .border_b_0()
             .child(
                 crate::ui::text_input(Input::new(&self.input), theme)
                     .prefix(crate::ui::input_icon("icons/link.svg", 15., theme))
                     .flex_1()
-                    .min_w(px(200.)),
+                    .min_w_0(),
             )
             .child(
                 window_action_button(
@@ -1448,13 +1288,28 @@ impl Render for DownloadsPage {
                         }
                     },
                 )
-                .min_w(px(110.)),
+                .debug_selector(|| "download-button".into()),
+            )
+            .child(Self::torrent_button(theme, cx).debug_selector(|| "choose-torrent".into()))
+            .child(
+                window_action_button(
+                    "toggle-history",
+                    crate::ui::icon_label("icons/clock.svg", "History"),
+                    false,
+                    theme,
+                    cx,
+                    Self::open_history,
+                )
+                .debug_selector(|| "toggle-history".into()),
             );
         let main_pane = crate::ui::pane()
             .id("downloads-pane")
-            .flex_1()
-            .min_w_0()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .p(px(16.))
+            .gap(px(8.))
             .child(link_bar)
+            .child(self.queue_tools(queue_width, theme, cx))
             .on_drop(cx.listener(|page, paths: &ExternalPaths, window, cx| {
                 let torrents: Vec<String> = paths
                     .paths()
@@ -1493,11 +1348,7 @@ impl Render for DownloadsPage {
                         .items_center()
                         .justify_between()
                         .gap(px(12.))
-                        .bg(theme.card)
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .px(px(12.))
-                        .py(px(6.))
+                        .flex_shrink_0()
                         .child(
                             div()
                                 .flex()
@@ -1523,22 +1374,17 @@ impl Render for DownloadsPage {
                                         .child(banner),
                                 ),
                         )
-                        .child(
-                            action_button(
-                                "dismiss-banner",
-                                "Dismiss",
-                                false,
-                                theme,
-                                cx,
-                                |page, cx| {
-                                    page.completion_banner = None;
-                                    cx.notify();
-                                },
-                            )
-                            .h(px(24.))
-                            .px(px(8.))
-                            .text_size(px(12.)),
-                        ),
+                        .child(action_button(
+                            "dismiss-banner",
+                            "Dismiss",
+                            false,
+                            theme,
+                            cx,
+                            |page, cx| {
+                                page.completion_banner = None;
+                                cx.notify();
+                            },
+                        )),
                 )
             })
             .when_some(self.clipboard_hint.clone(), |el, hint| {
@@ -1548,11 +1394,7 @@ impl Render for DownloadsPage {
                         .items_center()
                         .justify_between()
                         .gap(px(12.))
-                        .bg(theme.card)
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .px(px(12.))
-                        .py(px(6.))
+                        .flex_shrink_0()
                         .child(
                             div()
                                 .flex()
@@ -1577,53 +1419,33 @@ impl Render for DownloadsPage {
                                         .child(hint.clone()),
                                 ),
                         )
-                        .child(
-                            window_action_button(
-                                "paste-from-clipboard",
-                                "Paste link",
-                                false,
-                                theme,
-                                cx,
-                                move |page, window, cx| page.paste_link(&hint, window, cx),
-                            )
-                            .h(px(24.))
-                            .px(px(8.))
-                            .text_size(px(12.)),
-                        ),
+                        .child(window_action_button(
+                            "paste-from-clipboard",
+                            "Paste link",
+                            false,
+                            theme,
+                            cx,
+                            move |page, window, cx| page.paste_link(&hint, window, cx),
+                        )),
                 )
             })
-            .child(self.queue(queue_width, theme, cx));
-
-        let page = div()
-            .flex()
-            .flex_row()
-            .size_full()
-            .min_h_0()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .text_size(px(13.))
-            .child(self.sidebar(theme, cx))
-            .child(main_pane);
+            .child(self.queue(queue_width, compact, theme, cx));
 
         div()
             .relative()
             .size_full()
-            .child(page)
+            .child(main_pane)
             .when(history_open, |el| {
                 el.child(crate::ui::fade_in_modal(
                     "fade-downloads-history",
                     crate::ui::modal_overlay("downloads-history-backdrop")
                         .track_focus(&self.modal_focus)
-                        .on_key_down(cx.listener(|page, event: &KeyDownEvent, _, cx| {
+                        .on_key_down(cx.listener(|page, event: &KeyDownEvent, window, cx| {
                             if event.keystroke.key == "escape" {
-                                page.history_open = false;
-                                cx.notify();
+                                page.close_history(window, cx);
                             }
                         }))
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            page.history_open = false;
-                            cx.notify();
-                        }))
+                        .on_click(cx.listener(|page, _, window, cx| page.close_history(window, cx)))
                         .child(self.history_card(theme, cx)),
                 ))
             })
@@ -1683,10 +1505,10 @@ impl DownloadsPage {
         let target = fraction.clamp(0.0, 1.0);
         div()
             .h(px(6.))
-            .rounded(px(2.))
+            .rounded_full()
             .overflow_hidden()
             .bg(theme.muted)
-            .child(div().h_full().rounded(px(2.)).bg(color).with_spring(
+            .child(div().h_full().rounded_full().bg(color).with_spring(
                 id,
                 SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(target),
                 |el, value| {
@@ -1696,33 +1518,6 @@ impl DownloadsPage {
                 },
             ))
     }
-}
-
-fn activity_stat(
-    label: &'static str,
-    value: String,
-    value_color: Hsla,
-    theme: &Palette,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .items_end()
-        .gap(px(1.))
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(theme.muted_foreground)
-                .child(label),
-        )
-        .child(
-            div()
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(value_color)
-                .whitespace_nowrap()
-                .child(value),
-        )
 }
 
 #[cfg(test)]
@@ -1766,6 +1561,105 @@ mod tests {
                 assert_eq!(page.error.is_some(), expected.is_empty());
                 assert!(page.items.is_empty());
             });
+        }
+    }
+
+    #[gpui::test]
+    async fn history_search_leaves_queue_alone_and_dialog_actions_fit(cx: &mut TestAppContext) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        DownloadsPage::new(
+                            window,
+                            cx,
+                            crate::backend::Backend::new(siphon_core::lan::LanState::default()),
+                        )
+                    })
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let page = window.root(&mut cx).unwrap();
+        cx.simulate_resize(size(px(744.), px(460.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let history = cx.debug_bounds("toggle-history").unwrap();
+        cx.simulate_click(history.center(), Default::default());
+        page.update_in(&mut cx, |page, window, cx| {
+            assert!(page.history_open);
+            page.history = vec![crate::library_page::test_record("torrent", "Archive.zip")];
+            page.search
+                .update(cx, |input, cx| input.set_value("keep", window, cx));
+            page.search_text = "keep".into();
+            page.focus_search(window, cx);
+            cx.notify();
+        });
+        for (query, matches) in [("missing", false), ("ARCHIVE", true)] {
+            page.update_in(&mut cx, |page, window, cx| {
+                assert!(
+                    page.history_search
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+                page.history_search
+                    .update(cx, |input, cx| input.set_value(query, window, cx));
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(cx.debug_bounds("history-no-matches").is_none(), matches);
+            assert!(
+                cx.debug_bounds("downloads-history-rows")
+                    .unwrap()
+                    .size
+                    .height
+                    > px(60.)
+            );
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        page.update_in(&mut cx, |page, _window, cx| {
+            assert!(page.history_open);
+            page.history.clear();
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        page.update_in(&mut cx, |page, window, _cx| {
+            assert!(page.modal_focus.is_focused(window));
+        });
+        cx.simulate_keystrokes("escape");
+        page.update_in(&mut cx, |page, window, cx| {
+            assert!(!page.history_open);
+            assert_eq!(page.search_text, "keep");
+            assert_eq!(page.search.read(cx).value().as_ref(), "keep");
+            page.open_torrent("local.torrent".into(), window, cx);
+        });
+        for (card, button) in [
+            ("torrent-options-card", "add-pending-torrent"),
+            ("media-options-card", "add-media"),
+        ] {
+            if button == "add-media" {
+                page.update_in(&mut cx, |page, window, cx| {
+                    page.input.update(cx, |input, cx| {
+                        input.set_value("https://youtu.be/example", window, cx)
+                    });
+                    page.add_source(window, cx);
+                    page.dialog.media_mut().unwrap().playlist = true;
+                });
+            }
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = cx.debug_bounds(card).unwrap();
+            let action = cx.debug_bounds(button).unwrap();
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(460.),
+                "{bounds:?}"
+            );
+            assert!(
+                action.top() > bounds.top() && action.bottom() <= bounds.bottom(),
+                "{button}: {action:?} inside {bounds:?}"
+            );
+            cx.simulate_keystrokes("escape");
+            assert!(page.read_with(&cx, |page, _| matches!(page.dialog, AddDialog::Closed)));
         }
     }
 
@@ -1866,6 +1760,7 @@ mod tests {
             let mut second = page.items[0].clone();
             second.id = "second".into();
             second.filename = "beta.zip".into();
+            second.status = DownloadStatus::Paused;
             page.items.push(second);
             page.sort = Some((rows::Column::Name, true));
             page.queue_focus.focus(window, cx);
@@ -1873,7 +1768,7 @@ mod tests {
         });
         let filter_bounds = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            FILTERS.map(|(_, label, _)| cx.debug_bounds(label).unwrap())
+            FILTERS.map(|(_, label)| cx.debug_bounds(label).unwrap())
         };
         let initial_filters = filter_bounds(&mut cx);
         for filter in [
@@ -1894,10 +1789,37 @@ mod tests {
         }
         // Selecting, switching, confirming removal, and deselecting a row
         // must never shift the queue viewport bounds.
-        for width in [1180., 760.] {
-            cx.simulate_resize(size(px(width), px(520.)));
+        for width in [1180., 1020., 760.] {
+            cx.simulate_resize(size(px(width), px(460.)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let initial_body = cx.debug_bounds("downloads-body").unwrap();
+            assert!(initial_body.size.width >= px(width - 32.));
+            assert!(initial_body.size.height >= px(80.), "{initial_body:?}");
+            assert_eq!(cx.debug_bounds("queue-Upload").is_some(), width == 1180.);
+            for group in [
+                &["download-button", "choose-torrent", "toggle-history"][..],
+                &[
+                    "All",
+                    "Active",
+                    "Paused",
+                    "Completed",
+                    "pause-all",
+                    "resume-all",
+                ],
+                &["open-download-folder", "sleep-when-done", "toggle-graph"],
+            ] {
+                let mut left = px(0.);
+                for selector in group {
+                    let bounds = cx.debug_bounds(selector).unwrap();
+                    assert!(
+                        bounds.left() >= left
+                            && bounds.right() <= px(width)
+                            && bounds.bottom() <= px(460.),
+                        "{selector} at {width}: {bounds:?}"
+                    );
+                    left = bounds.right();
+                }
+            }
             for (sel, confirm) in [
                 (Some(QueueKey::Download("second".into())), None),
                 (Some(QueueKey::Download("live-test".into())), None),

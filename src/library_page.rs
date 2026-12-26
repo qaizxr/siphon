@@ -1,14 +1,15 @@
-//! Library page: history records with sidebar filters, search, and stats.
+//! Library page: history records with inline filters, search, and stats.
 
 use gpui::{
     AppContext as _, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use siphon_core::prefs::{self, HistoryRecord};
 
 use crate::theme::{Palette, palette};
-use crate::ui::{format_bytes, format_when, page_header, row_icon, status_text};
+use crate::ui::{format_bytes, format_when, row_icon, status_text};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KindFilter {
@@ -41,16 +42,6 @@ impl KindFilter {
             KindFilter::Media => "Media",
             KindFilter::Torrent => "Torrents",
             KindFilter::Lan => "LAN",
-        }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            KindFilter::All => "icons/library.svg",
-            KindFilter::File => "icons/file.svg",
-            KindFilter::Media => "icons/clapperboard.svg",
-            KindFilter::Torrent => "icons/magnet.svg",
-            KindFilter::Lan => "icons/transfer.svg",
         }
     }
 
@@ -120,6 +111,9 @@ impl LibraryPage {
             &["history-updated", "prefs-updated"],
             |page, _payload, cx| {
                 page.records = prefs::snapshot().history;
+                if page.records.is_empty() {
+                    page.confirm_clear = false;
+                }
                 cx.notify();
             },
         );
@@ -150,228 +144,216 @@ impl LibraryPage {
         cx.notify();
     }
 
-    fn filtered(&self, query: &str) -> Vec<HistoryRecord> {
+    fn filtered(&self, query: &str) -> Vec<&HistoryRecord> {
         let q = query.trim().to_lowercase();
         self.records
             .iter()
-            .filter(|record| {
-                self.filter.matches(record)
-                    && (q.is_empty()
-                        || record.title.to_lowercase().contains(&q)
-                        || record.detail.to_lowercase().contains(&q)
-                        || record.kind.to_lowercase().contains(&q))
-            })
-            .cloned()
+            .filter(|record| self.filter.matches(record) && matches_history(record, &q))
             .collect()
     }
-}
 
-impl Render for LibraryPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = palette();
-        let filtered = self.filtered(&self.query_text);
-
-        let mut total_bytes = 0u64;
-        let mut completed = 0usize;
-        for record in &self.records {
-            if record.bytes > 0 {
-                total_bytes += record.bytes;
-            }
-            if record.status == "completed" {
-                completed += 1;
-            }
-        }
-
-        let sidebar_actions = if self.records.is_empty() {
-            div().into_any_element()
-        } else if self.confirm_clear {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    crate::ui::stop_button(
-                        "confirm-clear-library",
-                        crate::ui::icon_label("icons/delete.svg", "Confirm"),
+    fn clear_actions(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .gap(px(8.))
+            .when(!self.confirm_clear, |el| {
+                el.child(
+                    crate::ui::ghost_danger_button(
+                        "clear-library-history",
+                        "Clear history",
                         theme,
                         cx,
-                        |this, cx| this.clear_history(cx),
+                        |page, cx| {
+                            page.confirm_clear = true;
+                            cx.notify();
+                        },
                     )
-                    .flex_1(),
+                    .debug_selector(|| "clear-library-history".into()),
                 )
-                .child(
+            })
+            .when(self.confirm_clear, |el| {
+                el.child(
                     crate::ui::action_button(
                         "cancel-clear-library",
                         "Cancel",
                         false,
                         theme,
                         cx,
-                        |this, cx| {
-                            this.confirm_clear = false;
+                        |page, cx| {
+                            page.confirm_clear = false;
                             cx.notify();
                         },
                     )
-                    .flex_1(),
+                    .debug_selector(|| "cancel-clear-library".into()),
                 )
-                .into_any_element()
-        } else {
-            crate::ui::action_button(
-                "clear-library-history",
-                "Clear history",
-                false,
-                theme,
-                cx,
-                |this, cx| {
-                    this.confirm_clear = true;
-                    cx.notify();
-                },
-            )
-            .w_full()
-            .into_any_element()
-        };
-
-        let sidebar = crate::ui::sidebar_shell(theme)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(48.))
-                    .px(px(12.))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        crate::ui::text_input(Input::new(&self.query), theme)
-                            .prefix(crate::ui::input_icon("icons/search.svg", 14., theme))
-                            .w_full(),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .gap(px(2.))
-                    .p(px(12.))
-                    .child(crate::ui::sidebar_heading("Categories", theme))
-                    .children(
-                        KindFilter::ALL
-                            .into_iter()
-                            .enumerate()
-                            .map(|(idx, filter)| {
-                                let active = self.filter == filter;
-                                let count =
-                                    self.records.iter().filter(|r| filter.matches(r)).count();
-                                crate::ui::sidebar_nav_row(
-                                    SharedString::from(format!("filter-{}", filter.label())),
-                                    ("spring-library-filter", idx),
-                                    Some(filter.icon()),
-                                    filter.label(),
-                                    Some(count.to_string()),
-                                    active,
-                                    false,
-                                    theme,
-                                    cx.listener(move |page, _, _, cx| {
-                                        page.filter = filter;
-                                        cx.notify();
-                                    }),
-                                    None,
-                                )
-                            }),
-                    ),
-            )
-            .when(!self.records.is_empty(), |el| {
-                el.child(
-                    crate::ui::sidebar_footer(theme)
-                        .flex_col()
-                        .items_stretch()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .text_size(px(11.))
-                                .text_color(theme.muted_foreground)
-                                .child(format!("{completed} completed"))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.foreground)
-                                        .child(format_bytes(total_bytes)),
-                                ),
-                        )
-                        .child(sidebar_actions),
+                .child(
+                    crate::ui::destructive_button(
+                        "confirm-clear-library",
+                        crate::ui::icon_label("icons/delete.svg", "Clear all history"),
+                        theme,
+                        cx,
+                        Self::clear_history,
+                    )
+                    .debug_selector(|| "confirm-clear-library".into()),
                 )
-            });
-
-        let results = (filtered.len() != self.records.len()).then(|| {
-            status_text(
-                format!("{} of {} items", filtered.len(), self.records.len()),
-                theme.muted_foreground,
-            )
-            .into_any_element()
-        });
-
-        div()
-            .flex()
-            .flex_row()
-            .size_full()
-            .min_h_0()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .text_size(px(13.))
-            .child(sidebar)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .when_some(self.error.clone(), |el, error| {
-                        el.child(
-                            div()
-                                .px(px(28.))
-                                .pt(px(14.))
-                                .child(crate::ui::error_line(error, theme)),
-                        )
-                    })
-                    .child(
-                        crate::ui::page_frame("library-scroll", theme)
-                            .px(px(28.))
-                            .py(px(22.))
-                            .gap(px(18.))
-                            .child(page_header("Library", None, results, theme))
-                            .child(if self.records.is_empty() {
-                                crate::ui::empty_state(
-                                    "Your library is empty",
-                                    "Downloads and local transfers appear here automatically.",
-                                    theme,
-                                )
-                                .into_any_element()
-                            } else if filtered.is_empty() {
-                                no_matches(theme, cx).into_any_element()
-                            } else {
-                                div()
-                                    .border_b_1()
-                                    .border_color(theme.border)
-                                    .overflow_hidden()
-                                    .child(crate::ui::item_list(
-                                        theme,
-                                        filtered.iter().map(|record| record_row(record, theme, cx)),
-                                    ))
-                                    .into_any_element()
-                            }),
-                    ),
-            )
+            })
     }
 }
 
-fn record_row(
+impl Render for LibraryPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = palette();
+        let filtered = self.filtered(&self.query_text);
+        let total = self.records.len();
+        let show_counts = total > 0 && window.viewport_size().width >= px(900.);
+        let filters = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.))
+            .children(KindFilter::ALL.into_iter().map(|filter| {
+                let label = filter.label();
+                let selected = self.filter == filter;
+                crate::ui::choice_button(
+                    SharedString::from(format!("filter-{label}")),
+                    label,
+                    selected,
+                    theme,
+                    cx,
+                    move |page, cx| {
+                        page.filter = filter;
+                        cx.notify();
+                    },
+                )
+                .debug_selector(move || format!("library-{label}"))
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .aria_selected(selected)
+                .tab_index(0)
+                .focus_visible(|style| style.bg(theme.control_selected).text_color(theme.primary))
+                .h(px(32.))
+                .when(show_counts, |el| {
+                    el.child(
+                        crate::ui::label(
+                            self.records
+                                .iter()
+                                .filter(|r| filter.matches(r))
+                                .count()
+                                .to_string(),
+                        )
+                        .text_color(theme.muted_foreground),
+                    )
+                })
+            }));
+        crate::ui::pane()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .p(px(16.))
+            .gap(px(16.))
+            .child(
+                crate::ui::toolbar(theme)
+                    // Filters and search share one borderless row on the workspace surface.
+                    .min_h(px(0.))
+                    .p(px(0.))
+                    .bg(theme.background)
+                    .border_b_0()
+                    .gap(px(16.))
+                    .items_center()
+                    .child(filters)
+                    .child(
+                        div().flex_1().min_w_0().flex().justify_end().child(
+                            crate::ui::text_input(Input::new(&self.query), theme)
+                                .prefix(crate::ui::input_icon("icons/search.svg", 14., theme))
+                                .w_full()
+                                .max_w(px(320.)),
+                        ),
+                    ),
+            )
+            .when_some(self.error.clone(), |el, error| {
+                el.child(crate::ui::error_line(error, theme))
+            })
+            .child(
+                crate::ui::page_frame("library-scroll", theme)
+                    .debug_selector(|| "library-results".into())
+                    .p(px(0.))
+                    .gap(px(0.))
+                    .child(if self.records.is_empty() {
+                        crate::ui::empty_state(
+                            "Your library is empty",
+                            "Downloads and local transfers appear here automatically.",
+                            theme,
+                        )
+                        .into_any_element()
+                    } else if filtered.is_empty() {
+                        no_matches(theme, cx).into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_shrink_0()
+                            .children(filtered.iter().map(|record| {
+                                record_row(record, theme, cx, |page, path, cx| {
+                                    page.error = siphon_core::platform::open_path(path)
+                                        .err()
+                                        .map(Into::into);
+                                    cx.notify();
+                                })
+                            }))
+                            .into_any_element()
+                    }),
+            )
+            .when(total > 0, |el| {
+                let completed = self
+                    .records
+                    .iter()
+                    .filter(|record| record.status == "completed")
+                    .count();
+                let bytes = self
+                    .records
+                    .iter()
+                    .fold(0u64, |sum, record| sum.saturating_add(record.bytes));
+                let count = if filtered.len() == total {
+                    format!("{total} {}", if total == 1 { "item" } else { "items" })
+                } else {
+                    format!("{} of {total} items", filtered.len())
+                };
+                el.child(
+                    crate::ui::status_bar(theme)
+                        .bg(theme.background)
+                        .border_t_0()
+                        .px(px(0.))
+                        .gap(px(16.))
+                        .justify_between()
+                        .child(status_text(
+                            format!("{count} · {completed} completed · {}", format_bytes(bytes)),
+                            theme.muted_foreground,
+                        ))
+                        .child(self.clear_actions(theme, cx)),
+                )
+            })
+    }
+}
+
+/// Both history views accept the displayed type as well as the original transfer kind.
+pub(crate) fn matches_history(record: &HistoryRecord, query: &str) -> bool {
+    query.is_empty()
+        || [
+            record.title.as_str(),
+            &record.detail,
+            &record.kind,
+            kind_meta(record).0,
+            &record.status,
+            record.destination.as_deref().unwrap_or_default(),
+        ]
+        .iter()
+        .any(|value| value.to_lowercase().contains(query))
+}
+
+pub(crate) fn record_row<T: 'static>(
     record: &HistoryRecord,
     theme: &Palette,
-    cx: &mut Context<LibraryPage>,
+    cx: &mut Context<T>,
+    open: impl Fn(&mut T, &str, &mut Context<T>) + 'static,
 ) -> gpui::AnyElement {
     let (kind_label, icon) = kind_meta(record);
     let mut meta = kind_label.to_string();
@@ -395,12 +377,13 @@ fn record_row(
         .items_center()
         .justify_between()
         .gap(px(16.))
-        .px(px(16.))
-        .py(px(11.))
+        .flex_shrink_0()
+        .py(px(10.))
         .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
         .child(
             div()
                 .flex()
+                .flex_1()
                 .min_w_0()
                 .items_center()
                 .gap(px(12.))
@@ -442,10 +425,7 @@ fn record_row(
                         theme,
                         cx,
                         move |page, cx| {
-                            page.error = siphon_core::platform::open_path(&destination)
-                                .err()
-                                .map(Into::into);
-                            cx.notify();
+                            open(page, &destination, cx);
                         },
                     ))
                 }),
@@ -473,4 +453,77 @@ fn no_matches(theme: &Palette, cx: &mut Context<LibraryPage>) -> impl IntoElemen
             cx.notify();
         },
     ))
+}
+
+#[cfg(test)]
+pub(crate) fn test_record(kind: &str, title: &str) -> HistoryRecord {
+    HistoryRecord {
+        id: title.into(),
+        kind: kind.into(),
+        title: title.into(),
+        detail: String::new(),
+        bytes: 1024,
+        status: "completed".into(),
+        destination: Some(format!("Downloads/{title}")),
+        duration_secs: 1.,
+        when: 1,
+    }
+}
+
+#[gpui::test]
+async fn inline_filters_combine_with_search_and_clear_requires_confirmation(
+    cx: &mut gpui::TestAppContext,
+) {
+    let window = cx
+        .update(|cx| {
+            gpui_component::init(cx);
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| LibraryPage::new(window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+    let page = window.root(&mut cx).unwrap();
+    page.update_in(&mut cx, |page, window, cx| {
+        page.records = vec![
+            test_record("lan-send", "Photo.jpg"),
+            test_record("file", "Photo.png"),
+            test_record("torrent", "Archive.zip"),
+        ];
+        page.query
+            .update(cx, |input, cx| input.set_value(" PHOTO ", window, cx));
+    });
+    for width in [744., 1180.] {
+        page.update_in(&mut cx, |page, _window, cx| {
+            page.filter = KindFilter::All;
+            page.confirm_clear = false;
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(width), px(460.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let results = cx.debug_bounds("library-results").unwrap();
+        let all = cx.debug_bounds("library-All").unwrap();
+        let lan = cx.debug_bounds("library-LAN").unwrap();
+        assert!(results.size.width >= px(width - 32.));
+        assert_eq!(lan.top(), all.top());
+        assert!(lan.bottom() <= results.top() && lan.right() < px(width - 160.));
+        cx.simulate_click(lan.center(), Default::default());
+        page.read_with(&cx, |page, _| {
+            let records = page.filtered(&page.query_text);
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].title, "Photo.jpg");
+            assert_eq!(page.filtered("sent").len(), 1);
+            assert!(page.filtered("Archive").is_empty());
+        });
+        let clear = cx.debug_bounds("clear-library-history").unwrap();
+        cx.simulate_click(clear.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let confirm = cx.debug_bounds("confirm-clear-library").unwrap();
+        assert!(confirm.right() <= px(width) && confirm.bottom() <= px(460.));
+        let cancel = cx.debug_bounds("cancel-clear-library").unwrap();
+        cx.simulate_click(cancel.center(), Default::default());
+        assert!(page.read_with(&cx, |page, _| !page.confirm_clear
+            && page.records.len() == 3));
+    }
 }

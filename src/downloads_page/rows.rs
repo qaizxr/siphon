@@ -65,6 +65,7 @@ impl DownloadsPage {
     pub(super) fn queue(
         &self,
         width: f32,
+        compact: bool,
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -79,15 +80,18 @@ impl DownloadsPage {
             .items_center()
             .flex_shrink_0()
             .h(px(32.))
-            .bg(theme.card.opacity(0.4))
-            .border_b_1()
-            .border_color(theme.border)
             .children(columns.iter().copied().map(|column| {
                 let (label, _) = column.spec();
                 let order = self.sort.filter(|(key, _)| *key == column);
                 column
                     .cell()
                     .id(label)
+                    .tab_index(0)
+                    .focus_visible(|style| {
+                        style.bg(theme.control_selected).text_color(theme.primary)
+                    })
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Sort by {label}"))
                     .debug_selector(move || format!("queue-{label}"))
                     .cursor_pointer()
                     .h_full()
@@ -98,11 +102,7 @@ impl DownloadsPage {
                     } else {
                         theme.muted_foreground
                     })
-                    .hover(|style| {
-                        style
-                            .bg(theme.card.opacity(0.85))
-                            .text_color(theme.foreground)
-                    })
+                    .hover(|style| style.bg(theme.surface_hover).text_color(theme.foreground))
                     .child(crate::ui::label(label))
                     .when_some(order, |el, (_, descending)| {
                         el.child(
@@ -124,16 +124,12 @@ impl DownloadsPage {
             }));
         let actions = (total > 0).then(|| {
             // Reserve the same space before and after selection, including confirmations.
-            let stacked = width < 700.;
+            let stacked = width < 740.;
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .h(px(if stacked { 86. } else { 50. }))
-                .px(px(14.))
-                .bg(theme.card)
-                .border_t_1()
-                .border_color(theme.border)
                 .child(match rows.iter().find(|row| row.is_selected(self)) {
                     Some(row) => row.actions(self, stacked, theme, cx).into_any_element(),
                     None => div()
@@ -150,6 +146,7 @@ impl DownloadsPage {
             .role(gpui::Role::ListBox)
             .aria_label("Downloads")
             .track_focus(&self.queue_focus)
+            .focus_visible(|style| style.bg(theme.surface_hover.opacity(0.25)))
             .track_scroll(&self.queue_scroll)
             .on_key_down(cx.listener(Self::queue_key_down))
             .p(px(0.))
@@ -222,15 +219,22 @@ impl DownloadsPage {
         let download_dir_open = download_dir.clone();
         let (merge_icon, merge_label, merge_color) = self.network_merge_status(theme);
         let status = crate::ui::status_bar(theme)
-            .child(crate::ui::label(if count == total {
-                format!("{total} {}", if total == 1 { "item" } else { "items" })
-            } else {
-                format!("{count} of {total} items")
-            }))
-            .child(crate::ui::divider(theme))
+            // Keep the footer on the workspace surface without a stacked card edge.
+            .bg(theme.background)
+            .border_t_0()
+            .px(px(0.))
+            .gap(px(16.))
+            .when(count != total, |el| {
+                el.child(crate::ui::label(format!("{count} of {total}")))
+            })
             .child(
                 div()
                     .id("open-download-folder")
+                    .tab_index(0)
+                    .role(gpui::Role::Button)
+                    .aria_label("Open downloads folder")
+                    .focus_visible(|style| style.text_color(theme.primary))
+                    .debug_selector(|| "open-download-folder".into())
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -250,17 +254,20 @@ impl DownloadsPage {
                         page.open_folder(download_dir_open.clone(), cx)
                     })),
             )
-            .child(crate::ui::divider(theme))
             .child(
                 div()
                     .id("downloads-network-merge")
+                    .tab_index(0)
+                    .role(gpui::Role::Button)
+                    .aria_label("Open networks")
+                    .focus_visible(|style| style.text_color(theme.primary))
                     .cursor_pointer()
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .h(px(24.))
                     .px(px(4.))
-                    .rounded(px(3.))
+                    .rounded_full()
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_color(merge_color)
@@ -282,54 +289,56 @@ impl DownloadsPage {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .flex_shrink_0()
+                    .gap(px(8.))
                     .child(
-                        svg()
-                            .path("icons/down.svg")
-                            .size(px(13.))
-                            .text_color(if down > 0 {
-                                theme.accent_text
-                            } else {
-                                theme.muted_foreground
-                            }),
+                        crate::ui::label("Sleep when done")
+                            .when(self.sleep_when_done, |el| el.text_color(theme.warning)),
                     )
                     .child(
                         div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if down > 0 {
-                                theme.foreground
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(crate::ui::label(format_speed(down))),
+                            .debug_selector(|| "sleep-when-done".into())
+                            .child(toggle(
+                                "toggle-sleep-when-done".into(),
+                                self.sleep_when_done,
+                                theme,
+                                cx,
+                                Self::toggle_sleep,
+                            )),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        svg()
-                            .path("icons/up.svg")
-                            .size(px(13.))
-                            .text_color(if up > 0 {
-                                theme.chart_3
+            .when(total > 0, |el| {
+                el.child(rate(
+                    "icons/down.svg",
+                    "Download",
+                    down,
+                    theme.chart_2,
+                    theme,
+                ))
+                .child(rate("icons/up.svg", "Upload", up, theme.chart_3, theme))
+                .child(
+                    action_button(
+                        "toggle-graph",
+                        crate::ui::icon_label(
+                            "icons/pulse.svg",
+                            if self.expand_graph {
+                                "Hide graph"
                             } else {
-                                theme.muted_foreground
-                            }),
+                                "Graph"
+                            },
+                        ),
+                        false,
+                        theme,
+                        cx,
+                        |page, cx| {
+                            page.expand_graph = !page.expand_graph;
+                            cx.notify();
+                        },
                     )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if up > 0 {
-                                theme.foreground
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(crate::ui::label(format_speed(up))),
-                    ),
-            );
+                    .aria_expanded(self.expand_graph)
+                    .debug_selector(|| "toggle-graph".into()),
+                )
+            });
         div()
             .flex()
             .flex_col()
@@ -339,177 +348,162 @@ impl DownloadsPage {
             .child(body)
             .children(actions)
             .when(total > 0 && self.expand_graph, |el| {
-                el.child(self.live_activity_card(theme))
+                el.child(self.live_activity(compact, theme).into_any_element())
             })
-            .child(status)
+            .child(div().flex_shrink_0().pt(px(8.)).child(status))
     }
 
     pub(super) fn history_card(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let records = self.history.clone();
+        let query = self.history_search.read(cx).value().trim().to_lowercase();
+        let records: Vec<_> = self
+            .history
+            .iter()
+            .filter(|record| crate::library_page::matches_history(record, &query))
+            .collect();
         let count = records.len();
+        let total = self.history.len();
         card(theme)
             .id("downloads-history-card")
-            .rounded(px(12.))
-            .border_color(theme.control_border)
+            .debug_selector(|| "downloads-history-card".into())
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
             .w(px(680.))
             .max_w(gpui::DefiniteLength::Fraction(0.92))
-            .max_h(gpui::DefiniteLength::Fraction(0.85))
-            .p(px(20.))
-            .gap(px(14.))
+            .max_h(gpui::DefiniteLength::Fraction(0.90))
+            .gap(px(16.))
             .child(crate::ui::modal_header(
                 "close-history",
                 "History",
-                (count > 0).then(|| format!("{count} items")),
+                (total > 0).then(|| {
+                    if count == total {
+                        format!("{total} items")
+                    } else {
+                        format!("{count} of {total} items")
+                    }
+                }),
                 theme,
                 cx,
-                |page, _, cx| {
-                    page.history_open = false;
-                    cx.notify();
-                },
+                Self::close_history,
             ))
-            .when(records.is_empty(), |el| {
+            .when(total == 0, |el| {
                 el.child(empty_state(
                     "No history yet",
                     "Completed downloads and transfers will appear here.",
                     theme,
                 ))
             })
-            .when(!records.is_empty(), |el| {
-                el.child(
-                    div()
-                        .id("downloads-history-rows")
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(crate::ui::item_list(
-                            theme,
-                            records.into_iter().map(|record| {
-                                let destination = record.destination.clone();
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(12.))
-                                    .px(px(6.))
-                                    .py(px(10.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .min_w(px(0.))
-                                            .flex_col()
-                                            .gap(px(2.))
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .text_size(px(13.))
-                                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                                    .child(record.title.clone()),
-                                            )
-                                            .child(muted(
-                                                format!(
-                                                    "{}{}, {}",
-                                                    record.kind,
-                                                    if record.bytes > 0 {
-                                                        format!(", {}", format_bytes(record.bytes))
-                                                    } else {
-                                                        String::new()
-                                                    },
-                                                    format_when(record.when)
-                                                ),
-                                                12.,
-                                                theme,
-                                            )),
+            .when(total > 0, |el| {
+                el.h(px(560.))
+                    .child(
+                        crate::ui::text_input(Input::new(&self.history_search), theme)
+                            .prefix(crate::ui::input_icon("icons/search.svg", 14., theme))
+                            .w_full()
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .id("downloads-history-rows")
+                            .debug_selector(|| "downloads-history-rows".into())
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .when(records.is_empty(), |el| {
+                                el.child(
+                                    empty_state(
+                                        "No matching history",
+                                        "Try a different search.",
+                                        theme,
                                     )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .text_color(if record.status == "failed" {
-                                                        theme.destructive
-                                                    } else {
-                                                        theme.muted_foreground
-                                                    })
-                                                    .child(record.status.clone()),
-                                            )
-                                            .when_some(destination, |el, path| {
-                                                el.child(action_button(
-                                                    SharedString::from(format!(
-                                                        "history-open-{}",
-                                                        record.id
-                                                    )),
-                                                    crate::ui::icon_label(
-                                                        "icons/folder-open.svg",
-                                                        "Open",
-                                                    ),
-                                                    false,
-                                                    theme,
-                                                    cx,
-                                                    move |page, cx| {
-                                                        page.open_folder(path.clone(), cx)
-                                                    },
-                                                ))
-                                            }),
-                                    )
-                                    .into_any_element()
+                                    .debug_selector(|| "history-no-matches".into()),
+                                )
+                            })
+                            .children(records.into_iter().map(|record| {
+                                crate::library_page::record_row(
+                                    record,
+                                    theme,
+                                    cx,
+                                    |page, path, cx| page.open_folder(path.to_owned(), cx),
+                                )
+                            })),
+                    )
+                    .child(
+                        crate::ui::modal_footer(theme)
+                            .when(!self.confirm_clear_history, |el| {
+                                el.child(crate::ui::ghost_danger_button(
+                                    "clear-history",
+                                    "Clear history",
+                                    theme,
+                                    cx,
+                                    |page, cx| {
+                                        page.confirm_clear_history = true;
+                                        cx.notify();
+                                    },
+                                ))
+                            })
+                            .when(self.confirm_clear_history, |el| {
+                                el.child(action_button(
+                                    "cancel-clear-history",
+                                    "Cancel",
+                                    false,
+                                    theme,
+                                    cx,
+                                    |page, cx| {
+                                        page.confirm_clear_history = false;
+                                        cx.notify();
+                                    },
+                                ))
+                                .child(
+                                    crate::ui::destructive_button(
+                                        "confirm-clear-history",
+                                        crate::ui::icon_label(
+                                            "icons/delete.svg",
+                                            "Clear all history",
+                                        ),
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            match prefs::update(|prefs| prefs.history.clear()) {
+                                                Ok(updated) => {
+                                                    page.history = updated.history;
+                                                    page.error = None;
+                                                }
+                                                Err(message) => page.error = Some(message.into()),
+                                            }
+                                            page.confirm_clear_history = false;
+                                            cx.notify();
+                                        },
+                                    ),
+                                )
                             }),
-                        )),
-                )
-                .child(
-                    crate::ui::modal_footer(theme)
-                        .when(!self.confirm_clear_history, |el| {
-                            el.child(action_button(
-                                "clear-history",
-                                "Clear history",
-                                false,
-                                theme,
-                                cx,
-                                |page, cx| {
-                                    page.confirm_clear_history = true;
-                                    cx.notify();
-                                },
-                            ))
-                        })
-                        .when(self.confirm_clear_history, |el| {
-                            el.child(action_button(
-                                "cancel-clear-history",
-                                "Cancel",
-                                false,
-                                theme,
-                                cx,
-                                |page, cx| {
-                                    page.confirm_clear_history = false;
-                                    cx.notify();
-                                },
-                            ))
-                            .child(crate::ui::destructive_button(
-                                "confirm-clear-history",
-                                crate::ui::icon_label("icons/delete.svg", "Clear all history"),
-                                theme,
-                                cx,
-                                |page, cx| {
-                                    match prefs::update(|prefs| prefs.history.clear()) {
-                                        Ok(updated) => {
-                                            page.history = updated.history;
-                                            page.error = None;
-                                        }
-                                        Err(message) => page.error = Some(message.into()),
-                                    }
-                                    page.confirm_clear_history = false;
-                                    cx.notify();
-                                },
-                            ))
-                        }),
-                )
+                    )
             })
     }
+}
+
+fn rate(
+    icon: &'static str,
+    label: &str,
+    speed: u64,
+    color: Hsla,
+    theme: &Palette,
+) -> impl IntoElement + use<> {
+    let text = format_speed(speed);
+    div()
+        .id(format!("rate-{label}"))
+        .role(gpui::Role::Label)
+        .aria_label(format!("{label} {text}"))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .flex_shrink_0()
+        .child(svg().path(icon).size(px(14.)).text_color(if speed > 0 {
+            color
+        } else {
+            theme.muted_foreground
+        }))
+        .child(crate::ui::label(text).when(speed > 0, |el| el.text_color(theme.foreground)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -552,7 +546,7 @@ impl Column {
     fn for_width(width: f32) -> Vec<Self> {
         // Keep the filename readable when optional columns disappear.
         let mut columns = Self::ALL.to_vec();
-        let mut required = 150. + columns.iter().map(|column| column.spec().1).sum::<f32>();
+        let mut required = 260. + columns.iter().map(|column| column.spec().1).sum::<f32>();
         for optional in [Self::Up, Self::Received, Self::Eta, Self::Size] {
             if required <= width {
                 break;
@@ -725,7 +719,7 @@ impl<'a> QueueRow<'a> {
                 .min_w_0()
                 .when(stacked, |el| el.flex_col())
                 .when(!stacked, |el| el.items_center())
-                .gap(px(4.))
+                .gap(px(8.))
                 .child(
                     div()
                         .when(!stacked, |el| el.flex_1())
@@ -749,7 +743,7 @@ impl<'a> QueueRow<'a> {
                     div()
                         .flex()
                         .flex_shrink_0()
-                        .gap(px(4.))
+                        .gap(px(8.))
                         .items_center()
                         .children(actions),
                 ),
@@ -790,7 +784,7 @@ impl<'a> QueueRow<'a> {
             .h(px(40.))
             .text_size(px(13.))
             .when(!selected, |el| {
-                el.hover(|style| style.bg(theme.card.opacity(0.75)))
+                el.hover(|style| style.bg(theme.surface_hover.opacity(0.55)))
             })
             .child(
                 Column::Name
@@ -908,8 +902,6 @@ impl<'a> QueueRow<'a> {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(theme.border)
             .child(line)
             .when_some(self.error, |el, err| {
                 el.child(error_line(err.to_owned().into(), theme))
@@ -1004,76 +996,26 @@ fn row_action(
         "Remove" => Some("icons/delete.svg"),
         _ => None,
     };
-    let is_start = label == "Resume";
-    let is_stop = label == "Cancel" || label == "Remove";
-    let icon_color = if is_start {
-        theme.success
-    } else if is_stop {
-        theme.destructive
-    } else if label == "Pause" {
-        theme.warning
-    } else if selected {
-        theme.accent_text
-    } else {
-        theme.foreground
+    let content = match icon {
+        Some(icon) => crate::ui::icon_label(icon, label),
+        None => label.into(),
     };
-
-    div()
-        .id(id)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .h(px(29.))
+    window_action_button(id, content, false, theme, cx, action)
         .px(px(8.))
-        .rounded(px(6.))
-        .border_1()
-        .role(gpui::Role::Button)
-        .aria_label(label)
         .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .gap(px(5.))
-        .when(is_start, |el| {
-            el.bg(theme.success.opacity(0.12))
-                .border_color(theme.success.opacity(0.36))
-                .text_color(theme.success)
-                .hover(|style| {
-                    style
-                        .bg(theme.success.opacity(0.18))
-                        .border_color(theme.success.opacity(0.55))
-                })
-                .active(|style| style.bg(theme.success.opacity(0.22)))
+        .when(label == "Resume", |el| el.text_color(theme.success))
+        .when(label == "Pause", |el| el.text_color(theme.warning))
+        .when(matches!(label, "Remove" | "Cancel"), |el| {
+            el.text_color(theme.destructive)
         })
-        .when(is_stop, |el| {
-            el.bg(theme.destructive.opacity(0.11))
-                .border_color(theme.destructive.opacity(0.34))
-                .text_color(theme.destructive)
-                .hover(|style| {
-                    style
-                        .bg(theme.destructive.opacity(0.16))
-                        .border_color(theme.destructive.opacity(0.52))
-                })
-                .active(|style| style.bg(theme.destructive.opacity(0.19)))
+        .when(selected, |el| {
+            el.bg(theme.control_selected).aria_selected(true).child(
+                svg()
+                    .path("icons/check.svg")
+                    .size(px(14.))
+                    .text_color(theme.success),
+            )
         })
-        .when(!is_start && !is_stop && selected, |el| {
-            el.bg(theme.control_selected)
-                .border_color(theme.accent_text.opacity(0.45))
-                .text_color(theme.foreground)
-                .hover(|style| style.bg(theme.surface_hover))
-        })
-        .when(!is_start && !is_stop && !selected, |el| {
-            el.bg(theme.muted)
-                .border_color(theme.control_border)
-                .text_color(theme.foreground)
-                .hover(|style| style.bg(theme.surface_hover))
-                .active(|style| style.bg(theme.accent))
-        })
-        .when_some(icon, |el, icon| {
-            el.child(svg().path(icon).size(px(14.)).text_color(icon_color))
-        })
-        .child(crate::ui::label(label))
-        .on_click(cx.listener(move |page, _, window, cx| action(page, window, cx)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1242,7 +1184,6 @@ fn download_actions(
         );
     }
 
-    actions.push(crate::ui::divider(theme).into_any_element());
     let target = id.clone();
     push_action(
         &mut actions,
@@ -1410,7 +1351,6 @@ fn torrent_actions(
         );
     }
 
-    actions.push(crate::ui::divider(theme).into_any_element());
     actions.push(
         row_action(
             SharedString::from(format!("torrent-remove-{id}")),

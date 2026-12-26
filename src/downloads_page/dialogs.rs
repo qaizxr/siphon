@@ -9,6 +9,11 @@ fn preview_label(value: &str, max_chars: usize) -> String {
     }
 }
 
+// Only the options scroll, keeping both the close button and primary action visible.
+fn options_scroll(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div().id(id).flex().flex_col().min_h_0().overflow_y_scroll()
+}
+
 impl DownloadsPage {
     pub(super) fn media_modal(
         &self,
@@ -18,15 +23,12 @@ impl DownloadsPage {
     ) -> impl IntoElement {
         card(theme)
             .id("media-options-card")
-            .rounded(px(12.))
-            .border_color(theme.control_border)
+            .debug_selector(|| "media-options-card".into())
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
             .w(px(620.))
             .max_w(gpui::DefiniteLength::Fraction(0.92))
-            .max_h(gpui::DefiniteLength::Fraction(0.86))
-            .overflow_y_scroll()
-            .p(px(20.))
+            .max_h(gpui::DefiniteLength::Fraction(0.94))
             .gap(px(16.))
             .child(crate::ui::modal_header(
                 "close-media-modal",
@@ -37,50 +39,87 @@ impl DownloadsPage {
                 |page, window, cx| page.close_add_dialog(window, cx),
             ))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(muted("Format".to_string(), 12., theme))
-                    .child(segmented_group(
+                options_scroll("media-options-scroll")
+                    .child(self.media_options(&pending, theme, cx)),
+            )
+            .child(
+                crate::ui::modal_footer(theme)
+                    .child(window_action_button(
+                        "cancel-media",
+                        "Cancel",
+                        false,
                         theme,
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(2.))
-                            .children(MEDIA_FORMATS.into_iter().map(|(value, label)| {
-                                choice_button(
-                                    format!("media-format-{value}"),
-                                    label,
-                                    pending.format == value,
-                                    theme,
-                                    cx,
-                                    move |page, cx| {
-                                        if let Some(pending) = page.dialog.media_mut() {
-                                            pending.format = value;
-                                            if !media_qualities(value)
-                                                .iter()
-                                                .any(|(quality, _)| *quality == pending.quality)
-                                            {
-                                                pending.quality = "best";
-                                            }
-                                        }
-                                        cx.notify();
-                                    },
-                                )
-                            })),
+                        cx,
+                        |page, window, cx| page.close_add_dialog(window, cx),
                     ))
-                    .child(muted("Quality".to_string(), 12., theme))
-                    .child(segmented_group(
-                        theme,
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(2.))
-                            .children(media_qualities(pending.format).iter().map(
-                                |(value, label)| {
+                    .child(
+                        window_action_button(
+                            "add-media",
+                            crate::ui::icon_label("icons/download.svg", "Download media"),
+                            true,
+                            theme,
+                            cx,
+                            |page, window, cx| page.add_pending_media(window, cx),
+                        )
+                        .debug_selector(|| "add-media".into()),
+                    ),
+            )
+    }
+
+    fn media_options(
+        &self,
+        pending: &PendingMedia,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div().flex().flex_col().flex_shrink_0().gap(px(16.)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(muted("Format".to_string(), 12., theme))
+                .child(segmented_group(
+                    theme,
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(2.))
+                        .children(MEDIA_FORMATS.into_iter().map(|(value, label)| {
+                            choice_button(
+                                format!("media-format-{value}"),
+                                label,
+                                pending.format == value,
+                                theme,
+                                cx,
+                                move |page, cx| {
+                                    if let Some(pending) = page.dialog.media_mut() {
+                                        pending.format = value;
+                                        if !media_qualities(value)
+                                            .iter()
+                                            .any(|(quality, _)| *quality == pending.quality)
+                                        {
+                                            pending.quality = "best";
+                                        }
+                                    }
+                                    cx.notify();
+                                },
+                            )
+                            .h(px(32.))
+                        })),
+                ))
+                .child(muted("Quality".to_string(), 12., theme))
+                .child(segmented_group(
+                    theme,
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(2.))
+                        .children(
+                            media_qualities(pending.format)
+                                .iter()
+                                .map(|(value, label)| {
                                     let value = *value;
                                     choice_button(
                                         format!("media-quality-{value}"),
@@ -95,137 +134,119 @@ impl DownloadsPage {
                                             cx.notify();
                                         },
                                     )
-                                },
-                            )),
-                    ))
-                    .child(muted("Subtitles".to_string(), 12., theme))
-                    .child(segmented_group(
-                        theme,
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(2.))
-                            .children(MEDIA_SUBTITLES.into_iter().map(|(value, label)| {
-                                choice_button(
-                                    format!("media-subtitles-{value}"),
-                                    label,
-                                    pending.subtitles == value,
-                                    theme,
-                                    cx,
-                                    move |page, cx| {
-                                        if let Some(pending) = page.dialog.media_mut() {
-                                            pending.subtitles = value;
-                                        }
-                                        cx.notify();
-                                    },
-                                )
-                            })),
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .min_h(px(36.))
-                            .child(
-                                div()
-                                    .relative()
-                                    .top(crate::ui::text_offset())
-                                    .text_size(px(14.))
-                                    .child("Download full playlist"),
-                            )
-                            .child(toggle(
-                                "media-playlist".into(),
-                                pending.playlist,
+                                    .h(px(32.))
+                                }),
+                        ),
+                ))
+                .child(muted("Subtitles".to_string(), 12., theme))
+                .child(segmented_group(
+                    theme,
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(2.))
+                        .children(MEDIA_SUBTITLES.into_iter().map(|(value, label)| {
+                            choice_button(
+                                format!("media-subtitles-{value}"),
+                                label,
+                                pending.subtitles == value,
                                 theme,
                                 cx,
-                                |page, cx| {
+                                move |page, cx| {
                                     if let Some(pending) = page.dialog.media_mut() {
-                                        pending.playlist = !pending.playlist;
+                                        pending.subtitles = value;
                                     }
                                     cx.notify();
                                 },
-                            )),
-                    )
-                    .when(pending.playlist, |el| {
-                        el.child(
-                            crate::ui::text_input(Input::new(&self.media_items), theme).w_full(),
+                            )
+                            .h(px(32.))
+                        })),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .min_h(px(36.))
+                        .child(
+                            div()
+                                .relative()
+                                .top(crate::ui::text_offset())
+                                .text_size(px(14.))
+                                .child("Download full playlist"),
                         )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .min_h(px(32.))
-                            .child(
-                                div()
-                                    .relative()
-                                    .top(crate::ui::text_offset())
-                                    .text_size(px(14.))
-                                    .child("Embed metadata"),
-                            )
-                            .child(toggle(
-                                "media-metadata".into(),
-                                pending.metadata,
-                                theme,
-                                cx,
-                                |page, cx| {
-                                    if let Some(pending) = page.dialog.media_mut() {
-                                        pending.metadata = !pending.metadata;
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .min_h(px(32.))
-                            .child(
-                                div()
-                                    .relative()
-                                    .top(crate::ui::text_offset())
-                                    .text_size(px(14.))
-                                    .child("Save thumbnail"),
-                            )
-                            .child(toggle(
-                                "media-thumbnail".into(),
-                                pending.thumbnail,
-                                theme,
-                                cx,
-                                |page, cx| {
-                                    if let Some(pending) = page.dialog.media_mut() {
-                                        pending.thumbnail = !pending.thumbnail;
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                    ),
-            )
-            .child(
-                crate::ui::modal_footer(theme)
-                    .child(window_action_button(
-                        "cancel-media",
-                        "Cancel",
-                        false,
-                        theme,
-                        cx,
-                        |page, window, cx| page.close_add_dialog(window, cx),
-                    ))
-                    .child(window_action_button(
-                        "add-media",
-                        crate::ui::icon_label("icons/download.svg", "Download media"),
-                        true,
-                        theme,
-                        cx,
-                        |page, window, cx| page.add_pending_media(window, cx),
-                    )),
-            )
+                        .child(toggle(
+                            "media-playlist".into(),
+                            pending.playlist,
+                            theme,
+                            cx,
+                            |page, cx| {
+                                if let Some(pending) = page.dialog.media_mut() {
+                                    pending.playlist = !pending.playlist;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                )
+                .when(pending.playlist, |el| {
+                    el.child(crate::ui::text_input(Input::new(&self.media_items), theme).w_full())
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .min_h(px(32.))
+                        .child(
+                            div()
+                                .relative()
+                                .top(crate::ui::text_offset())
+                                .text_size(px(14.))
+                                .child("Embed metadata"),
+                        )
+                        .child(toggle(
+                            "media-metadata".into(),
+                            pending.metadata,
+                            theme,
+                            cx,
+                            |page, cx| {
+                                if let Some(pending) = page.dialog.media_mut() {
+                                    pending.metadata = !pending.metadata;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .min_h(px(32.))
+                        .child(
+                            div()
+                                .relative()
+                                .top(crate::ui::text_offset())
+                                .text_size(px(14.))
+                                .child("Save thumbnail"),
+                        )
+                        .child(toggle(
+                            "media-thumbnail".into(),
+                            pending.thumbnail,
+                            theme,
+                            cx,
+                            |page, cx| {
+                                if let Some(pending) = page.dialog.media_mut() {
+                                    pending.thumbnail = !pending.thumbnail;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                ),
+        )
     }
+
     pub(super) fn torrent_modal(
         &self,
         pending: PendingTorrent,
@@ -234,15 +255,12 @@ impl DownloadsPage {
     ) -> impl IntoElement {
         card(theme)
             .id("torrent-options-card")
-            .rounded(px(12.))
-            .border_color(theme.control_border)
+            .debug_selector(|| "torrent-options-card".into())
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
             .w(px(640.))
             .max_w(gpui::DefiniteLength::Fraction(0.92))
-            .max_h(gpui::DefiniteLength::Fraction(0.86))
-            .overflow_y_scroll()
-            .p(px(20.))
+            .max_h(gpui::DefiniteLength::Fraction(0.94))
             .gap(px(16.))
             .child(crate::ui::modal_header(
                 "close-torrent-modal",
@@ -252,6 +270,53 @@ impl DownloadsPage {
                 cx,
                 |page, window, cx| page.close_add_dialog(window, cx),
             ))
+            .child(
+                options_scroll("torrent-options-scroll")
+                    .child(self.torrent_options(&pending, theme, cx)),
+            )
+            .child(
+                crate::ui::modal_footer(theme)
+                    .child(window_action_button(
+                        "cancel-pending-torrent",
+                        "Cancel",
+                        false,
+                        theme,
+                        cx,
+                        |page, window, cx| page.close_add_dialog(window, cx),
+                    ))
+                    .child(
+                        window_action_button(
+                            "add-pending-torrent",
+                            crate::ui::icon_label(
+                                "icons/magnet.svg",
+                                if pending.adding {
+                                    "Adding…"
+                                } else {
+                                    "Add torrent"
+                                },
+                            ),
+                            true,
+                            theme,
+                            cx,
+                            |page, window, cx| page.add_pending_torrent(window, cx),
+                        )
+                        .debug_selector(|| "add-pending-torrent".into())
+                        .min_w(px(114.)),
+                    ),
+            )
+    }
+
+    fn torrent_options(
+        &self,
+        pending: &PendingTorrent,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(16.))
             .child(
                 div()
                     .flex()
@@ -400,9 +465,15 @@ impl DownloadsPage {
                                 .flex()
                                 .items_center()
                                 .gap(px(12.))
+                                .min_h(px(32.))
                                 .px(px(8.))
                                 .py(px(3.))
-                                .rounded(px(6.))
+                                .tab_index(0)
+                                .role(gpui::Role::CheckBox)
+                                .aria_label(file.name.clone())
+                                .aria_toggled(selected.into())
+                                .focus_visible(|style| style.bg(theme.control_selected))
+                                .flex_shrink_0()
                                 .hover(|style| style.bg(theme.accent))
                                 .on_click(cx.listener(move |page, _, _, cx| {
                                     page.toggle_torrent_preview_file(index, cx)
@@ -414,7 +485,7 @@ impl DownloadsPage {
                                         .justify_center()
                                         .size(px(14.))
                                         .flex_shrink_0()
-                                        .rounded(px(4.))
+                                        .rounded_full()
                                         .bg(if selected { theme.primary } else { theme.muted })
                                         .when(selected, |el| {
                                             el.child(
@@ -470,36 +541,8 @@ impl DownloadsPage {
                         },
                     )),
             )
-            .child(
-                crate::ui::modal_footer(theme)
-                    .child(window_action_button(
-                        "cancel-pending-torrent",
-                        "Cancel",
-                        false,
-                        theme,
-                        cx,
-                        |page, window, cx| page.close_add_dialog(window, cx),
-                    ))
-                    .child(
-                        window_action_button(
-                            "add-pending-torrent",
-                            crate::ui::icon_label(
-                                "icons/magnet.svg",
-                                if pending.adding {
-                                    "Adding…"
-                                } else {
-                                    "Add torrent"
-                                },
-                            ),
-                            true,
-                            theme,
-                            cx,
-                            |page, window, cx| page.add_pending_torrent(window, cx),
-                        )
-                        .min_w(px(114.)),
-                    ),
-            )
     }
+
     pub(super) fn edit_controls(
         &self,
         panel: gpui::Div,
@@ -509,7 +552,11 @@ impl DownloadsPage {
         panel
             .when_some(self.files_target.clone(), |el, target| {
                 el.child(
-                    card(theme)
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .py(px(16.))
                         .child(
                             div()
                                 .flex()
@@ -587,9 +634,15 @@ impl DownloadsPage {
                                         .flex()
                                         .items_center()
                                         .gap(px(12.))
+                                        .min_h(px(32.))
                                         .px(px(8.))
                                         .py(px(4.))
-                                        .rounded(px(6.))
+                                        .tab_index(0)
+                                        .role(gpui::Role::CheckBox)
+                                        .aria_label(file.name.clone())
+                                        .aria_toggled(selected.into())
+                                        .focus_visible(|style| style.bg(theme.control_selected))
+                                        .flex_shrink_0()
                                         .hover(|style| style.bg(theme.accent))
                                         .on_click(cx.listener(move |page, _, _, cx| {
                                             page.toggle_torrent_file(index, cx)
@@ -601,7 +654,7 @@ impl DownloadsPage {
                                                 .justify_center()
                                                 .size(px(14.))
                                                 .flex_shrink_0()
-                                                .rounded(px(4.))
+                                                .rounded_full()
                                                 .bg(if selected {
                                                     theme.primary
                                                 } else {
@@ -668,7 +721,11 @@ impl DownloadsPage {
                         .unwrap_or_default(),
                 };
                 el.child(
-                    card(theme)
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .py(px(16.))
                         .child(section_heading("Update link", None, theme))
                         .child(
                             div()
@@ -716,7 +773,11 @@ impl DownloadsPage {
                 let expected = self.verify_input.read(cx).value().trim().to_lowercase();
                 let matches = !expected.is_empty() && expected == computed.to_lowercase();
                 el.child(
-                    card(theme)
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .py(px(16.))
                         .child(section_heading("Verify hash", None, theme))
                         .child(
                             div()
