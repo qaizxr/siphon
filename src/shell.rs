@@ -1,0 +1,630 @@
+//! Window tabs, content and global keyboard shortcuts.
+
+use gpui::{
+    AnimationExt as _, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, Render, SharedString, SpringAnimation,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px,
+    svg,
+};
+#[cfg(test)]
+use siphon_core::lan::LanState;
+
+gpui::actions!(
+    siphon,
+    [
+        NavigateDownloads,
+        NavigateTransfer,
+        NavigateShare,
+        NavigateNetworks,
+        NavigateSpeedTest,
+        NavigateLibrary,
+        NavigateSettings,
+        FocusLinkInput,
+        FocusSearch,
+    ]
+);
+
+use crate::backend::Backend;
+use crate::downloads_page::DownloadsPage;
+use crate::library_page::LibraryPage;
+use crate::networks_page::NetworksPage;
+use crate::settings_page::SettingsPage;
+use crate::share_page::SharePage;
+use crate::speedtest_page::SpeedTestPage;
+use crate::theme::{Palette, palette};
+use crate::transfer_page::TransferPage;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Route {
+    Downloads,
+    Transfer,
+    Share,
+    Networks,
+    SpeedTest,
+    Library,
+    Settings,
+}
+
+impl Route {
+    pub const ALL: [Route; 7] = [
+        Route::Downloads,
+        Route::Transfer,
+        Route::Share,
+        Route::Networks,
+        Route::SpeedTest,
+        Route::Library,
+        Route::Settings,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Route::Downloads => "Downloads",
+            Route::Transfer => "Transfer",
+            Route::Share => "Share",
+            Route::Networks => "Networks",
+            Route::SpeedTest => "Speed Test",
+            Route::Library => "Library",
+            Route::Settings => "Settings",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Route::Downloads => "icons/download.svg",
+            Route::Transfer => "icons/transfer.svg",
+            Route::Share => "icons/share.svg",
+            Route::Networks => "icons/networks.svg",
+            Route::SpeedTest => "icons/speedtest.svg",
+            Route::Library => "icons/library.svg",
+            Route::Settings => "icons/settings.svg",
+        }
+    }
+}
+
+pub struct Shell {
+    backend: Backend,
+    focus_handle: FocusHandle,
+    route: Route,
+    last_titlebar_dark: Option<bool>,
+    pending_transfers: usize,
+    downloads: Entity<DownloadsPage>,
+    library: Entity<LibraryPage>,
+    networks: Entity<NetworksPage>,
+    share: Entity<SharePage>,
+    speedtest: Entity<SpeedTestPage>,
+    transfer: Entity<TransferPage>,
+    settings: Entity<SettingsPage>,
+}
+
+impl Shell {
+    #[cfg(test)]
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, lan_state: LanState) -> Self {
+        Self::new_with_backend(window, cx, Backend::new(lan_state))
+    }
+
+    pub fn new_with_backend(window: &mut Window, cx: &mut Context<Self>, backend: Backend) -> Self {
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        let downloads = cx.new(|cx| DownloadsPage::new(window, cx, backend.clone()));
+        let library = cx.new(|cx| LibraryPage::new(window, cx));
+        let networks = cx.new(|cx| NetworksPage::new(window, cx));
+        let share = cx.new(|cx| SharePage::new(window, cx));
+        let speedtest = cx.new(|cx| SpeedTestPage::new(window, cx));
+        let transfer = cx.new(|cx| TransferPage::new(window, cx, backend.lan.clone()));
+        let settings = cx.new(|cx| SettingsPage::new(window, cx, backend.clone()));
+
+        let mut active = downloads.read(cx).active_count();
+        cx.observe(&downloads, move |_, page, cx| {
+            let count = page.read(cx).active_count();
+            if count != active {
+                active = count;
+                cx.notify();
+            }
+        })
+        .detach();
+        let mut sharing = share.read(cx).running();
+        cx.observe(&share, move |_, page, cx| {
+            let running = page.read(cx).running();
+            if running != sharing {
+                sharing = running;
+                cx.notify();
+            }
+        })
+        .detach();
+        let mut merged_networks = networks.read(cx).enabled_count();
+        cx.observe(&networks, move |_, page, cx| {
+            let count = page.read(cx).enabled_count();
+            if count != merged_networks {
+                merged_networks = count;
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.bind_keys([
+            KeyBinding::new("ctrl-1", NavigateDownloads, None),
+            KeyBinding::new("ctrl-2", NavigateTransfer, None),
+            KeyBinding::new("ctrl-3", NavigateShare, None),
+            KeyBinding::new("ctrl-4", NavigateNetworks, None),
+            KeyBinding::new("ctrl-5", NavigateSpeedTest, None),
+            KeyBinding::new("ctrl-6", NavigateLibrary, None),
+            KeyBinding::new("ctrl-7", NavigateSettings, None),
+            KeyBinding::new("ctrl-f", FocusSearch, None),
+            KeyBinding::new("ctrl-l", FocusLinkInput, None),
+        ]);
+
+        let weak_shell = cx.weak_entity();
+        window
+            .observe_window_appearance(move |window, cx| {
+                // GPUI unconditionally calls configure_dwm_dark_mode after this
+                // observer on WM_SETTINGCHANGE, which can flip caption glyphs
+                // when Siphon forces dark mode. Force re-tint.
+                let _ = weak_shell.update(cx, |shell, _| {
+                    shell.last_titlebar_dark = None;
+                });
+                window.refresh();
+            })
+            .detach();
+
+        // Pending pairing requests and incoming offers appear in the navigation count.
+        let pending_transfers = siphon_core::lan::pairs_list(&backend.lan).len()
+            + siphon_core::lan::offers_list(&backend.lan).len();
+        crate::ui::subscribe_events(
+            cx,
+            &["pairing-updated", "offers-updated"],
+            move |shell, _payload, cx| {
+                shell.pending_transfers = siphon_core::lan::pairs_list(&shell.backend.lan).len()
+                    + siphon_core::lan::offers_list(&shell.backend.lan).len();
+                cx.notify();
+            },
+        );
+
+        Self {
+            backend,
+            focus_handle,
+            route: Route::Downloads,
+            last_titlebar_dark: None,
+            pending_transfers,
+            downloads,
+            library,
+            networks,
+            share,
+            speedtest,
+            transfer,
+            settings,
+        }
+    }
+
+    fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route != route {
+            self.route = route;
+            if route == Route::SpeedTest {
+                self.speedtest
+                    .update(cx, |page, cx| page.refresh_adapters(cx));
+            }
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn title_bar(
+        &self,
+        window: &Window,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let compact = window.viewport_size().width < px(1020.);
+        let bar = div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .h(px(44.))
+            .bg(theme.sidebar)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .pl(px(12.))
+                    .pr(px(10.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(
+                        svg()
+                            .path("icons/brand.svg")
+                            .size(px(22.))
+                            .text_color(theme.accent_text),
+                    )
+                    .child(div().w(px(1.)).h(px(18.)).bg(theme.border)),
+            )
+            .child(
+                div().flex().items_center().gap(px(3.)).h_full().children(
+                    Route::ALL
+                        .into_iter()
+                        .filter(|route| *route != Route::Settings)
+                        .map(|route| self.tab(route, compact, theme, cx).into_any_element()),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h_full()
+                    .mr(px(8.))
+                    .child(self.tab(Route::Settings, compact, theme, cx))
+                    .child(div().w(px(1.)).h(px(18.)).bg(theme.border)),
+            );
+
+        #[cfg(target_os = "windows")]
+        let bar = bar.when(!window.is_fullscreen(), |bar| {
+            let maximize = if window.is_maximized() {
+                ("Restore", "icons/restore.svg", WindowControlArea::Max)
+            } else {
+                ("Maximize", "icons/square.svg", WindowControlArea::Max)
+            };
+            // Windows handles these regions, including the Snap Layouts flyout.
+            bar.children(
+                [
+                    ("Minimize", "icons/minus.svg", WindowControlArea::Min),
+                    maximize,
+                    ("Close", "icons/close.svg", WindowControlArea::Close),
+                ]
+                .into_iter()
+                .map(|(label, icon, area)| {
+                    let close = matches!(area, WindowControlArea::Close);
+                    div()
+                        .id(label)
+                        .role(gpui::Role::Button)
+                        .aria_label(label)
+                        .window_control_area(area)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .w(px(46.))
+                        .h_full()
+                        .hover(|style| {
+                            style.bg(if close {
+                                gpui::rgb(0xc42b1c).into()
+                            } else {
+                                theme.muted
+                            })
+                        })
+                        .child(
+                            svg()
+                                .path(icon)
+                                .size(px(11.))
+                                .text_color(theme.foreground.opacity(0.88)),
+                        )
+                }),
+            )
+        });
+        bar
+    }
+
+    fn tab(
+        &self,
+        route: Route,
+        compact: bool,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = route == self.route;
+        let count = match route {
+            Route::Transfer => self.pending_transfers,
+            Route::Downloads => self.downloads.read(cx).active_count(),
+            _ => 0,
+        };
+        let live = (route == Route::Share && self.share.read(cx).running())
+            || (route == Route::Networks && self.networks.read(cx).enabled_count() >= 2);
+        let active_border = theme.primary;
+        let fg_off = if live {
+            theme.success
+        } else if count > 0 {
+            theme.accent_text
+        } else {
+            theme.muted_foreground
+        };
+        let fg_on = theme.foreground;
+        let icon_off = fg_off;
+        let icon_on = if live {
+            theme.success
+        } else {
+            theme.accent_text
+        };
+        let tab = div()
+            .id(SharedString::from(route.label()))
+            .debug_selector(|| route.label().to_owned())
+            .role(gpui::Role::Tab)
+            .aria_label(match route {
+                Route::Downloads if count > 0 => format!("Downloads, {count} active"),
+                Route::Transfer if count > 0 => format!("Transfer, {count} pending"),
+                Route::Share if live => "Share, server running".to_owned(),
+                Route::Networks if live => "Networks, merging".to_owned(),
+                _ => route.label().to_owned(),
+            })
+            .aria_selected(active)
+            .cursor_pointer()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .px(px(if compact { 9. } else { 11. }))
+            .h_full()
+            .flex_shrink_0()
+            .text_size(px(13.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .border_b_2()
+            .when(!active, |el| {
+                el.hover(|style| {
+                    style
+                        .bg(theme.card.opacity(0.6))
+                        .text_color(theme.foreground)
+                })
+                .active(|style| style.bg(theme.muted))
+            })
+            .on_click(cx.listener(move |shell, _, window, cx| shell.navigate(route, window, cx)));
+
+        tab.with_spring(
+            ("tab-spring", route as usize),
+            SpringAnimation::new(crate::ui::SNAPPY_SPRING).to(active),
+            move |el, phase| {
+                let p = phase.0.clamp(0.0, 1.0);
+                el.border_color(crate::ui::blend_color(
+                    active_border.opacity(0.0),
+                    active_border,
+                    p,
+                ))
+                .text_color(crate::ui::blend_color(fg_off, fg_on, p))
+                .when(!compact && count > 0, |el| {
+                    el.child(
+                        div()
+                            .w(px(16.))
+                            .text_center()
+                            .text_size(px(11.))
+                            .text_color(icon_on)
+                            .child(if count > 99 {
+                                "99+".to_owned()
+                            } else {
+                                count.to_string()
+                            }),
+                    )
+                })
+                .when((!compact && count == 0) || route == Route::Settings, |el| {
+                    el.child(
+                        svg()
+                            .path(route.icon())
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .text_color(crate::ui::blend_color(icon_off, icon_on, p)),
+                    )
+                })
+                .when(route != Route::Settings || !compact, |el| {
+                    el.child(crate::ui::label(route.label()))
+                })
+            },
+        )
+    }
+}
+
+#[cfg(not(test))]
+fn color_to_rgb(color: gpui::Hsla) -> (u8, u8, u8) {
+    let rgba = color.to_rgb();
+    (
+        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = palette();
+        if self.last_titlebar_dark != Some(true) {
+            self.last_titlebar_dark = Some(true);
+            #[cfg(not(test))]
+            siphon_core::platform::style_native_titlebar(
+                true,
+                color_to_rgb(theme.sidebar),
+                color_to_rgb(theme.sidebar_foreground),
+            );
+        }
+
+        div()
+            .id("shell-root")
+            .track_focus(&self.focus_handle)
+            .flex()
+            .flex_col()
+            .size_full()
+            .font_family(crate::fonts::FAMILY)
+            .overflow_hidden()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .on_action(cx.listener(|shell, _: &NavigateDownloads, window, cx| {
+                shell.navigate(Route::Downloads, window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &NavigateTransfer, window, cx| {
+                shell.navigate(Route::Transfer, window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &NavigateShare, window, cx| {
+                shell.navigate(Route::Share, window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &NavigateNetworks, window, cx| {
+                shell.navigate(Route::Networks, window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &NavigateSpeedTest, window, cx| {
+                shell.navigate(Route::SpeedTest, window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &NavigateLibrary, window, cx| {
+                shell.navigate(Route::Library, window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &NavigateSettings, window, cx| {
+                shell.navigate(Route::Settings, window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &FocusSearch, window, cx| {
+                match shell.route {
+                    Route::Downloads => shell
+                        .downloads
+                        .update(cx, |page, cx| page.focus_search(window, cx)),
+                    Route::Library => shell
+                        .library
+                        .update(cx, |page, cx| page.focus_search(window, cx)),
+                    _ => cx.propagate(),
+                }
+            }))
+            .on_action(cx.listener(|shell, _: &FocusLinkInput, window, cx| {
+                shell.navigate(Route::Downloads, window, cx);
+                shell
+                    .downloads
+                    .update(cx, |page, cx| page.focus_link(window, cx));
+            }))
+            .child(self.title_bar(window, theme, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .bg(theme.background)
+                    .text_color(theme.foreground)
+                    .child(crate::ui::fade_in_view(
+                        ("route-stage", self.route as usize),
+                        div().size_full().child(match self.route {
+                            Route::Downloads => self.downloads.clone().into_any_element(),
+                            Route::Transfer => self.transfer.clone().into_any_element(),
+                            Route::Share => self.share.clone().into_any_element(),
+                            Route::Networks => self.networks.clone().into_any_element(),
+                            Route::SpeedTest => self.speedtest.clone().into_any_element(),
+                            Route::Library => self.library.clone().into_any_element(),
+                            Route::Settings => self.settings.clone().into_any_element(),
+                        }),
+                    )),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    async fn queue_and_speed_test_fit_small_windows(cx: &mut TestAppContext) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| Shell::new(window, cx, LanState::default()))
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let shell = window.root(&mut cx).unwrap();
+
+        for (width, height) in [(760., 520.), (920., 520.), (1020., 650.), (1180., 760.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            shell.update_in(&mut cx, |shell, window, cx| {
+                shell.navigate(Route::Downloads, window, cx);
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let name = cx.debug_bounds("queue-Name").unwrap();
+            assert!(
+                name.size.width >= px(150.),
+                "name column at {width}: {name:?}"
+            );
+            assert!(cx.debug_bounds("queue-Download").unwrap().right() <= px(width));
+            assert_eq!(cx.debug_bounds("queue-Upload").is_some(), width == 1180.);
+
+            shell.update_in(&mut cx, |shell, window, cx| {
+                shell.navigate(Route::SpeedTest, window, cx);
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let action = cx.debug_bounds("speedtest-action").unwrap();
+            let metrics = cx.debug_bounds("speedtest-metrics").unwrap();
+            assert!(action.size.height >= px(38.));
+            assert!(
+                action.bottom() <= metrics.top(),
+                "action at {height}: {action:?}, {metrics:?}"
+            );
+            assert!(metrics.bottom() <= px(height));
+        }
+    }
+
+    #[gpui::test]
+    async fn every_route_renders_and_navigates(cx: &mut TestAppContext) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| Shell::new(window, cx, LanState::default()))
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let shell = window.root(&mut cx).unwrap();
+
+        assert_eq!(
+            shell.read_with(&cx, |shell, _| shell.route),
+            Route::Downloads
+        );
+
+        let tab_bounds = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            Route::ALL.map(|route| cx.debug_bounds(route.label()).unwrap())
+        };
+        let initial = tab_bounds(&mut cx);
+        for route in Route::ALL {
+            shell.update_in(&mut cx, |shell, window, cx| {
+                shell.navigate(route, window, cx);
+            });
+            assert_eq!(shell.read_with(&cx, |shell, _| shell.route), route);
+            assert_eq!(tab_bounds(&mut cx), initial, "tabs shifted on {route:?}");
+        }
+        shell.update(&mut cx, |shell, cx| {
+            shell.pending_transfers = 12;
+            cx.notify();
+        });
+        assert_eq!(tab_bounds(&mut cx), initial, "tabs shifted with activity");
+
+        shell.update_in(&mut cx, |shell, window, cx| {
+            shell.navigate(Route::Downloads, window, cx);
+        });
+        assert_eq!(
+            shell.read_with(&cx, |shell, _| shell.route),
+            Route::Downloads
+        );
+
+        // Keyboard shortcuts work even without focusing an inner input,
+        // and continue working after switching pages.
+        cx.simulate_keystrokes("ctrl-7");
+        assert_eq!(
+            shell.read_with(&cx, |shell, _| shell.route),
+            Route::Settings
+        );
+        cx.simulate_keystrokes("ctrl-2");
+        assert_eq!(
+            shell.read_with(&cx, |shell, _| shell.route),
+            Route::Transfer
+        );
+        cx.simulate_keystrokes("ctrl-6");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let before = cx.update(|window, cx| window.focused(cx));
+        cx.simulate_keystrokes("ctrl-f");
+        let after = cx.update(|window, cx| window.focused(cx));
+        assert!(after.is_some() && after != before);
+    }
+}

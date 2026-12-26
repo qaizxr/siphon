@@ -1,0 +1,121 @@
+<section class="section">
+  <div class="section-head">
+    <h2 class="section-title">Send to {device}</h2>
+  </div>
+    <label class="picker" id="pickerLabel">
+      <input id="picker" type="file" multiple />
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      <div class="picker-text">
+        <span class="picker-title">Choose files to send</span>
+        <span class="picker-sub">Transfers start after approval on the other device.</span>
+      </div>
+    </label>
+    <div id="queue" class="queue" aria-live="polite"></div>
+</section>
+<script>
+const picker = document.getElementById('picker');
+const queueEl = document.getElementById('queue');
+
+function fmtSize(b) {{
+  if (!b) return '0 B';
+  const u = ['B','KB','MB','GB','TB'];
+  let v = b, i = 0;
+  while (v >= 1024 && i < u.length - 1) {{ v /= 1024; i++; }}
+  return (i === 0 ? v : v.toFixed(v >= 10 ? 1 : 2)) + ' ' + u[i];
+}}
+
+function uploadOne(file, row) {{
+  return new Promise(async (resolve, reject) => {{
+    const fill = row.querySelector('.bar-fill');
+    const state = row.querySelector('.up-state');
+    state.textContent = 'Waiting…';
+    let approval = '';
+    try {{
+      const req = await fetch('/s/{token}/request-upload', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ name: file.name, size: file.size }}),
+      }});
+      const data = await req.json().catch(() => ({{}}));
+      if (!req.ok || !data.approved) {{
+        const msg =
+          req.status === 408 ? 'Timed out'
+          : req.status === 429 ? 'Too many requests'
+          : req.status === 413 ? 'Too large'
+          : req.status === 400 ? 'Invalid file'
+          : 'Declined';
+        state.textContent = msg;
+        state.classList.add('err');
+        return reject(new Error(msg));
+      }}
+      approval = data.id || '';
+    }} catch (err) {{
+      state.textContent = 'Error';
+      state.classList.add('err');
+      return reject(err);
+    }}
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/s/{token}/upload', true);
+    xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+    xhr.setRequestHeader('X-Approval', approval);
+    xhr.upload.onprogress = (e) => {{
+      if (e.lengthComputable && e.total > 0) {{
+        const pct = Math.round((e.loaded / e.total) * 100);
+        fill.style.width = pct + '%';
+        state.textContent = pct + '%';
+      }}
+    }};
+    xhr.onload = () => {{
+      if (xhr.status >= 200 && xhr.status < 300) {{
+        fill.style.width = '100%';
+        fill.classList.add('done');
+        state.textContent = 'Sent';
+        state.classList.add('ok');
+        resolve();
+      }} else {{
+        state.textContent = 'Failed';
+        state.classList.add('err');
+        reject(new Error(xhr.responseText || 'Upload failed'));
+      }}
+    }};
+    xhr.onerror = () => {{
+      state.textContent = 'Error';
+      state.classList.add('err');
+      reject(new Error('Network error'));
+    }};
+    xhr.send(file);
+  }});
+}}
+
+picker.addEventListener('change', async () => {{
+  const files = Array.from(picker.files || []);
+  picker.value = '';
+  if (!files.length) return;
+  const items = files.map((file) => {{
+    const row = document.createElement('div');
+    row.className = 'up-row';
+    const meta = document.createElement('div');
+    meta.className = 'up-top';
+    const nm = document.createElement('span');
+    nm.className = 'up-name';
+    nm.textContent = file.name;
+    const st = document.createElement('span');
+    st.className = 'up-state';
+    st.textContent = 'Queued · ' + fmtSize(file.size);
+    meta.append(nm, st);
+    const track = document.createElement('div');
+    track.className = 'bar';
+    const fill = document.createElement('div');
+    fill.className = 'bar-fill';
+    track.appendChild(fill);
+    row.append(meta, track);
+    queueEl.prepend(row);
+    return {{ file, row }};
+  }});
+  for (const {{ file, row }} of items) {{
+    try {{
+      await uploadOne(file, row);
+    }} catch (_) {{}}
+  }}
+}});
+</script>

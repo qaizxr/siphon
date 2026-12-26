@@ -1,0 +1,1014 @@
+use super::*;
+use crate::{dependencies, ytdlp};
+use std::process::Stdio;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    process::Command,
+};
+
+const PLAYLIST_INFO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_PLAYLIST_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PLAYLIST_STDERR_BYTES: usize = 1024 * 1024;
+const MAX_LINE_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MediaOptions {
+    format: String,
+    quality: String,
+    playlist: bool,
+    #[serde(default, rename = "playlistItems")]
+    playlist_items: Option<String>,
+    subtitles: String,
+    metadata: bool,
+    thumbnail: bool,
+}
+
+impl Default for MediaOptions {
+    /// Best-quality MP4 video of a single item, without subtitles or extras.
+    fn default() -> Self {
+        Self {
+            format: "mp4".into(),
+            quality: "best".into(),
+            playlist: false,
+            playlist_items: None,
+            subtitles: "off".into(),
+            metadata: false,
+            thumbnail: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PlaylistEntry {
+    pub index: u32,
+    pub id: String,
+    pub title: String,
+    pub duration: Option<f64>,
+    pub thumbnail: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PlaylistInfo {
+    pub title: String,
+    pub entries: Vec<PlaylistEntry>,
+}
+
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut limited = (&mut reader).take(max_bytes as u64 + 1);
+    limited
+        .read_to_end(&mut out)
+        .await
+        .map_err(|e| format!("Could not read {label}: {e}"))?;
+    if out.len() > max_bytes {
+        return Err(format!("{label} exceeded maximum allowed size."));
+    }
+    Ok(out)
+}
+
+pub async fn playlist_info(url: &str) -> Result<PlaylistInfo, String> {
+    let normalized = normalize_url(url)?;
+    let mut cmd = Command::new(ytdlp::executable());
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    cmd.args([
+        "--ignore-config",
+        "--no-plugin-dirs",
+        "--flat-playlist",
+        "--dump-single-json",
+        "--no-warnings",
+        "--encoding",
+        "utf-8",
+        "--",
+        &normalized,
+    ]);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not run yt-dlp: {e}"))?;
+    #[cfg(windows)]
+    let _job =
+        process_group(&child).map_err(|e| format!("Could not manage media processes: {e}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("Media process stdout is unavailable")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Media process stderr is unavailable")?;
+    let run = async {
+        let (out_bytes, err_bytes, status) = tokio::try_join!(
+            read_capped(stdout, MAX_PLAYLIST_STDOUT_BYTES, "playlist response"),
+            read_capped(stderr, MAX_PLAYLIST_STDERR_BYTES, "playlist error output"),
+            async {
+                child
+                    .wait()
+                    .await
+                    .map_err(|e| format!("Could not wait for yt-dlp: {e}"))
+            },
+        )?;
+        Ok::<_, String>((out_bytes, err_bytes, status))
+    };
+    let (out_bytes, err_bytes, status) =
+        tokio::time::timeout(PLAYLIST_INFO_TIMEOUT, run)
+            .await
+            .map_err(|_| "Loading playlist info timed out.".to_string())??;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&err_bytes);
+        let msg = stderr.trim();
+        return Err(if msg.is_empty() {
+            "Could not load playlist info.".into()
+        } else {
+            msg.lines().last().unwrap_or(msg).to_string()
+        });
+    }
+    let value: serde_json::Value = serde_json::from_slice(&out_bytes)
+        .map_err(|e| format!("Invalid playlist response: {e}"))?;
+    let title = value
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Playlist")
+        .to_string();
+    let entries = value
+        .get("entries")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
+                    if item.is_null() {
+                        return None;
+                    }
+                    let id = item
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let entry_title = item
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Untitled video")
+                        .to_string();
+                    let duration = item.get("duration").and_then(|v| v.as_f64());
+                    let thumbnail = item
+                        .get("thumbnail")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .or_else(|| {
+                            item.get("thumbnails")
+                                .and_then(|v| v.as_array())
+                                .and_then(|arr| arr.last())
+                                .and_then(|t| t.get("url"))
+                                .and_then(|u| u.as_str())
+                                .filter(|s| !s.is_empty())
+                                .map(|s| s.to_string())
+                        });
+                    Some(PlaylistEntry {
+                        index: (i as u32) + 1,
+                        id,
+                        title: entry_title,
+                        duration,
+                        thumbnail,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(PlaylistInfo { title, entries })
+}
+
+fn normalize_playlist_items(spec: &str) -> String {
+    spec.chars().filter(|c| !c.is_ascii_whitespace()).collect()
+}
+
+fn valid_playlist_items(spec: &str) -> bool {
+    let compact = normalize_playlist_items(spec);
+    if compact.is_empty() {
+        return false;
+    }
+    compact.split(',').all(|part| {
+        if part.is_empty() {
+            return false;
+        }
+        if let Some((start, end)) = part.split_once('-') {
+            !start.is_empty()
+                && !end.is_empty()
+                && start.bytes().all(|b| b.is_ascii_digit())
+                && end.bytes().all(|b| b.is_ascii_digit())
+        } else {
+            part.bytes().all(|b| b.is_ascii_digit())
+        }
+    })
+}
+
+impl MediaOptions {
+    /// Builds options from a format (mp4, mkv, mp3, ...) and quality choice.
+    pub fn new(format: impl Into<String>, quality: impl Into<String>) -> Self {
+        Self {
+            format: format.into(),
+            quality: quality.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn playlist(mut self, enabled: bool) -> Self {
+        self.playlist = enabled;
+        self
+    }
+
+    pub fn playlist_items(mut self, items: Option<String>) -> Self {
+        self.playlist_items = items;
+        self
+    }
+
+    pub fn subtitles(mut self, languages: impl Into<String>) -> Self {
+        self.subtitles = languages.into();
+        self
+    }
+
+    pub fn metadata(mut self, enabled: bool) -> Self {
+        self.metadata = enabled;
+        self
+    }
+
+    pub fn thumbnail(mut self, enabled: bool) -> Self {
+        self.thumbnail = enabled;
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let quality = self.quality.as_str();
+        let valid = match self.format.as_str() {
+            "mp4" | "mkv" | "webm" => matches!(
+                quality,
+                "best" | "4320" | "2160" | "1440" | "1080" | "720" | "480" | "360" | "240" | "144"
+            ),
+            "mp3" | "m4a" | "opus" => matches!(
+                quality,
+                "best" | "320" | "256" | "192" | "160" | "128" | "96" | "64"
+            ),
+            "flac" | "wav" => quality == "best",
+            _ => false,
+        };
+        if !valid
+            || !matches!(
+                self.subtitles.as_str(),
+                "off" | "en" | "es" | "fr" | "de" | "hi" | "ja" | "pt" | "all"
+            )
+        {
+            return Err("Unsupported media format, quality or subtitle language.".into());
+        }
+        if self
+            .playlist_items
+            .as_deref()
+            .is_some_and(|spec| !valid_playlist_items(spec.trim()))
+        {
+            return Err("Invalid playlist item selection (example: 1-5, 8).".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn staging_dir(item: &DownloadItem) -> PathBuf {
+        let short_id = clean_component(&item.id);
+        PathBuf::from(&item.directory).join(format!(".leach-media-{short_id}"))
+    }
+
+    fn command(&self, item: &DownloadItem) -> Command {
+        let mut cmd = Command::new(ytdlp::executable());
+        cmd.kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let short_id = clean_component(&item.id[..8.min(item.id.len())]);
+        let prefix = if self.playlist {
+            format!("%(playlist_title,playlist|Playlist).70s [{short_id}]/%(playlist_index)03d - ")
+        } else {
+            String::new()
+        };
+        // Keep different conversions and their intermediate streams separate.
+        let output = format!(
+            "{prefix}%(title).110s [%(id)s] [{}-{}].%(ext)s",
+            self.format, self.quality
+        );
+        // Isolate all downloads and FFmpeg mux/recode work inside a per-task
+        // temp staging directory so cancelling/killing FFmpeg mid-write never
+        // leaves a truncated file at the final destination path.
+        let staging = Self::staging_dir(item);
+        let _ = fs::create_dir_all(&staging);
+        let home_arg = format!("--paths=home:{}", item.directory);
+        let temp_arg = format!("--paths=temp:{}", staging.display());
+        cmd.args([
+            "--ignore-config", "--no-plugin-dirs",
+            "--no-simulate", "--no-overwrites", "--continue", "--windows-filenames",
+            "--newline", "--progress", "--progress-delta", "0.4", "--encoding", "utf-8",
+            "--progress-template",
+            "download:LEACH %(progress.downloaded_bytes|0)s %(progress.total_bytes,progress.total_bytes_estimate|0)s %(progress.speed|0)s",
+            "--print", "before_dl:TITLE %(title)j",
+            "--print", "before_dl:EXPECTED %(filename)j",
+            "--print", "after_move:FILE %(filepath)j",
+            "--concurrent-fragments", "8", &home_arg, &temp_arg, "-o", &output,
+            if self.playlist { "--yes-playlist" } else { "--no-playlist" },
+        ]);
+        if let Some(dir) = dependencies::managed_ffmpeg_dir() {
+            cmd.arg("--ffmpeg-location").arg(dir);
+        }
+        if let Some(node) = dependencies::managed_node_path() {
+            cmd.arg("--js-runtimes")
+                .arg(format!("node:{}", node.display()));
+        } else {
+            cmd.args(["--js-runtimes", "node"]);
+        }
+        if !self.playlist {
+            cmd.args(["--playlist-items", "1"]);
+        } else if let Some(items) = self
+            .playlist_items
+            .as_deref()
+            .map(normalize_playlist_items)
+            .filter(|s| !s.is_empty())
+        {
+            cmd.args(["--playlist-items", &items]);
+        }
+        let limit_kbps = prefs::snapshot().speed_limit_kbps;
+        if limit_kbps > 0 {
+            cmd.args(["--limit-rate", &format!("{limit_kbps}K")]);
+        }
+        if self.metadata {
+            cmd.arg("--embed-metadata");
+        }
+        if self.thumbnail {
+            cmd.arg("--write-thumbnail");
+        }
+        if self.subtitles != "off" {
+            cmd.args([
+                "--write-subs",
+                "--sub-langs",
+                &self.subtitles,
+                "--convert-subs",
+                "srt",
+            ]);
+            if self.subtitles != "all" {
+                cmd.arg("--write-auto-subs");
+            }
+        }
+        let format = &self.format;
+        if matches!(format.as_str(), "mp4" | "webm" | "mkv") {
+            let limit = if self.quality == "best" {
+                String::new()
+            } else {
+                format!("[height<={}]", self.quality)
+            };
+            cmd.args([
+                "-f",
+                &format!("bv{limit}+ba/b{limit}"),
+                "--merge-output-format",
+                format,
+                "--recode-video",
+                format,
+            ]);
+            if format == "mp4" {
+                cmd.args(["-S", "res,vcodec:h264,acodec:aac"]);
+            }
+            if format == "webm" {
+                cmd.args(["-S", "res,vcodec:vp9,acodec:opus"]);
+            }
+        } else {
+            cmd.args(["-f", "ba/b", "-x", "--audio-format", format]);
+            if !matches!(format.as_str(), "wav" | "flac") {
+                let bitrate = if self.quality == "best" {
+                    "0".into()
+                } else {
+                    format!("{}K", self.quality)
+                };
+                cmd.args(["--audio-quality", &bitrate]);
+            }
+        }
+        cmd.args(["--", &item.url]);
+        cmd
+    }
+}
+
+// Closing the job terminates FFmpeg and any other child processes on cancel or app exit.
+#[cfg(windows)]
+pub(crate) fn process_group(
+    child: &tokio::process::Child,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::System::JobObjects::*;
+    let process = child.raw_handle().ok_or(std::io::ErrorKind::NotFound)?;
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let handle = std::os::windows::io::OwnedHandle::from_raw_handle(job);
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(job, process) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(handle)
+    }
+}
+
+fn event(item: &mut DownloadItem, line: &str) {
+    if let Some(data) = line.strip_prefix("LEACH ") {
+        let mut numbers = data.split_whitespace().map(|n| {
+            n.parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v as u64)
+                .unwrap_or(0)
+        });
+        item.downloaded_bytes = numbers.next().unwrap_or_default();
+        item.total_bytes = numbers.next().unwrap_or_default();
+        item.speed_bps = numbers.next().unwrap_or_default();
+    } else if let Some(data) = line.strip_prefix("TITLE ") {
+        if let Ok(title) = serde_json::from_str::<String>(data) {
+            item.filename = title;
+            item.dest_path = None;
+            item.speed_bps = 0;
+            item.total_bytes = 0;
+            item.downloaded_bytes = 0;
+        }
+    } else if let Some(data) = line.strip_prefix("FILE ")
+        && let Ok(path) = serde_json::from_str::<String>(data)
+    {
+        item.dest_path = Some(path);
+    }
+}
+
+async fn next_lossy_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    buf.clear();
+    let mut saw_any = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if !saw_any {
+                return Ok(None);
+            }
+            break;
+        }
+        saw_any = true;
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos.min(MAX_LINE_BYTES.saturating_sub(buf.len()));
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(pos + 1);
+            break;
+        }
+        let take = available
+            .len()
+            .min(MAX_LINE_BYTES.saturating_sub(buf.len()));
+        buf.extend_from_slice(&available[..take]);
+        let consumed = available.len();
+        reader.consume(consumed);
+        if buf.len() >= MAX_LINE_BYTES {
+            // Drain the remainder of an oversized line so the next line stays aligned.
+            loop {
+                let rest = reader.fill_buf().await?;
+                if rest.is_empty() {
+                    break;
+                }
+                if let Some(pos) = rest.iter().position(|&b| b == b'\n') {
+                    reader.consume(pos + 1);
+                    break;
+                }
+                let n = rest.len();
+                reader.consume(n);
+            }
+            break;
+        }
+    }
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
+}
+
+async fn execute(
+    mut cmd: Command,
+    stop_rx: watch::Receiver<StopKind>,
+    mut on_line: impl FnMut(&str),
+) -> Result<bool, String> {
+    let mut child = cmd.spawn().map_err(|e| {
+        format!("Could not start yt-dlp. Install yt-dlp and FFmpeg, then reopen Siphon. ({e})")
+    })?;
+    #[cfg(windows)]
+    let job =
+        process_group(&child).map_err(|e| format!("Could not manage media processes: {e}"))?;
+    let mut out = BufReader::new(
+        child
+            .stdout
+            .take()
+            .ok_or("Media process stdout is unavailable")?,
+    );
+    let mut err = BufReader::new(
+        child
+            .stderr
+            .take()
+            .ok_or("Media process stderr is unavailable")?,
+    );
+    let run_io = async {
+        let read_out = async {
+            let mut buf = Vec::new();
+            while let Some(line) = next_lossy_line(&mut out, &mut buf).await? {
+                on_line(&line)
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        let read_err = async {
+            let mut buf = Vec::new();
+            let mut message = String::new();
+            while let Some(line) = next_lossy_line(&mut err, &mut buf).await? {
+                if line.starts_with("ERROR:") || message.is_empty() {
+                    message = line.chars().take(500).collect();
+                }
+            }
+            Ok::<_, std::io::Error>(message)
+        };
+        tokio::try_join!(read_out, read_err, child.wait()).map_err(|e| e.to_string())
+    };
+    tokio::select! {
+        biased;
+        _ = wait_for_stop(stop_rx) => {
+            #[cfg(windows)]
+            drop(job);
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
+            Ok(false)
+        }
+        result = run_io => {
+            let (_, message, status) = result?;
+            if status.success() {
+                Ok(true)
+            } else if message.is_empty() {
+                Err(format!("yt-dlp exited with {status}"))
+            } else {
+                Err(message)
+            }
+        }
+    }
+}
+
+fn output_size(files: &HashSet<String>) -> Result<u64, String> {
+    if files.is_empty() {
+        return Err("No media file was produced. Check the link and selected quality.".into());
+    }
+    files.iter().try_fold(0u64, |total, path| {
+        let meta = fs::metadata(path).map_err(|e| format!("Cannot verify media output: {e}"))?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err("A media output file is empty or missing.".into());
+        }
+        total
+            .checked_add(meta.len())
+            .ok_or_else(|| "Media size exceeds supported limits".into())
+    })
+}
+
+pub(super) async fn run(
+    manager: &DownloadManager,
+    item: &DownloadItem,
+    rx: watch::Receiver<StopKind>,
+) {
+    let Some(options) = item.media.as_ref() else {
+        return;
+    };
+    let update = |f: &mut dyn FnMut(&mut DownloadItem)| {
+        let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(task) = tasks.get_mut(&item.id)
+            && task.stop_tx.subscribe().same_channel(&rx)
+            && current_stop(&rx) == StopKind::Running
+        {
+            f(&mut task.item);
+        }
+    };
+    update(&mut |i| {
+        i.status = DownloadStatus::Downloading;
+        i.filename = format!("Preparing {}…", options.format.to_uppercase());
+        i.dest_path = None;
+        i.error = None;
+        i.speed_bps = 0;
+        i.total_bytes = 0;
+        i.downloaded_bytes = 0;
+    });
+    events::emit("downloads-updated", ());
+    let started = Instant::now();
+    let mut files = HashSet::new();
+    let mut expected_files: Vec<String> = Vec::new();
+    let exec_result = execute(options.command(item), rx.clone(), |line| {
+        if let Some(data) = line.strip_prefix("EXPECTED ")
+            && let Ok(path) = serde_json::from_str::<String>(data)
+        {
+            expected_files.push(path);
+            return;
+        }
+        let mut should_emit = false;
+        update(&mut |i| {
+            event(i, line);
+            if line.starts_with("FILE ")
+                && let Some(path) = &i.dest_path
+            {
+                files.insert(path.clone());
+                should_emit = true;
+            } else if line.starts_with("LEACH ") || line.starts_with("TITLE ") {
+                should_emit = true;
+            }
+        });
+        if should_emit {
+            events::emit("downloads-updated", ());
+        }
+    })
+    .await;
+    let staging_dir = MediaOptions::staging_dir(item);
+    let completed_run = match exec_result {
+        Ok(true) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            Ok(())
+        }
+        Ok(false) => {
+            // Keep staging only on Pause so --continue can resume fragments;
+            // discard partial/truncated mux files on Cancel or Remove.
+            if current_stop(&rx) != StopKind::Pause {
+                let _ = fs::remove_dir_all(&staging_dir);
+            }
+            return;
+        }
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            Err(err)
+        }
+    };
+    // When --no-overwrites skips an already-downloaded file, yt-dlp omits
+    // after_move:FILE. Recover any existing non-empty expected outputs.
+    if completed_run.is_ok() {
+        for expected in &expected_files {
+            if !files.contains(expected)
+                && fs::metadata(expected).is_ok_and(|m| m.is_file() && m.len() > 0)
+            {
+                files.insert(expected.clone());
+            }
+        }
+    }
+    let fallback_dest = files.iter().next().cloned();
+    let result = completed_run.and_then(|_| output_size(&files));
+    let mut finished = None;
+    update(&mut |i| {
+        i.speed_bps = 0;
+        let chosen_path = i.dest_path.as_deref().or(fallback_dest.as_deref());
+        let (Ok(size), Some(path)) = (&result, chosen_path.map(Path::new)) else {
+            if options.playlist && !files.is_empty() {
+                if let Some(parent) = files.iter().next().and_then(|p| Path::new(p).parent()) {
+                    i.dest_path = Some(parent.to_string_lossy().into_owned());
+                    i.filename = parent
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                }
+                let partial_bytes: u64 = files
+                    .iter()
+                    .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+                    .sum();
+                i.downloaded_bytes = partial_bytes;
+                i.total_bytes = i.total_bytes.max(partial_bytes);
+            }
+            i.error = Some(
+                result
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or_else(|| "The last media item produced no file.".into()),
+            );
+            i.status = DownloadStatus::Failed;
+            finished = Some(i.clone());
+            return;
+        };
+        let path_owned = path.to_path_buf();
+        i.dest_path = Some(path_owned.to_string_lossy().into_owned());
+        i.filename = path_owned
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        i.total_bytes = *size;
+        i.downloaded_bytes = i.total_bytes;
+        if options.playlist {
+            i.filename = path_owned
+                .parent()
+                .and_then(Path::file_name)
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            i.dest_path = path_owned
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned());
+        }
+        i.status = DownloadStatus::Completed;
+        finished = Some(i.clone());
+    });
+    if let Some(i) = finished {
+        let success = i.status == DownloadStatus::Completed;
+        prefs::add_history(prefs::HistoryRecord {
+            id: i.id,
+            kind: "media".into(),
+            title: i.filename,
+            detail: if success {
+                "Media downloaded"
+            } else {
+                "Media download failed"
+            }
+            .into(),
+            bytes: i.downloaded_bytes,
+            status: (if success { "completed" } else { "failed" }).to_string(),
+            destination: i.dest_path,
+            duration_secs: started.elapsed().as_secs_f64(),
+            when: prefs::now_secs(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn options(format: &str, quality: &str) -> MediaOptions {
+        MediaOptions {
+            format: format.into(),
+            quality: quality.into(),
+            playlist: false,
+            playlist_items: None,
+            subtitles: "off".into(),
+            metadata: true,
+            thumbnail: false,
+        }
+    }
+    #[test]
+    fn verifies_every_playlist_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.mp4");
+        let last = dir.path().join("last.mp4");
+        let files = HashSet::from([
+            first.to_string_lossy().into_owned(),
+            last.to_string_lossy().into_owned(),
+        ]);
+        fs::write(&last, b"last").unwrap();
+        assert!(output_size(&files).is_err());
+        fs::write(&first, b"").unwrap();
+        assert!(output_size(&files).is_err());
+        fs::write(&first, b"first").unwrap();
+        assert_eq!(output_size(&files).unwrap(), 9);
+    }
+
+    #[test]
+    fn default_and_builder_options_validate() {
+        assert!(MediaOptions::default().validate().is_ok());
+        assert!(
+            MediaOptions::new("mp3", "320")
+                .playlist(true)
+                .playlist_items(Some("1-5,8".into()))
+                .subtitles("en")
+                .validate()
+                .is_ok()
+        );
+        assert!(MediaOptions::new("avi", "best").validate().is_err());
+        assert!(MediaOptions::new("mp4", "128").validate().is_err());
+        assert!(
+            MediaOptions::new("mp4", "best")
+                .playlist_items(Some("not a range".into()))
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn validates_quality_by_format() {
+        assert!(options("mp4", "1080").validate().is_ok());
+        assert!(options("mp3", "320").validate().is_ok());
+        assert!(options("mp3", "1080").validate().is_err());
+        assert!(options("mp4", "--exec").validate().is_err());
+        assert!(options("exe", "best").validate().is_err());
+    }
+
+    #[test]
+    fn playlist_items_reject_leading_dash_and_flags() {
+        assert!(valid_playlist_items("1"));
+        assert!(valid_playlist_items("1,3-5"));
+        assert!(valid_playlist_items("1-5, 8, 10 - 12"));
+        assert_eq!(normalize_playlist_items("1-5, 8"), "1-5,8");
+        assert!(!valid_playlist_items(""));
+        assert!(!valid_playlist_items("--exec"));
+        assert!(!valid_playlist_items("-1"));
+        assert!(!valid_playlist_items(",1"));
+        assert!(!valid_playlist_items("1-"));
+    }
+
+    #[tokio::test]
+    async fn next_lossy_line_caps_oversized_lines_and_keeps_alignment() {
+        let mut data = vec![b'a'; MAX_LINE_BYTES + 100];
+        data.push(b'\n');
+        data.extend_from_slice(b"after\n");
+        let mut reader = BufReader::new(std::io::Cursor::new(data));
+        let mut buf = Vec::new();
+        let first = next_lossy_line(&mut reader, &mut buf)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.len(), MAX_LINE_BYTES);
+        let second = next_lossy_line(&mut reader, &mut buf)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(second, "after");
+        assert!(
+            next_lossy_line(&mut reader, &mut buf)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn media_command_uses_isolated_temp_staging_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let item = DownloadItem {
+            id: "abcd1234ef".into(),
+            url: "https://example.org/video".into(),
+            filename: String::new(),
+            directory: dir.path().to_string_lossy().into_owned(),
+            dest_path: None,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            speed_bps: 0,
+            status: DownloadStatus::Downloading,
+            error: None,
+            extracted_to: None,
+            created_at: 0,
+            merge: false,
+            extract_zip: false,
+            media: Some(MediaOptions::default()),
+        };
+        let cmd = MediaOptions::default().command(&item);
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let expected_home = format!("--paths=home:{}", item.directory);
+        let expected_temp = format!(
+            "--paths=temp:{}",
+            MediaOptions::staging_dir(&item).display()
+        );
+        assert!(args.contains(&expected_home), "{args:?}");
+        assert!(args.contains(&expected_temp), "{args:?}");
+        assert!(MediaOptions::staging_dir(&item).is_dir());
+    }
+
+    #[test]
+    fn progress_event_ignores_non_finite_and_negative_values() {
+        let mut item = DownloadItem {
+            id: "test".into(),
+            url: "https://example.org/video".into(),
+            filename: String::new(),
+            directory: ".".into(),
+            dest_path: None,
+            total_bytes: 100,
+            downloaded_bytes: 10,
+            speed_bps: 5,
+            status: DownloadStatus::Downloading,
+            error: None,
+            extracted_to: None,
+            created_at: 0,
+            merge: false,
+            extract_zip: false,
+            media: None,
+        };
+        event(&mut item, "LEACH inf NaN -5");
+        assert_eq!(item.downloaded_bytes, 0);
+        assert_eq!(item.total_bytes, 0);
+        assert_eq!(item.speed_bps, 0);
+        event(&mut item, "LEACH 12.9 100.0 250.5");
+        assert_eq!(item.downloaded_bytes, 12);
+        assert_eq!(item.total_bytes, 100);
+        assert_eq!(item.speed_bps, 250);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local yt-dlp, ffmpeg and ffprobe"]
+    async fn downloads_video_and_extracts_audio() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("leach-media-{}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let input = dir.join("source.mp4");
+        assert!(
+            Command::new("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=size=320x240:duration=1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=1",
+                    "-c:v",
+                    "libx264",
+                    "-c:a",
+                    "aac"
+                ])
+                .arg(&input)
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+        let video = fs::read(&input).unwrap();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/example.mp4", server.local_addr().unwrap());
+        let worker = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = server.accept().await {
+                let mut buf = [0; 4096];
+                let _ = stream.read(&mut buf).await;
+                let _=stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",video.len()).as_bytes()).await;
+                let _ = stream.write_all(&video).await;
+            }
+        });
+        for (format, quality) in [("mp3", "192"), ("mp4", "best")] {
+            let opts = options(format, quality);
+            let mut item = DownloadItem {
+                id: "test".into(),
+                url: url.clone(),
+                filename: String::new(),
+                directory: dir.to_string_lossy().into_owned(),
+                dest_path: None,
+                total_bytes: 0,
+                downloaded_bytes: 0,
+                speed_bps: 0,
+                status: DownloadStatus::Downloading,
+                error: None,
+                extracted_to: None,
+                created_at: 0,
+                merge: false,
+                extract_zip: false,
+                media: Some(opts.clone()),
+            };
+            let (_stop_tx, stop_rx) = watch::channel(StopKind::Running);
+            execute(opts.command(&item), stop_rx, |line| {
+                println!("{line}");
+                event(&mut item, line)
+            })
+            .await
+            .unwrap();
+            let path = PathBuf::from(item.dest_path.unwrap());
+            assert_eq!(path.extension().unwrap(), format);
+            assert!(path.metadata().unwrap().len() > 0);
+            assert!(item.downloaded_bytes > 0);
+            let probe = Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_name,bit_rate",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(path)
+                .output()
+                .await
+                .unwrap();
+            assert!(probe.status.success());
+            let streams = String::from_utf8_lossy(&probe.stdout);
+            if format == "mp3" {
+                assert!(streams.contains("mp3,192000"), "{streams}");
+            } else {
+                assert!(
+                    streams.contains("h264") && streams.contains("aac"),
+                    "{streams}"
+                );
+            }
+        }
+        worker.abort();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
