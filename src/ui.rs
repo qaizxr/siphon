@@ -1003,6 +1003,46 @@ pub fn subscribe_events<T: 'static>(
     .detach();
 }
 
+/// Like [`subscribe_events`], for handlers that also need the window (for
+/// example to switch routes, restore focus, or open a modal dialog).
+pub fn subscribe_events_in<T: 'static>(
+    window: &Window,
+    cx: &mut Context<T>,
+    names: &'static [&'static str],
+    mut on_event: impl FnMut(&mut T, serde_json::Value, &mut Window, &mut Context<T>) + 'static,
+) {
+    let mut events = siphon_core::events::subscribe();
+    cx.spawn_in(window, async move |this, cx| {
+        loop {
+            match events.recv().await {
+                Ok((name, payload)) => {
+                    if !names.contains(&name) {
+                        continue;
+                    }
+                    if this
+                        .update_in(cx, |state, window, cx| on_event(state, payload, window, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if this
+                        .update_in(cx, |state, window, cx| {
+                            on_event(state, serde_json::Value::Null, window, cx)
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    })
+    .detach();
+}
+
 /// Runs an async backend call from a click handler and applies its result.
 /// The future runs on the Tokio runtime (backend work needs its reactor);
 /// only the result is applied back on the UI thread.
