@@ -267,6 +267,7 @@ pub struct DownloadsPage {
     link_target: Option<LinkTarget>,
     files_target: Option<FilesTarget>,
     dialog: AddDialog,
+    pending_incoming_torrents: VecDeque<String>,
 
     media_items: Entity<InputState>,
     torrent_trackers: Entity<InputState>,
@@ -507,6 +508,7 @@ impl DownloadsPage {
             link_target: None,
             files_target: None,
             dialog: AddDialog::Closed,
+            pending_incoming_torrents: VecDeque::new(),
 
             media_items,
             torrent_trackers,
@@ -1097,6 +1099,26 @@ impl DownloadsPage {
         self.input.read(cx).focus_handle(cx).focus(window, cx);
     }
 
+    #[cfg(test)]
+    pub fn active_torrent_dialog_source(&self) -> Option<&str> {
+        self.dialog.torrent().map(|pending| pending.source.as_str())
+    }
+
+    #[cfg(test)]
+    pub fn queued_incoming_torrent_count(&self) -> usize {
+        self.pending_incoming_torrents.len()
+    }
+
+    #[cfg(test)]
+    pub fn set_history_open_for_test(&mut self, open: bool) {
+        self.history_open = open;
+    }
+
+    #[cfg(test)]
+    pub fn is_history_open_for_test(&self) -> bool {
+        self.history_open
+    }
+
     fn paste_link(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_link(window, cx);
         let text = text.trim();
@@ -1612,17 +1634,11 @@ impl Render for DownloadsPage {
                         .track_focus(&self.modal_focus)
                         .on_key_down(cx.listener(|page, event: &KeyDownEvent, window, cx| {
                             if event.keystroke.key == "escape" {
-                                page.dialog = AddDialog::Closed;
-                                page.media_items
-                                    .update(cx, |state, cx| state.set_value("", window, cx));
-                                cx.notify();
+                                page.close_add_dialog(window, cx);
                             }
                         }))
                         .on_click(cx.listener(|page, _, window, cx| {
-                            page.dialog = AddDialog::Closed;
-                            page.media_items
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            cx.notify();
+                            page.close_add_dialog(window, cx);
                         }))
                         .child(self.media_modal(pending, theme, cx)),
                 ))
@@ -1634,17 +1650,11 @@ impl Render for DownloadsPage {
                         .track_focus(&self.modal_focus)
                         .on_key_down(cx.listener(|page, event: &KeyDownEvent, window, cx| {
                             if event.keystroke.key == "escape" {
-                                page.dialog = AddDialog::Closed;
-                                page.torrent_trackers
-                                    .update(cx, |state, cx| state.set_value("", window, cx));
-                                cx.notify();
+                                page.close_add_dialog(window, cx);
                             }
                         }))
                         .on_click(cx.listener(|page, _, window, cx| {
-                            page.dialog = AddDialog::Closed;
-                            page.torrent_trackers
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            cx.notify();
+                            page.close_add_dialog(window, cx);
                         }))
                         .child(self.torrent_modal(pending, theme, cx)),
                 ))

@@ -99,10 +99,15 @@ pub struct Shell {
 impl Shell {
     #[cfg(test)]
     pub fn new(window: &mut Window, cx: &mut Context<Self>, lan_state: LanState) -> Self {
-        Self::new_with_backend(window, cx, Backend::new(lan_state))
+        Self::new_with_backend(window, cx, Backend::new(lan_state), Vec::new())
     }
 
-    pub fn new_with_backend(window: &mut Window, cx: &mut Context<Self>, backend: Backend) -> Self {
+    pub fn new_with_backend(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        backend: Backend,
+        initial_sources: Vec<String>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let downloads = cx.new(|cx| DownloadsPage::new(window, cx, backend.clone()));
@@ -179,7 +184,16 @@ impl Shell {
             },
         );
 
-        Self {
+        crate::ui::subscribe_events_in(
+            window,
+            cx,
+            &["incoming-launch"],
+            move |shell, _payload, window, cx| {
+                shell.process_pending_launches(window, cx);
+            },
+        );
+
+        let mut shell = Self {
             backend,
             focus_handle,
             route: Route::Downloads,
@@ -192,6 +206,38 @@ impl Shell {
             speedtest,
             transfer,
             settings,
+        };
+        if !initial_sources.is_empty() {
+            shell.handle_incoming_torrents(initial_sources, window, cx);
+        }
+        shell.process_pending_launches(window, cx);
+        shell
+    }
+
+    pub fn handle_incoming_torrents(
+        &mut self,
+        sources: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if sources.is_empty() {
+            return;
+        }
+        self.navigate(Route::Downloads, window, cx);
+        self.downloads.update(cx, |page, cx| {
+            page.enqueue_incoming_torrents(sources, window, cx)
+        });
+    }
+
+    fn process_pending_launches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = siphon_core::platform::take_pending_launches();
+        if pending.focus_requested || !pending.torrent_sources.is_empty() {
+            window.activate_window();
+            #[cfg(not(test))]
+            siphon_core::platform::focus_current_process_window();
+        }
+        if !pending.torrent_sources.is_empty() {
+            self.handle_incoming_torrents(pending.torrent_sources, window, cx);
         }
     }
 
@@ -632,6 +678,156 @@ mod tests {
         cx.simulate_keystrokes("ctrl-f");
         let after = cx.update(|window, cx| window.focused(cx));
         assert!(after.is_some() && after != before);
+    }
+
+    #[gpui::test]
+    async fn incoming_torrents_switch_to_downloads_and_queue_cleanly(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let torrent_file = dir.path().join("distro.torrent");
+        std::fs::write(&torrent_file, b"d8:announce0:e").unwrap();
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Distro";
+
+        // Cold-start intake: initial CLI magnet link passed into Shell::new_with_backend.
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        Shell::new_with_backend(
+                            window,
+                            cx,
+                            Backend::new(LanState::default()),
+                            vec![magnet.to_string()],
+                        )
+                    })
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let shell = window.root(&mut cx).unwrap();
+
+        assert_eq!(
+            shell.read_with(&cx, |shell, _| shell.route),
+            Route::Downloads
+        );
+        assert_eq!(
+            shell.read_with(&cx, |shell, cx| {
+                shell
+                    .downloads
+                    .read(cx)
+                    .active_torrent_dialog_source()
+                    .map(str::to_string)
+            }),
+            Some(magnet.to_string())
+        );
+
+        // Dismiss the cold-start modal with Escape, then switch away to Settings.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            shell.read_with(&cx, |shell, cx| {
+                shell
+                    .downloads
+                    .read(cx)
+                    .active_torrent_dialog_source()
+                    .map(str::to_string)
+            }),
+            None
+        );
+
+        shell.update_in(&mut cx, |shell, window, cx| {
+            shell.navigate(Route::Settings, window, cx);
+        });
+        assert_eq!(
+            shell.read_with(&cx, |shell, _| shell.route),
+            Route::Settings
+        );
+
+        // Warm-start intake with two sources (plus duplicate of active source) while
+        // history modal was open: switches back to Downloads, closes history modal,
+        // opens the first immediately, and queues the second until the first closes.
+        shell.update(&mut cx, |shell, cx| {
+            shell
+                .downloads
+                .update(cx, |dl, _| dl.set_history_open_for_test(true));
+        });
+        let torrent_raw = torrent_file.to_string_lossy().into_owned();
+        let expected_torrent = siphon_core::platform::sanitize_incoming_source(&torrent_raw)
+            .expect("valid torrent file");
+        shell.update_in(&mut cx, |shell, window, cx| {
+            shell.handle_incoming_torrents(
+                vec![
+                    "MAGNET:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98".to_string(),
+                    "magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98".to_string(),
+                    expected_torrent.clone(),
+                ],
+                window,
+                cx,
+            );
+        });
+        assert_eq!(
+            shell.read_with(&cx, |shell, _| shell.route),
+            Route::Downloads
+        );
+        assert_eq!(
+            shell.read_with(&cx, |shell, cx| {
+                let dl = shell.downloads.read(cx);
+                (
+                    dl.active_torrent_dialog_source().map(str::to_string),
+                    dl.queued_incoming_torrent_count(),
+                    dl.is_history_open_for_test(),
+                )
+            }),
+            (
+                Some("magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98".to_string()),
+                1,
+                false
+            )
+        );
+
+        // Sending the currently active magnet again does not duplicate it in the queue.
+        shell.update_in(&mut cx, |shell, window, cx| {
+            shell.handle_incoming_torrents(
+                vec!["magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98".to_string()],
+                window,
+                cx,
+            );
+        });
+        assert_eq!(
+            shell.read_with(&cx, |shell, cx| {
+                shell.downloads.read(cx).queued_incoming_torrent_count()
+            }),
+            1
+        );
+
+        // Closing the first modal automatically opens the queued .torrent file.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            shell.read_with(&cx, |shell, cx| {
+                let dl = shell.downloads.read(cx);
+                (
+                    dl.active_torrent_dialog_source().map(str::to_string),
+                    dl.queued_incoming_torrent_count(),
+                )
+            }),
+            (Some(expected_torrent), 0)
+        );
+
+        // Closing the second modal leaves no dialog open.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            shell.read_with(&cx, |shell, cx| {
+                shell
+                    .downloads
+                    .read(cx)
+                    .active_torrent_dialog_source()
+                    .map(str::to_string)
+            }),
+            None
+        );
     }
 
     #[gpui::test]
