@@ -1,5 +1,52 @@
 use super::*;
 impl DownloadsPage {
+    pub fn enqueue_incoming_torrents(
+        &mut self,
+        sources: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active_source = self.dialog.torrent().map(|p| p.source.clone());
+        for source in sources {
+            let Some(clean) = platform::sanitize_incoming_source_syntax(&source) else {
+                continue;
+            };
+            let duplicate = active_source.as_deref() == Some(clean.as_str())
+                || self.pending_incoming_torrents.iter().any(|s| s == &clean);
+            if !duplicate {
+                self.pending_incoming_torrents.push_back(clean);
+            }
+        }
+        self.open_next_incoming_torrent(window, cx);
+    }
+
+    pub(super) fn close_add_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.dialog {
+            AddDialog::Media(_) => {
+                self.media_items
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+            }
+            AddDialog::Torrent(_) => {
+                self.torrent_trackers
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+            }
+            AddDialog::Closed => {}
+        }
+        self.dialog = AddDialog::Closed;
+        self.open_next_incoming_torrent(window, cx);
+        cx.notify();
+    }
+
+    fn open_next_incoming_torrent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, AddDialog::Closed) {
+            return;
+        }
+        if let Some(next) = self.pending_incoming_torrents.pop_front() {
+            self.history_open = false;
+            self.open_torrent(next, window, cx);
+        }
+    }
+
     pub(super) fn open_torrent(
         &mut self,
         source: String,
@@ -256,12 +303,10 @@ impl DownloadsPage {
                 draft.adding = false;
                 match result {
                     Ok(()) => {
-                        page.dialog = AddDialog::Closed;
                         page.error = None;
-                        page.torrent_trackers
-                            .update(cx, |state, cx| state.set_value("", window, cx));
                         page.input
                             .update(cx, |state, cx| state.set_value("", window, cx));
+                        page.close_add_dialog(window, cx);
                     }
                     Err(message) => page.error = Some(message.into()),
                 }
@@ -286,12 +331,10 @@ impl DownloadsPage {
             .add(&pending.url, None, false, false, Some(options))
         {
             Ok(_) => {
-                self.dialog = AddDialog::Closed;
                 self.error = None;
-                self.media_items
-                    .update(cx, |state, cx| state.set_value("", window, cx));
                 self.input
                     .update(cx, |state, cx| state.set_value("", window, cx));
+                self.close_add_dialog(window, cx);
             }
             Err(message) => self.error = Some(message.into()),
         }

@@ -38,6 +38,19 @@ pub(super) fn prune_stale_peers(state: &LanState) -> bool {
     pruned
 }
 
+fn discovery_packet(kind: &str, name: &str, port: u16) -> serde_json::Value {
+    // Emit both "siphon" and legacy "leach" protocol markers so older Siphon
+    // installations on the LAN continue to discover this device.
+    serde_json::json!({
+        "siphon": 1,
+        "leach": 1,
+        "instance": discovery_id(),
+        "kind": kind,
+        "name": name,
+        "port": port,
+    })
+}
+
 pub(super) async fn discovery_loop(
     state: LanState,
     port: u16,
@@ -85,13 +98,7 @@ pub(super) async fn discovery_loop(
                 reply_times.retain(|_, at| now.duration_since(*at) < Duration::from_secs(30));
 
                 let prefs = prefs::snapshot();
-                let message = serde_json::json!({
-                    "leach": 1,
-                    "instance": discovery_id(),
-                    "kind": "announce",
-                    "name": prefs.device_name,
-                    "port": port,
-                });
+                let message = discovery_packet("announce", &prefs.device_name, port);
                 let bytes = serde_json::to_vec(&message).unwrap_or_default();
                 let all_adapters = adapters::list().unwrap_or_default();
                 let mut active_ips = HashSet::new();
@@ -479,13 +486,7 @@ async fn handle_datagram(
             }
         }
         let prefs_now = prefs::snapshot();
-        let reply = serde_json::json!({
-            "leach": 1,
-            "instance": discovery_id(),
-            "kind": "reply",
-            "name": prefs_now.device_name,
-            "port": port,
-        });
+        let reply = discovery_packet("reply", &prefs_now.device_name, port);
         if let Ok(payload) = serde_json::to_vec(&reply) {
             let _ = socket.send_to(&payload, from).await;
         }
@@ -493,7 +494,9 @@ async fn handle_datagram(
 }
 
 fn remote_discovery(value: &serde_json::Value) -> bool {
-    value.get("leach").and_then(|v| v.as_u64()) == Some(1)
+    let is_siphon = value.get("siphon").and_then(|v| v.as_u64()) == Some(1)
+        || value.get("leach").and_then(|v| v.as_u64()) == Some(1);
+    is_siphon
         && value.get("instance").and_then(|v| v.as_str()) != Some(discovery_id())
         && matches!(
             value.get("kind").and_then(|v| v.as_str()),
@@ -552,13 +555,7 @@ pub async fn probe(state: &LanState, ip: &str, port: Option<u16>) -> Result<Peer
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
         .await
         .map_err(|e| format!("Could not open a probe socket: {e}"))?;
-    let message = serde_json::json!({
-        "leach": 1,
-        "instance": discovery_id(),
-        "kind": "announce",
-        "name": prefs_now.device_name,
-        "port": prefs_now.port,
-    });
+    let message = discovery_packet("announce", &prefs_now.device_name, prefs_now.port);
     let payload = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
     socket
         .send_to(&payload, (parsed, port))
@@ -689,16 +686,29 @@ mod tests {
     }
 
     #[test]
-    fn discovery_ignores_local_broadcasts_and_accepts_legacy_peers() {
+    fn discovery_ignores_local_broadcasts_and_accepts_current_and_legacy_peers() {
         use serde_json::json;
+        let outgoing = discovery_packet("announce", "Desk", 47321);
+        assert_eq!(outgoing.get("siphon").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(outgoing.get("leach").and_then(|v| v.as_u64()), Some(1));
+        assert!(!remote_discovery(&outgoing));
+        assert!(!remote_discovery(
+            &json!({"siphon": 1, "kind": "announce", "instance": discovery_id()})
+        ));
         assert!(!remote_discovery(
             &json!({"leach": 1, "kind": "announce", "instance": discovery_id()})
         ));
+        assert!(remote_discovery(&json!({"siphon": 1, "kind": "announce"})));
         assert!(remote_discovery(&json!({"leach": 1, "kind": "announce"})));
+        assert!(remote_discovery(
+            &json!({"siphon": 1, "kind": "reply", "instance": "other"})
+        ));
         assert!(remote_discovery(
             &json!({"leach": 1, "kind": "reply", "instance": "other"})
         ));
+        assert!(!remote_discovery(&json!({"siphon": 1, "kind": "unknown"})));
         assert!(!remote_discovery(&json!({"leach": 1, "kind": "unknown"})));
+        assert!(!remote_discovery(&json!({"kind": "announce"})));
     }
 
     #[test]

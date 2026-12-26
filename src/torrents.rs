@@ -205,6 +205,12 @@ fn has_persisted_torrents() -> bool {
 }
 
 impl TorrentManager {
+    #[cfg(test)]
+    pub(crate) async fn attach_test_session(&self, session: Arc<Session>, session_dir: PathBuf) {
+        *self.session.lock().await = Some(session);
+        *self.session_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(session_dir);
+    }
+
     async fn session(&self) -> Result<Arc<Session>, String> {
         let mut guard = self.session.lock().await;
         if let Some(session) = guard.as_ref() {

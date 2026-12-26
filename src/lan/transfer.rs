@@ -1,7 +1,7 @@
 use super::{
     IO_TIMEOUT, LanState, MAX_ITEMS, MAX_PENDING_OFFERS, OFFER_TIMEOUT, OfferAnswer, OfferFile,
     PendingOffer, PendingOfferEntry, TransferItem, ct_eq, new_id, parse_ipv4, read_json,
-    resolve_port, sanitize_peer_name, str_field, wait_disconnect, write_json,
+    resolve_port, sanitize_peer_name, str_field, tls, wait_disconnect, write_json,
 };
 use crate::{downloads, prefs};
 use std::{
@@ -11,11 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{
-        TcpStream,
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    net::TcpStream,
     sync::{mpsc, watch},
 };
 use walkdir::WalkDir;
@@ -230,7 +227,7 @@ pub async fn send(
                     t.current_file.clear();
                     t.finished_at = Some(prefs::now_secs());
                 });
-                prefs::add_history(prefs::HistoryRecord {
+                state2.add_history(prefs::HistoryRecord {
                     id: format!("lan-{id2}"),
                     kind: "lan-send".into(),
                     title: label.clone(),
@@ -260,7 +257,7 @@ pub async fn send(
                     });
                     t.finished_at = Some(prefs::now_secs());
                 });
-                prefs::add_history(prefs::HistoryRecord {
+                state2.add_history(prefs::HistoryRecord {
                     id: format!("lan-{id2}"),
                     kind: "lan-send".into(),
                     title: label.clone(),
@@ -328,6 +325,16 @@ async fn send_task(
     if *cancel_rx.borrow() {
         return Err("cancelled".to_string());
     }
+    let prefs_now = state.local_prefs();
+    let trusted_peer = prefs_now.trusted.iter().find(|p| p.ip == ip);
+    let expected_fp = match trusted_peer {
+        Some(peer) if !peer.cert_fingerprint.trim().is_empty() => {
+            Some(peer.cert_fingerprint.as_str())
+        }
+        Some(_) => return Err(tls::LEGACY_PAIR_MESSAGE.to_string()),
+        None => None,
+    };
+    let identity = state.identity()?;
     let stream = tokio::select! {
         _ = wait_cancel(cancel_rx.clone()) => return Err("cancelled".to_string()),
         r = tokio::time::timeout(Duration::from_secs(10), connect_stream(ip, port, local_ip)) => match r {
@@ -337,10 +344,13 @@ async fn send_task(
         }
     };
     let _ = stream.set_nodelay(true);
-    let (read_half, mut writer) = stream.into_split();
+    let (tls_stream, _) = tokio::select! {
+        _ = wait_cancel(cancel_rx.clone()) => return Err("cancelled".to_string()),
+        r = tls::connect_tls(&identity, stream, expected_fp) => r?,
+    };
+    let (read_half, mut writer) = tokio::io::split(tls_stream);
     let mut reader = BufReader::new(read_half);
 
-    let prefs_now = prefs::snapshot();
     let offer_items: Vec<serde_json::Value> = items
         .iter()
         .map(|item| {
@@ -357,7 +367,7 @@ async fn send_task(
             "type": "offer",
             "transferId": id,
             "fromName": prefs_now.device_name,
-            "token": prefs_now.trusted.iter().find(|p| p.ip == ip).map(|p| &p.outgoing_token),
+            "token": trusted_peer.map(|p| &p.outgoing_token),
             "items": offer_items,
             "totalBytes": total,
         }),
@@ -377,6 +387,10 @@ async fn send_task(
     let accepted = str_field(&decision, "type") == "offer-decision"
         && decision.get("accept").and_then(|v| v.as_bool()) == Some(true);
     if !accepted {
+        let reason = str_field(&decision, "error");
+        if !reason.is_empty() {
+            return Err(reason);
+        }
         return Err("declined".to_string());
     }
     state.update_transfer(id, |t| {
@@ -428,7 +442,7 @@ async fn send_task(
     }
     tokio::select! {
         _ = wait_cancel(cancel_rx.clone()) => return Err("cancelled".to_string()),
-        r = tokio::time::timeout(IO_TIMEOUT, writer.shutdown()) => {
+        r = tokio::time::timeout(IO_TIMEOUT, writer.flush()) => {
             r.map_err(|_| "Receiver stopped responding")?.map_err(|e| e.to_string())?;
         }
     }
@@ -442,17 +456,54 @@ async fn send_task(
             return Err("The receiver could not save the transfer".to_string());
         }
     }
+    let _ = tokio::time::timeout(Duration::from_secs(5), writer.shutdown()).await;
     Ok(())
 }
 
-pub(super) async fn handle_offer_incoming(
+pub(super) async fn handle_offer_incoming<R, W>(
     state: &LanState,
-    mut reader: BufReader<OwnedReadHalf>,
-    mut writer: OwnedWriteHalf,
+    mut reader: BufReader<R>,
+    mut writer: W,
     addr: SocketAddr,
     mut first: serde_json::Value,
-) -> Result<(), String> {
+    peer_info: tls::TlsPeerInfo,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let ip = addr.ip().to_string();
+    let prefs_now = state.local_prefs();
+    let trusted_peer = prefs_now.trusted.iter().find(|peer| peer.ip == ip);
+    let peer_authenticated = if let Some(peer) = trusted_peer {
+        if peer.cert_fingerprint.trim().is_empty() {
+            let _ = write_json(
+                &mut writer,
+                &serde_json::json!({
+                    "type": "offer-decision",
+                    "accept": false,
+                    "error": tls::LEGACY_PAIR_MESSAGE,
+                }),
+            )
+            .await;
+            return Err("Paired peer has no pinned certificate".to_string());
+        }
+        if !tls::fingerprints_match(&peer.cert_fingerprint, &peer_info.cert_fingerprint) {
+            let _ = write_json(
+                &mut writer,
+                &serde_json::json!({
+                    "type": "offer-decision",
+                    "accept": false,
+                    "error": tls::PIN_MISMATCH_MESSAGE,
+                }),
+            )
+            .await;
+            return Err("Peer certificate mismatch".to_string());
+        }
+        true
+    } else {
+        false
+    };
     let from_name = sanitize_peer_name(&str_field(&first, "fromName"), "Windows PC");
     // Offer decisions are local to this connection, even if peers reuse an ID.
     let offer_id = new_id("offer");
@@ -478,14 +529,13 @@ pub(super) async fn handle_offer_incoming(
         .filter(|f| !f.dir)
         .try_fold(0u64, |sum, file| sum.checked_add(file.size))
         .ok_or("Transfer size is too large")?;
-    let prefs_now = prefs::snapshot();
     let token = str_field(&first, "token");
-    let auto_accept = prefs_now.auto_accept
+    let auto_accept = peer_authenticated
+        && prefs_now.auto_accept
         && !token.is_empty()
-        && prefs_now
-            .trusted
-            .iter()
-            .any(|peer| peer.ip == ip && ct_eq(&peer.incoming_token, &token));
+        && trusted_peer.is_some_and(|peer| {
+            !peer.incoming_token.is_empty() && ct_eq(&peer.incoming_token, &token)
+        });
 
     let answer = if auto_accept {
         OfferAnswer::Accept {
@@ -571,7 +621,7 @@ pub(super) async fn handle_offer_incoming(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_receive(
+async fn run_receive<R, W>(
     state: &LanState,
     ip: String,
     from_name: String,
@@ -579,9 +629,13 @@ async fn run_receive(
     total: u64,
     dest: String,
     policy: prefs::ConflictPolicy,
-    reader: BufReader<OwnedReadHalf>,
-    mut writer: OwnedWriteHalf,
-) -> Result<(), String> {
+    reader: BufReader<R>,
+    mut writer: W,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let transfer_id = new_id("recv");
     let file_count = files.iter().filter(|f| !f.dir).count();
     let label = files
@@ -607,7 +661,7 @@ async fn run_receive(
             started_at: now,
             finished_at: Some(now),
         });
-        prefs::add_history(prefs::HistoryRecord {
+        state.add_history(prefs::HistoryRecord {
             id: transfer_id,
             kind: "lan-receive".to_string(),
             title: label,
@@ -659,6 +713,7 @@ async fn run_receive(
     .await;
     let status = if result.is_ok() { "saved" } else { "failed" };
     let _ = write_json(&mut writer, &serde_json::json!({"type": status})).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), writer.shutdown()).await;
     state
         .inner
         .cancel
@@ -674,7 +729,7 @@ async fn run_receive(
                 t.current_file.clear();
                 t.finished_at = Some(prefs::now_secs());
             });
-            prefs::add_history(prefs::HistoryRecord {
+            state.add_history(prefs::HistoryRecord {
                 id: format!("lan-{transfer_id}"),
                 kind: "lan-receive".into(),
                 title: label,
@@ -698,7 +753,7 @@ async fn run_receive(
                 });
                 t.finished_at = Some(prefs::now_secs());
             });
-            prefs::add_history(prefs::HistoryRecord {
+            state.add_history(prefs::HistoryRecord {
                 id: format!("lan-{transfer_id}"),
                 kind: "lan-receive".into(),
                 title: label,
@@ -747,7 +802,7 @@ pub async fn accept_offer(
         }
         entry.decide_tx.clone()
     };
-    let prefs_now = prefs::snapshot();
+    let prefs_now = state.local_prefs();
     let dest = dest
         .filter(|d| !d.trim().is_empty())
         .unwrap_or_else(|| prefs_now.download_dir.clone());

@@ -25,19 +25,26 @@ use gpui::{
 use gpui_platform::application;
 
 fn main() {
-    // Only one Siphon may run per user session; a second launch focuses the
-    // existing window instead. The guard lives for the whole process.
-    let Some(_instance) = siphon_core::platform::acquire_single_instance() else {
+    let launch = siphon_core::platform::parse_launch_args(std::env::args_os().skip(1));
+
+    // Only one Siphon may run per user session; a second launch forwards any
+    // magnet:/torrent arguments and focuses the existing window instead.
+    // The guard lives for the whole process.
+    let Some(mut instance) = siphon_core::platform::acquire_single_instance_with_launch(&launch)
+    else {
         return;
     };
 
     // The backend is Tokio-based; GPUI drives the UI on its own executor.
     let runtime = tokio::runtime::Runtime::new().expect("failed to start Tokio runtime");
     siphon_core::async_rt::init(runtime.handle().clone());
+    instance.start_ipc_server(runtime.handle());
 
     let lan = siphon_core::lan::LanState::default();
     let backend = backend::Backend::new(lan.clone());
     let shutdown_backend = backend.clone();
+    let initial_sources = launch.torrent_sources;
+    let start_minimized = launch.start_minimized && initial_sources.is_empty();
 
     application()
         .with_assets(assets::Assets)
@@ -49,10 +56,10 @@ fn main() {
             });
             theme::sync_component_theme(cx);
 
-            let start_minimized = std::env::args().any(|arg| arg == "--minimized");
             let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
             let backend = backend.clone();
             let lan = lan.clone();
+            let initial_sources = initial_sources.clone();
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -69,7 +76,14 @@ fn main() {
                         window.minimize_window();
                     }
                     siphon_core::lan::start(lan.clone());
-                    cx.new(|cx| shell::Shell::new_with_backend(window, cx, backend.clone()))
+                    cx.new(|cx| {
+                        shell::Shell::new_with_backend(
+                            window,
+                            cx,
+                            backend.clone(),
+                            initial_sources.clone(),
+                        )
+                    })
                 },
             )
             .detach_and_log_err(cx);
@@ -77,6 +91,8 @@ fn main() {
                 cx.activate(true);
             }
         });
+
+    instance.stop_ipc_server();
 
     // Flush active HTTP download checkpoints, unregister LAN mDNS discovery,
     // and stop the torrent session cleanly before tearing down the Tokio runtime.

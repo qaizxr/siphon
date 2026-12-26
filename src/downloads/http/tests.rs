@@ -4,7 +4,8 @@ use crate::downloads::checkpoint::{
 };
 use crate::downloads::{
     DownloadItem, DownloadStatus, DownloadTask, Recovery, apply_publish_result,
-    files::tests::write_test_zip, publish_file, sanitize_filename,
+    files::tests::write_test_zip, legacy_partial_paths, partial_paths, publish_file,
+    resolve_partial_paths, sanitize_filename,
 };
 use std::io::Write;
 #[tokio::test]
@@ -165,7 +166,7 @@ async fn manual_extraction_survives_polling_and_duplicate_requests() {
 async fn recovery_excludes_active_instances_and_supports_removal() {
     let dir = tempfile::tempdir().unwrap();
     let item = test_download(&dir);
-    let partial = dir.path().join(".leach-abc.part");
+    let partial = dir.path().join(".siphon-abc.part");
     fs::write(&partial, b"data").unwrap();
     let record = Recovery::create(dir.path(), &item).unwrap();
     assert!(DownloadManager::restore(dir.path()).list().is_empty());
@@ -185,7 +186,7 @@ async fn recovery_excludes_active_instances_and_supports_removal() {
     drop(_record);
     let manager = DownloadManager::restore(dir.path());
     manager.cancel("abc").unwrap();
-    let blocked = dir.path().join(".leach-abc.state.json");
+    let blocked = dir.path().join(".siphon-abc.state.json");
     fs::create_dir(&blocked).unwrap();
     assert!(manager.remove("abc", true).await.is_err());
     assert_eq!(manager.list()[0].status, DownloadStatus::Failed);
@@ -485,7 +486,7 @@ async fn downloads_chunked_body_without_content_length() {
             .await
             .unwrap();
     });
-    let path = std::env::temp_dir().join(format!("leach-test-{}", rand::random::<u64>()));
+    let path = std::env::temp_dir().join(format!("siphon-test-{}", rand::random::<u64>()));
     let (_tx, mut rx) = watch::channel(StopKind::Running);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     download_single(
@@ -568,8 +569,7 @@ fn setup_partial_manager(
     initial: &[u8],
     etag: Option<&str>,
 ) -> (DownloadManager, std::path::PathBuf, std::path::PathBuf) {
-    let partial = dir.path().join(".leach-abc.part");
-    let state = dir.path().join(".leach-abc.state.json");
+    let (partial, state) = partial_paths(dir.path(), "abc");
     let mut content = initial[..CHUNK_SIZE as usize].to_vec();
     fs::write(&partial, &content).unwrap();
     content.clear();
@@ -868,8 +868,7 @@ async fn untagged_resume_always_re_verifies_and_rejects_changed_content() {
     let mut new_payload = vec![0x22u8; total];
     new_payload[total - 16..].copy_from_slice(b"new-tail-content");
 
-    let partial = dir.path().join(".leach-abc.part");
-    let state = dir.path().join(".leach-abc.state.json");
+    let (partial, state) = partial_paths(dir.path(), "abc");
     fs::write(&partial, &old_payload[..CHUNK_SIZE as usize]).unwrap();
     // Simulate a state saved with verified_untagged = true from a prior update_url.
     write_resume_state(
@@ -1023,4 +1022,1255 @@ async fn download_single_removes_partial_file_after_midstream_failure() {
     );
     // On Windows this fails unless the file handle is explicitly dropped before remove_file.
     assert!(!temp.exists(), "truncated partial file was left behind");
+}
+
+fn tagged_test_client(adapter_tag: &str) -> RouteClient {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::HeaderName::from_static("x-test-adapter"),
+        reqwest::header::HeaderValue::from_str(adapter_tag).unwrap(),
+    );
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    RouteClient {
+        id: adapter_tag.to_string(),
+        client,
+    }
+}
+
+fn deterministic_payload(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|i| ((i.wrapping_mul(31) ^ (i >> 7) ^ (i >> 15)) & 0xFF) as u8)
+        .collect()
+}
+
+fn parse_test_request(headers: &str) -> (Option<String>, Option<(usize, usize)>) {
+    let adapter = headers.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.eq_ignore_ascii_case("x-test-adapter")
+            .then(|| v.trim().to_string())
+    });
+    let range = headers.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if !k.eq_ignore_ascii_case("range") {
+            return None;
+        }
+        let spec = v.trim().strip_prefix("bytes=")?;
+        let (s, e) = spec.split_once('-')?;
+        Some((s.parse::<usize>().ok()?, e.parse::<usize>().ok()?))
+    });
+    (adapter, range)
+}
+
+#[tokio::test]
+async fn dynamic_adapter_added_mid_download_shares_range_queue() {
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let total = 8 * CHUNK_SIZE as usize + 321;
+    let expected_chunks = total.div_ceil(CHUNK_SIZE as usize);
+    let payload = Arc::new(deterministic_payload(total));
+    let adapter_a_hits = Arc::new(AtomicUsize::new(0));
+    let adapter_b_hits = Arc::new(AtomicUsize::new(0));
+    let (a_started_tx, mut a_started_rx) = watch::channel(false);
+    let (b_started_tx, mut b_started_rx) = watch::channel(false);
+    let (release_a_tx, release_a_rx) = watch::channel(false);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/dynamic-add", listener.local_addr().unwrap());
+
+    let server_payload = payload.clone();
+    let server_a_hits = adapter_a_hits.clone();
+    let server_b_hits = adapter_b_hits.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let payload = server_payload.clone();
+            let a_hits = server_a_hits.clone();
+            let b_hits = server_b_hits.clone();
+            let a_started = a_started_tx.clone();
+            let b_started = b_started_tx.clone();
+            let mut release_a = release_a_rx.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    if stream.read_line(&mut headers).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let (adapter, range) = parse_test_request(&headers);
+                let Some((start, end)) = range else {
+                    return;
+                };
+                match adapter.as_deref() {
+                    Some("adapter-a") => {
+                        a_hits.fetch_add(1, Ordering::Relaxed);
+                        let _ = a_started.send(true);
+                        // Hold adapter-a requests until adapter-b joins and claims
+                        // ranges so both adapters deterministically share the queue.
+                        while !*release_a.borrow() {
+                            if release_a.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Some("adapter-b") => {
+                        b_hits.fetch_add(1, Ordering::Relaxed);
+                        let _ = b_started.send(true);
+                    }
+                    _ => {}
+                }
+                let body = &payload[start..=end];
+                let resp = format!(
+                    "HTTP/1.1 206 Partial Content\r\nETag: \"dyn-add\"\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len(),
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let part_path = dir.path().join("dynamic-add.part");
+    let state_path = dir.path().join("dynamic-add.state.json");
+    let manager = active_manager(&dir);
+
+    let route_a = tagged_test_client("adapter-a");
+    let route_b = tagged_test_client("adapter-b");
+    let (routes_tx, routes_rx) = watch::channel(vec![route_a.clone()]);
+    let mut stop_rx = manager.tasks.lock().unwrap()["abc"].stop_tx.subscribe();
+
+    let switcher = tokio::spawn(async move {
+        let _ = a_started_rx.wait_for(|seen| *seen).await;
+        // Plug in / enable adapter-b mid-download.
+        routes_tx.send(vec![route_a, route_b]).unwrap();
+        // Wait until adapter-b has pulled at least one chunk from the queue.
+        let _ = b_started_rx.wait_for(|seen| *seen).await;
+        let _ = release_a_tx.send(true);
+        routes_tx
+    });
+
+    let _routes_tx = tokio::time::timeout(Duration::from_secs(15), async {
+        download_segmented_with_routes(
+            &manager,
+            "abc",
+            routes_rx,
+            &url,
+            &part_path,
+            &state_path,
+            Some("\"dyn-add\""),
+            total as u64,
+            &mut stop_rx,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        switcher.await.unwrap()
+    })
+    .await
+    .unwrap();
+
+    server.abort();
+    assert!(
+        adapter_a_hits.load(Ordering::Relaxed) > 0,
+        "adapter-a should have served ranges"
+    );
+    assert!(
+        adapter_b_hits.load(Ordering::Relaxed) > 0,
+        "adapter-b should have pulled ranges mid-download"
+    );
+    assert_eq!(fs::read(&part_path).unwrap(), *payload);
+    let saved = read_resume_state(&state_path).unwrap();
+    assert_eq!(saved.total, total as u64);
+    assert_eq!(saved.chunk_size, CHUNK_SIZE);
+    assert_eq!(saved.completed.len(), expected_chunks);
+}
+
+#[tokio::test]
+async fn dynamic_adapter_disabled_mid_download_requeues_unfinished_ranges() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let total = 4 * CHUNK_SIZE as usize + 64;
+    let expected_chunks = total.div_ceil(CHUNK_SIZE as usize);
+    let payload = Arc::new(deterministic_payload(total));
+    let dropped_partial_chunks = Arc::new(Mutex::new(HashSet::<u64>::new()));
+    let healthy_chunks = Arc::new(Mutex::new(HashSet::<u64>::new()));
+    let (partial_sent_tx, mut partial_sent_rx) = watch::channel(false);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/dynamic-drop", listener.local_addr().unwrap());
+
+    let server_payload = payload.clone();
+    let server_dropped_chunks = dropped_partial_chunks.clone();
+    let server_healthy_chunks = healthy_chunks.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let payload = server_payload.clone();
+            let dropped_chunks = server_dropped_chunks.clone();
+            let healthy_chunks = server_healthy_chunks.clone();
+            let partial_sent = partial_sent_tx.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    if stream.read_line(&mut headers).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let (adapter, range) = parse_test_request(&headers);
+                let Some((start, end)) = range else {
+                    return;
+                };
+                let chunk_idx = (start as u64) / CHUNK_SIZE;
+                let body = &payload[start..=end];
+                let resp = format!(
+                    "HTTP/1.1 206 Partial Content\r\nETag: \"dyn-drop\"\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len(),
+                    body.len()
+                );
+                if stream.write_all(resp.as_bytes()).await.is_err() {
+                    return;
+                }
+                if adapter.as_deref() == Some("dropping") {
+                    // Send > WRITE_BATCH_BYTES (256 KiB) of inverted bytes so we
+                    // prove partial disk writes from a cancelled adapter are
+                    // cleanly overwritten and never corrupt the final file.
+                    let partial_len = (300 * 1024).min(body.len().saturating_sub(1));
+                    let corrupted_partial: Vec<u8> =
+                        body[..partial_len].iter().map(|b| !b).collect();
+                    if stream.write_all(&corrupted_partial).await.is_ok() {
+                        let _ = stream.flush().await;
+                        dropped_chunks.lock().unwrap().insert(chunk_idx);
+                        let _ = partial_sent.send(true);
+                        // Stall indefinitely until the worker cancels this connection.
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                } else {
+                    healthy_chunks.lock().unwrap().insert(chunk_idx);
+                    let _ = stream.write_all(body).await;
+                }
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let part_path = dir.path().join("dynamic-drop.part");
+    let state_path = dir.path().join("dynamic-drop.state.json");
+    let manager = active_manager(&dir);
+
+    let route_dropping = tagged_test_client("dropping");
+    let route_healthy = tagged_test_client("healthy");
+    // Start with ONLY the dropping adapter so it is guaranteed to claim and
+    // partially write chunks before we switch to the healthy adapter.
+    let (routes_tx, routes_rx) = watch::channel(vec![route_dropping]);
+    let mut stop_rx = manager.tasks.lock().unwrap()["abc"].stop_tx.subscribe();
+
+    let part_path_watch = part_path.clone();
+    let switcher = tokio::spawn(async move {
+        let _ = partial_sent_rx.wait_for(|seen| *seen).await;
+        // Wait until at least one 256 KiB write batch from the dropping worker
+        // has actually been flushed to the partial file on disk.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if fs::metadata(&part_path_watch)
+                .map(|meta| meta.len() >= 256 * 1024)
+                .unwrap_or(false)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Disable the dropping adapter and bring the healthy adapter online.
+        routes_tx.send(vec![route_healthy]).unwrap();
+        routes_tx
+    });
+
+    let _routes_tx = tokio::time::timeout(Duration::from_secs(15), async {
+        download_segmented_with_routes(
+            &manager,
+            "abc",
+            routes_rx,
+            &url,
+            &part_path,
+            &state_path,
+            Some("\"dyn-drop\""),
+            total as u64,
+            &mut stop_rx,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        switcher.await.unwrap()
+    })
+    .await
+    .unwrap();
+
+    server.abort();
+    let dropped_set = dropped_partial_chunks.lock().unwrap().clone();
+    let healthy_set = healthy_chunks.lock().unwrap().clone();
+    assert!(
+        !dropped_set.is_empty(),
+        "dropping adapter should have started at least one chunk"
+    );
+    for idx in &dropped_set {
+        assert!(
+            healthy_set.contains(idx),
+            "unfinished chunk {idx} from disabled adapter must be re-queued and completed by healthy adapter"
+        );
+    }
+    assert_eq!(fs::read(&part_path).unwrap(), *payload);
+    assert_eq!(manager.get("abc").unwrap().downloaded_bytes, total as u64);
+    let saved = read_resume_state(&state_path).unwrap();
+    assert_eq!(saved.completed.len(), expected_chunks);
+}
+
+#[tokio::test]
+async fn dynamic_adapter_brief_all_offline_recovers_seamlessly() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let total = 2 * CHUNK_SIZE as usize + 32;
+    let payload = Arc::new(deterministic_payload(total));
+    let (started_tx, mut started_rx) = watch::channel(false);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/offline-recover", listener.local_addr().unwrap());
+
+    let server_payload = payload.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let payload = server_payload.clone();
+            let started = started_tx.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    if stream.read_line(&mut headers).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let (adapter, range) = parse_test_request(&headers);
+                let Some((start, end)) = range else {
+                    return;
+                };
+                let body = &payload[start..=end];
+                let resp = format!(
+                    "HTTP/1.1 206 Partial Content\r\nETag: \"recover\"\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len(),
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                if adapter.as_deref() == Some("first") {
+                    let _ = started.send(true);
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                } else {
+                    let _ = stream.write_all(body).await;
+                }
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let part_path = dir.path().join("recover.part");
+    let state_path = dir.path().join("recover.state.json");
+    let manager = active_manager(&dir);
+
+    let first = tagged_test_client("first");
+    let second = tagged_test_client("second");
+    let (routes_tx, routes_rx) = watch::channel(vec![first]);
+    let mut stop_rx = manager.tasks.lock().unwrap()["abc"].stop_tx.subscribe();
+
+    let switcher = tokio::spawn(async move {
+        let _ = started_rx.wait_for(|seen| *seen).await;
+        // Simulate disabling the only adapter before enabling another.
+        routes_tx.send(vec![]).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        routes_tx.send(vec![second]).unwrap();
+        routes_tx
+    });
+
+    let _routes_tx = tokio::time::timeout(Duration::from_secs(15), async {
+        download_segmented_with_routes(
+            &manager,
+            "abc",
+            routes_rx,
+            &url,
+            &part_path,
+            &state_path,
+            Some("\"recover\""),
+            total as u64,
+            &mut stop_rx,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        switcher.await.unwrap()
+    })
+    .await
+    .unwrap();
+
+    server.abort();
+    assert_eq!(fs::read(&part_path).unwrap(), *payload);
+    assert_eq!(read_resume_state(&state_path).unwrap().completed.len(), 3);
+}
+
+#[tokio::test]
+async fn dynamic_adapter_all_disabled_past_grace_fails_and_keeps_checkpoint() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let total = 2 * CHUNK_SIZE as usize + 16;
+    let payload = Arc::new(deterministic_payload(total));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/all-disabled", listener.local_addr().unwrap());
+
+    let server_payload = payload.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let payload = server_payload.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    if stream.read_line(&mut headers).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let (_, range) = parse_test_request(&headers);
+                let Some((start, end)) = range else {
+                    return;
+                };
+                let body = &payload[start..=end];
+                let resp = format!(
+                    "HTTP/1.1 206 Partial Content\r\nETag: \"grace\"\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len(),
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                if start == 0 {
+                    let _ = stream.write_all(body).await;
+                    let _ = stream.flush().await;
+                } else {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let part_path = dir.path().join("grace.part");
+    let state_path = dir.path().join("grace.state.json");
+    let manager = active_manager(&dir);
+
+    let (routes_tx, routes_rx) = watch::channel(vec![tagged_test_client("only")]);
+    let mut stop_rx = manager.tasks.lock().unwrap()["abc"].stop_tx.subscribe();
+
+    let manager_watch = manager.clone();
+    let switcher = tokio::spawn(async move {
+        // Wait deterministically until chunk 0 is actually completed and
+        // observed in manager progress before disabling all adapters.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if manager_watch
+                .get("abc")
+                .is_some_and(|item| item.downloaded_bytes >= CHUNK_SIZE)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        routes_tx.send(vec![]).unwrap();
+        routes_tx
+    });
+
+    let (err, _routes_tx) = tokio::time::timeout(Duration::from_secs(10), async {
+        let err = download_segmented_with_routes(
+            &manager,
+            "abc",
+            routes_rx,
+            &url,
+            &part_path,
+            &state_path,
+            Some("\"grace\""),
+            total as u64,
+            &mut stop_rx,
+            Duration::from_millis(150),
+        )
+        .await
+        .unwrap_err();
+        (err, switcher.await.unwrap())
+    })
+    .await
+    .unwrap();
+
+    server.abort();
+    assert!(err.contains("Enable a connected adapter"), "{err}");
+    let saved = read_resume_state(&state_path).unwrap();
+    assert!(
+        saved.completed.contains(&0),
+        "completed chunk 0 should be preserved in checkpoint"
+    );
+    assert_eq!(
+        &fs::read(&part_path).unwrap()[..CHUNK_SIZE as usize],
+        &payload[..CHUNK_SIZE as usize]
+    );
+}
+
+#[tokio::test]
+async fn broken_adapter_fails_over_ranges_to_healthy_adapter() {
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let total = 3 * CHUNK_SIZE as usize + 64;
+    let payload = Arc::new(deterministic_payload(total));
+    let broken_hits = Arc::new(AtomicUsize::new(0));
+    let (broken_seen_tx, broken_seen_rx) = watch::channel(false);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/failover", listener.local_addr().unwrap());
+
+    let server_payload = payload.clone();
+    let server_broken = broken_hits.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let payload = server_payload.clone();
+            let broken_hits = server_broken.clone();
+            let broken_seen_tx = broken_seen_tx.clone();
+            let mut broken_seen_rx = broken_seen_rx.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    if stream.read_line(&mut headers).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let (adapter, range) = parse_test_request(&headers);
+                if adapter.as_deref() == Some("broken") {
+                    broken_hits.fetch_add(1, Ordering::Relaxed);
+                    let _ = broken_seen_tx.send(true);
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    return;
+                }
+                // Gate healthy responses until the broken adapter has failed at
+                // least one range so failover re-queuing is always exercised.
+                let _ = broken_seen_rx.wait_for(|seen| *seen).await;
+                let Some((start, end)) = range else {
+                    return;
+                };
+                let body = &payload[start..=end];
+                let resp = format!(
+                    "HTTP/1.1 206 Partial Content\r\nETag: \"failover\"\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len(),
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let part_path = dir.path().join("failover.part");
+    let state_path = dir.path().join("failover.state.json");
+    let manager = active_manager(&dir);
+
+    let (_routes_tx, routes_rx) = watch::channel(vec![
+        tagged_test_client("broken"),
+        tagged_test_client("healthy"),
+    ]);
+    let mut stop_rx = manager.tasks.lock().unwrap()["abc"].stop_tx.subscribe();
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        download_segmented_with_routes(
+            &manager,
+            "abc",
+            routes_rx,
+            &url,
+            &part_path,
+            &state_path,
+            Some("\"failover\""),
+            total as u64,
+            &mut stop_rx,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    })
+    .await
+    .unwrap();
+
+    server.abort();
+    assert!(broken_hits.load(Ordering::Relaxed) > 0);
+    assert_eq!(fs::read(&part_path).unwrap(), *payload);
+    assert_eq!(read_resume_state(&state_path).unwrap().completed.len(), 4);
+}
+
+#[tokio::test]
+async fn dynamic_adapter_scaling_above_max_workers_and_rapid_toggles_drain_cleanly() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let total = 6 * CHUNK_SIZE as usize + 128;
+    let payload = Arc::new(deterministic_payload(total));
+    let (first_hit_tx, mut first_hit_rx) = watch::channel(false);
+    let (release_tx, release_rx) = watch::channel(false);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/scale", listener.local_addr().unwrap());
+
+    let server_payload = payload.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let payload = server_payload.clone();
+            let first_hit = first_hit_tx.clone();
+            let mut release = release_rx.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    if stream.read_line(&mut headers).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let (_, range) = parse_test_request(&headers);
+                let Some((start, end)) = range else {
+                    return;
+                };
+                let _ = first_hit.send(true);
+                // Hold responses until all rapid scaling/toggle transitions have
+                // been applied so Drain/Cancel/re-add paths are guaranteed to run.
+                let _ = release.wait_for(|open| *open).await;
+                let body = &payload[start..=end];
+                let resp = format!(
+                    "HTTP/1.1 206 Partial Content\r\nETag: \"scale\"\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len(),
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let part_path = dir.path().join("scale.part");
+    let state_path = dir.path().join("scale.state.json");
+    let manager = active_manager(&dir);
+
+    let routes: Vec<RouteClient> = (0..5)
+        .map(|i| tagged_test_client(&format!("nic-{i}")))
+        .collect();
+    let (routes_tx, routes_rx) = watch::channel(routes.clone());
+    let mut stop_rx = manager.tasks.lock().unwrap()["abc"].stop_tx.subscribe();
+
+    let switcher = tokio::spawn(async move {
+        let _ = first_hit_rx.wait_for(|seen| *seen).await;
+        // Exercise 5 -> 3 -> 5 (Drain then re-scale) and remove + re-add of nic-0.
+        routes_tx.send(routes[..3].to_vec()).unwrap();
+        tokio::task::yield_now().await;
+        routes_tx.send(routes.clone()).unwrap();
+        tokio::task::yield_now().await;
+        routes_tx.send(routes[1..4].to_vec()).unwrap();
+        tokio::task::yield_now().await;
+        routes_tx
+            .send(vec![routes[0].clone(), routes[1].clone()])
+            .unwrap();
+        let _ = release_tx.send(true);
+        routes_tx
+    });
+
+    let _routes_tx = tokio::time::timeout(Duration::from_secs(15), async {
+        download_segmented_with_routes(
+            &manager,
+            "abc",
+            routes_rx,
+            &url,
+            &part_path,
+            &state_path,
+            Some("\"scale\""),
+            total as u64,
+            &mut stop_rx,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        switcher.await.unwrap()
+    })
+    .await
+    .unwrap();
+
+    server.abort();
+    assert_eq!(fs::read(&part_path).unwrap(), *payload);
+}
+
+#[test]
+fn segment_queue_prunes_stale_route_failures_on_route_change() {
+    let queue = SegmentQueue::new(1, &HashSet::new());
+    queue.set_active_routes(&HashSet::from(["a".to_string(), "b".to_string()]));
+
+    // Route A claims and fails chunk 0 once.
+    assert_eq!(queue.try_claim("a"), ClaimResult::Claimed(0));
+    assert_eq!(queue.record_failure(0, "a"), FailureOutcome::Retry);
+
+    // Removing route A prunes its stale failure history so route B gets its
+    // full retry budget (2 attempts for 1 active route) instead of exhausting on 1.
+    queue.set_active_routes(&HashSet::from(["b".to_string()]));
+    assert_eq!(queue.try_claim("b"), ClaimResult::Claimed(0));
+    assert_eq!(queue.record_failure(0, "b"), FailureOutcome::Retry);
+    assert_eq!(queue.try_claim("b"), ClaimResult::Claimed(0));
+    assert_eq!(queue.record_failure(0, "b"), FailureOutcome::Exhausted);
+}
+
+#[test]
+fn segment_queue_blocks_inactive_and_empty_routes_from_claiming() {
+    let queue = SegmentQueue::new(1, &HashSet::new());
+
+    // Empty active routes must never claim pending chunks.
+    assert_eq!(queue.try_claim("a"), ClaimResult::Wait);
+
+    // Inactive route must not claim even when another route is active.
+    queue.set_active_routes(&HashSet::from(["a".to_string()]));
+    assert_eq!(queue.try_claim("b"), ClaimResult::Wait);
+    assert_eq!(queue.try_claim("a"), ClaimResult::Claimed(0));
+
+    // Requeuing without failure preserves retry budget cleanly.
+    queue.requeue_without_failure(0);
+    assert_eq!(queue.try_claim("a"), ClaimResult::Claimed(0));
+    assert_eq!(queue.record_failure(0, "a"), FailureOutcome::Retry);
+
+    // Removing route A while chunk 0 is in flight treats a late failure as Retired.
+    assert_eq!(queue.try_claim("a"), ClaimResult::Claimed(0));
+    queue.set_active_routes(&HashSet::new());
+    assert_eq!(queue.record_failure(0, "a"), FailureOutcome::Retired);
+}
+
+#[tokio::test]
+async fn all_active_routes_exhausted_returns_error_and_preserves_checkpoint() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let total = 2 * CHUNK_SIZE as usize + 16;
+    let payload = Arc::new(deterministic_payload(total));
+    let (allow_fail_tx, allow_fail_rx) = watch::channel(false);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/exhaust", listener.local_addr().unwrap());
+
+    let server_payload = payload.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let payload = server_payload.clone();
+            let mut allow_fail = allow_fail_rx.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    if stream.read_line(&mut headers).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let (_, range) = parse_test_request(&headers);
+                let Some((start, end)) = range else {
+                    return;
+                };
+                if start == 0 {
+                    let body = &payload[start..=end];
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nETag: \"exhaust\"\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len(),
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(body).await;
+                } else {
+                    // Hold 500 failures until chunk 0 is fully saved in progress
+                    // so checkpoint preservation is deterministically verified.
+                    let _ = allow_fail.wait_for(|open| *open).await;
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let part_path = dir.path().join("exhaust.part");
+    let state_path = dir.path().join("exhaust.state.json");
+    let manager = active_manager(&dir);
+
+    let (_routes_tx, routes_rx) = watch::channel(vec![
+        tagged_test_client("route-a"),
+        tagged_test_client("route-b"),
+    ]);
+    let mut stop_rx = manager.tasks.lock().unwrap()["abc"].stop_tx.subscribe();
+
+    let manager_watch = manager.clone();
+    let releaser = tokio::spawn(async move {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if manager_watch
+                .get("abc")
+                .is_some_and(|item| item.downloaded_bytes >= CHUNK_SIZE)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = allow_fail_tx.send(true);
+    });
+
+    let err = tokio::time::timeout(Duration::from_secs(15), async {
+        let err = download_segmented_with_routes(
+            &manager,
+            "abc",
+            routes_rx,
+            &url,
+            &part_path,
+            &state_path,
+            Some("\"exhaust\""),
+            total as u64,
+            &mut stop_rx,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        releaser.await.unwrap();
+        err
+    })
+    .await
+    .unwrap();
+
+    server.abort();
+    assert!(err.contains("500"), "{err}");
+    let saved = read_resume_state(&state_path).unwrap();
+    assert!(saved.completed.contains(&0));
+    assert_eq!(
+        &fs::read(&part_path).unwrap()[..CHUNK_SIZE as usize],
+        &payload[..CHUNK_SIZE as usize]
+    );
+}
+
+#[tokio::test]
+async fn pause_during_live_adapter_switching_drains_and_saves_checkpoint() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let total = 2 * CHUNK_SIZE as usize + 32;
+    let payload = Arc::new(deterministic_payload(total));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/pause-live", listener.local_addr().unwrap());
+
+    let server_payload = payload.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let payload = server_payload.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    if stream.read_line(&mut headers).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let (_, range) = parse_test_request(&headers);
+                let Some((start, end)) = range else {
+                    return;
+                };
+                let body = &payload[start..=end];
+                let resp = format!(
+                    "HTTP/1.1 206 Partial Content\r\nETag: \"pause\"\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len(),
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                if start == 0 {
+                    let _ = stream.write_all(body).await;
+                } else {
+                    // Stall remaining chunks so pause interrupts in-flight workers.
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let part_path = dir.path().join("pause.part");
+    let state_path = dir.path().join("pause.state.json");
+    let manager = active_manager(&dir);
+
+    let route_a = tagged_test_client("a");
+    let route_b = tagged_test_client("b");
+    let (routes_tx, routes_rx) = watch::channel(vec![route_a.clone()]);
+    let mut stop_rx = manager.tasks.lock().unwrap()["abc"].stop_tx.subscribe();
+
+    let manager_ctrl = manager.clone();
+    let controller = tokio::spawn(async move {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if manager_ctrl
+                .get("abc")
+                .is_some_and(|item| item.downloaded_bytes >= CHUNK_SIZE)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Trigger a live rebalance right before pausing.
+        let _ = routes_tx.send(vec![route_a, route_b]);
+        manager_ctrl.pause("abc").unwrap();
+        routes_tx
+    });
+
+    let _routes_tx = tokio::time::timeout(Duration::from_secs(10), async {
+        download_segmented_with_routes(
+            &manager,
+            "abc",
+            routes_rx,
+            &url,
+            &part_path,
+            &state_path,
+            Some("\"pause\""),
+            total as u64,
+            &mut stop_rx,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        controller.await.unwrap()
+    })
+    .await
+    .unwrap();
+
+    server.abort();
+    assert_eq!(manager.get("abc").unwrap().downloaded_bytes, CHUNK_SIZE);
+    let saved = read_resume_state(&state_path).unwrap();
+    assert_eq!(saved.completed, vec![0]);
+}
+
+#[test]
+fn select_route_targets_handles_single_multi_and_exclusions() {
+    let make_adapter = |id: &str, ip: &str| adapters::Adapter {
+        id: id.into(),
+        name: id.into(),
+        ip: ip.into(),
+        prefix: 24,
+        speed: 1_000_000_000,
+        speed_label: "1 Gbps".into(),
+        kind: "ethernet".into(),
+        broadcast: "192.168.1.255".into(),
+    };
+    let eth = make_adapter("luid:01", "192.168.1.10");
+    let wifi = make_adapter("luid:02", "192.168.1.11");
+    let eth_ip: IpAddr = "192.168.1.10".parse().unwrap();
+    let wifi_ip: IpAddr = "192.168.1.11".parse().unwrap();
+
+    // merge=false always uses default routing.
+    assert_eq!(
+        select_route_targets(
+            &[eth.clone(), wifi.clone()],
+            &[eth.clone(), wifi.clone()],
+            &[],
+            false,
+            true
+        ),
+        vec![RouteTarget::Default]
+    );
+
+    // Single adapter with no exclusions uses default routing.
+    assert_eq!(
+        select_route_targets(
+            std::slice::from_ref(&eth),
+            std::slice::from_ref(&eth),
+            &[],
+            true,
+            true
+        ),
+        vec![RouteTarget::Default]
+    );
+
+    // Plugging in a second adapter switches to per-adapter bound targets.
+    assert_eq!(
+        select_route_targets(
+            &[eth.clone(), wifi.clone()],
+            &[eth.clone(), wifi.clone()],
+            &[],
+            true,
+            true
+        ),
+        vec![RouteTarget::Bound(eth_ip), RouteTarget::Bound(wifi_ip)]
+    );
+
+    // Disabling Wi-Fi keeps only Ethernet bound.
+    assert_eq!(
+        select_route_targets(
+            &[eth.clone(), wifi.clone()],
+            std::slice::from_ref(&eth),
+            std::slice::from_ref(&wifi.id),
+            true,
+            true
+        ),
+        vec![RouteTarget::Bound(eth_ip)]
+    );
+
+    // Disabling all adapters yields no targets (never leaks onto excluded NICs).
+    assert!(
+        select_route_targets(
+            &[eth.clone(), wifi.clone()],
+            &[],
+            &[eth.id.clone(), wifi.id.clone()],
+            true,
+            true
+        )
+        .is_empty()
+    );
+
+    // Unplugging the only enabled adapter while another stays disabled yields no targets.
+    assert!(
+        select_route_targets(
+            std::slice::from_ref(&wifi),
+            &[],
+            std::slice::from_ref(&wifi.id),
+            true,
+            true
+        )
+        .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn route_watcher_reacts_to_events_and_polling_without_dropping_on_errors() {
+    let state = Arc::new(Mutex::new(Some(vec![RouteTarget::Default])));
+    let (_stop_tx, stop_rx) = watch::channel(StopKind::Running);
+    let (done_tx, done_rx) = watch::channel(false);
+
+    let initial = vec![RouteClient {
+        id: RouteTarget::Default.id(),
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+    }];
+    let resolver_state = state.clone();
+    let mut rx = spawn_route_watcher(
+        initial,
+        move || resolver_state.lock().unwrap().clone(),
+        Duration::from_millis(80),
+        stop_rx,
+        done_rx,
+    );
+
+    // 1. Immediate reaction to prefs-updated event.
+    let ip_a: IpAddr = "127.0.0.1".parse().unwrap();
+    let ip_b: IpAddr = "127.0.0.2".parse().unwrap();
+    *state.lock().unwrap() = Some(vec![RouteTarget::Bound(ip_a), RouteTarget::Bound(ip_b)]);
+    events::emit("prefs-updated", ());
+    tokio::time::timeout(Duration::from_secs(2), rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let ids: Vec<String> = rx
+        .borrow_and_update()
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    assert_eq!(ids, vec!["ip:127.0.0.1", "ip:127.0.0.2"]);
+
+    // 2. Transient OS query error (None) keeps existing routes intact.
+    *state.lock().unwrap() = None;
+    events::emit("adapters-updated", ());
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(!rx.has_changed().unwrap());
+
+    // 3. Periodic poll detects interface unplug even without events.
+    *state.lock().unwrap() = Some(vec![RouteTarget::Bound(ip_a)]);
+    tokio::time::timeout(Duration::from_secs(2), rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let ids: Vec<String> = rx
+        .borrow_and_update()
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    assert_eq!(ids, vec!["ip:127.0.0.1"]);
+
+    let _ = done_tx.send(true);
+}
+
+#[tokio::test]
+async fn single_stream_download_completes_safely_during_adapter_events() {
+    let payload = deterministic_payload(128 * 1024);
+    let (url, server) = spawn_range_server(payload.clone(), None, false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let temp = dir.path().join("single.part");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let (_tx, mut rx) = watch::channel(StopKind::Running);
+
+    let emitter = tokio::spawn(async {
+        for _ in 0..5 {
+            events::emit("prefs-updated", ());
+            events::emit("adapters-updated", ());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+
+    download_single(
+        &DownloadManager::default(),
+        "single",
+        &[client],
+        &url,
+        &temp,
+        payload.len() as u64,
+        &mut rx,
+    )
+    .await
+    .unwrap();
+    emitter.await.unwrap();
+    server.abort();
+    assert_eq!(fs::read(&temp).unwrap(), payload);
+}
+
+#[test]
+fn resolve_partial_paths_uses_siphon_for_new_and_falls_back_to_legacy_leach() {
+    let dir = tempfile::tempdir().unwrap();
+    let (new_part, new_state) = partial_paths(dir.path(), "abc");
+    let (old_part, old_state) = legacy_partial_paths(dir.path(), "abc");
+
+    assert_eq!(new_part, dir.path().join(".siphon-abc.part"));
+    assert_eq!(new_state, dir.path().join(".siphon-abc.state.json"));
+    assert_eq!(old_part, dir.path().join(".leach-abc.part"));
+    assert_eq!(old_state, dir.path().join(".leach-abc.state.json"));
+
+    // New downloads default to .siphon-* paths.
+    assert_eq!(
+        resolve_partial_paths(dir.path(), "abc"),
+        (new_part.clone(), new_state.clone())
+    );
+
+    // Existing legacy .leach-* partial files are recognized and resumed.
+    fs::write(&old_part, b"legacy-data").unwrap();
+    assert_eq!(
+        resolve_partial_paths(dir.path(), "abc"),
+        (old_part.clone(), old_state.clone())
+    );
+
+    // If both exist, canonical .siphon-* paths take precedence.
+    fs::write(&new_part, b"siphon-data").unwrap();
+    assert_eq!(
+        resolve_partial_paths(dir.path(), "abc"),
+        (new_part, new_state)
+    );
+}
+
+#[tokio::test]
+async fn legacy_leach_partial_files_restore_resume_and_clean_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let total = CHUNK_SIZE as usize + 16;
+    let mut payload = vec![0x33u8; total];
+    payload[CHUNK_SIZE as usize..].copy_from_slice(b"legacy-tail-1234");
+
+    let (legacy_part, legacy_state) = legacy_partial_paths(dir.path(), "abc");
+    fs::write(&legacy_part, &payload[..CHUNK_SIZE as usize]).unwrap();
+    write_resume_state(
+        &legacy_state,
+        &ResumeState {
+            etag: Some("\"v1\"".into()),
+            verified_untagged: false,
+            total: total as u64,
+            chunk_size: CHUNK_SIZE,
+            completed: vec![0],
+        },
+    )
+    .unwrap();
+
+    let mut item = test_download(&dir);
+    item.total_bytes = total as u64;
+    let record = Recovery::create(dir.path(), &item).unwrap();
+    drop(record);
+
+    // Restore picks up legacy .leach-* checkpoint progress.
+    let manager = DownloadManager::restore(dir.path());
+    let restored = manager.get("abc").unwrap();
+    assert_eq!(restored.status, DownloadStatus::Paused);
+    assert_eq!(restored.downloaded_bytes, CHUNK_SIZE);
+    assert_eq!(restored.total_bytes, total as u64);
+
+    // URL replacement and segmented resume reuse legacy .leach-* partial/state files.
+    let (url, server) = spawn_range_server(payload.clone(), Some("\"v2\""), true).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut prepared = manager
+        .prepare_url_update("abc", &url, Some(vec![client.clone()]))
+        .await
+        .unwrap();
+    let saved = read_resume_state(&legacy_state).unwrap();
+    assert_eq!(saved.etag.as_deref(), Some("\"v2\""));
+
+    let (resolved_part, resolved_state) = resolve_partial_paths(dir.path(), "abc");
+    assert_eq!(resolved_part, legacy_part);
+    assert_eq!(resolved_state, legacy_state);
+
+    download_segmented(
+        &manager,
+        "abc",
+        std::slice::from_ref(&client),
+        &url,
+        &resolved_part,
+        &resolved_state,
+        Some("\"v2\""),
+        total as u64,
+        &mut prepared.stop_rx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read(&legacy_part).unwrap(), payload);
+    server.abort();
+
+    // Removing with delete_file cleans up legacy .leach-* partial & state files.
+    manager.pause("abc").unwrap();
+    manager.remove("abc", true).await.unwrap();
+    assert!(!legacy_part.exists());
+    assert!(!legacy_state.exists());
+    assert!(!dir.path().join("abc.json").exists());
+}
+
+#[tokio::test]
+async fn restore_cleans_up_orphaned_legacy_leach_state_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, legacy_state) = legacy_partial_paths(dir.path(), "abc");
+    fs::write(&legacy_state, b"{}").unwrap();
+    let item = test_download(&dir);
+    let record = Recovery::create(dir.path(), &item).unwrap();
+    drop(record);
+
+    let manager = DownloadManager::restore(dir.path());
+    assert!(manager.list().is_empty());
+    assert!(!legacy_state.exists());
+    assert!(!dir.path().join("abc.json").exists());
 }
