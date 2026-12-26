@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use gpui::{
     AnimationExt as _, AnyElement, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, SpringAnimation, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    Focusable as _, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    SpringAnimation, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputState};
 use siphon_core::adapters::{self, Adapter};
@@ -18,9 +18,8 @@ use siphon_core::prefs::{self, ConflictPolicy};
 
 use crate::theme::{Palette, palette};
 use crate::ui::{
-    action_button, card, empty_state, format_bytes, format_speed, icon_label, item_list, muted,
-    page_frame, page_header, row_icon, section_heading, status_text, subscribe_events,
-    window_action_button,
+    action_button, empty_state, format_bytes, format_speed, icon_label, muted, page_frame,
+    row_icon, section_heading, status_text, subscribe_events, window_action_button,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -344,424 +343,390 @@ impl TransferPage {
     }
 }
 mod views;
-impl Render for TransferPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = palette();
-        let peers = self
-            .matching_peers()
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>();
-        let pairs = self.pairs.clone();
-        let offers = self.offers.clone();
-        let transfers = self.transfers.clone();
-        let snippets = self.snippets.clone();
-        let active: Vec<_> = transfers
-            .iter()
-            .filter(|item| !transfer_finished(item))
-            .cloned()
-            .collect();
-        let recent: Vec<_> = transfers
-            .iter()
-            .filter(|item| transfer_finished(item))
-            .cloned()
-            .collect();
-        let connection = self.connection;
-        let scanning = connection == Connection::Auto || self.local_ip().is_some();
-        let text_target = self.text_target.as_ref().map(|target| target.name.clone());
 
-        let sidebar = crate::ui::sidebar_shell(theme)
+fn section() -> gpui::Div {
+    div().flex().flex_col().flex_shrink_0().gap(px(8.))
+}
+
+impl TransferPage {
+    fn connection_bar(
+        &self,
+        scanning: bool,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_shrink_0()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
             .child(
                 div()
+                    .debug_selector(|| "local-device".into())
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .gap(px(2.))
-                    .p(px(12.))
-                    .child(crate::ui::sidebar_heading("Connection", theme))
-                    .children(CONNECTIONS.into_iter().enumerate().map(
-                        |(idx, (option, label, icon))| {
-                            let active = connection == option;
-                            crate::ui::sidebar_nav_row(
-                                SharedString::from(format!("connection-{label}")),
-                                ("spring-connection", idx),
-                                Some(icon),
-                                label,
-                                None,
-                                active,
-                                false,
-                                theme,
-                                cx.listener(move |page, _, _, cx| {
-                                    page.connection = option;
-                                    page.error = None;
-                                    page.refresh_adapters(cx);
-                                    cx.notify();
-                                }),
-                                None,
-                            )
-                        },
-                    )),
-            )
-            .child(
-                crate::ui::sidebar_footer(theme)
-                    .flex_col()
-                    .items_start()
-                    .justify_center()
-                    .gap(px(3.))
-                    .child(muted(
+                    .min_w(px(152.))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_size(px(15.))
+                            .child(self.device_name.clone()),
+                    )
+                    .child(status_text(
                         if scanning {
                             "Visible on LAN"
                         } else {
                             "Offline"
-                        }
-                        .into(),
-                        12.,
+                        },
+                        if scanning {
+                            theme.success
+                        } else {
+                            theme.warning
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(CONNECTIONS.into_iter().map(|(option, label, icon)| {
+                        let selected = self.connection == option;
+                        crate::ui::segment(
+                            SharedString::from(format!("connection-{label}")),
+                            selected,
+                            theme,
+                        )
+                        .debug_selector(move || label.to_owned())
+                        .role(gpui::Role::Tab)
+                        .aria_label(label)
+                        .aria_selected(selected)
+                        .tab_index(0)
+                        .focus_visible(|style| style.border_1().border_color(theme.ring))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.select_connection(option, cx);
+                        }))
+                        .child(
+                            row_icon(if selected { "icons/check.svg" } else { icon }, theme)
+                                .size(px(14.)),
+                        )
+                        .child(crate::ui::label(label))
+                    })),
+            )
+    }
+
+    fn select_connection(&mut self, option: Connection, cx: &mut Context<Self>) {
+        self.connection = option;
+        self.error = None;
+        self.refresh_adapters(cx);
+        cx.notify();
+    }
+
+    fn composer(
+        &self,
+        target: &TextTarget,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        section()
+            .child(section_heading(
+                "Send text",
+                Some(format!("to {}", target.name)),
+                theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(crate::ui::text_input(
+                        Input::new(&self.text).flex_1().min_w_0(),
                         theme,
                     ))
                     .child(
-                        div()
-                            .truncate()
-                            .w_full()
-                            .text_size(px(13.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(self.device_name.clone()),
+                        window_action_button(
+                            "send-text",
+                            "Send",
+                            true,
+                            theme,
+                            cx,
+                            |page, window, cx| {
+                                if let Some(target) = page.text_target.clone() {
+                                    page.send_text(target.ip, target.port, window, cx);
+                                }
+                            },
+                        )
+                        .debug_selector(|| "send-text".into()),
+                    )
+                    .child(
+                        window_action_button(
+                            "cancel-text",
+                            "Cancel",
+                            false,
+                            theme,
+                            cx,
+                            |page, window, cx| {
+                                page.text_target = None;
+                                page.text
+                                    .update(cx, |state, cx| state.set_value("", window, cx));
+                                cx.notify();
+                            },
+                        )
+                        .debug_selector(|| "cancel-text".into()),
                     ),
-            );
+            )
+    }
 
-        let completely_empty = peers.is_empty()
-            && pairs.is_empty()
-            && offers.is_empty()
-            && active.is_empty()
-            && recent.is_empty()
-            && snippets.is_empty()
-            && text_target.is_none();
-
-        let discovery_message = || {
-            if scanning {
-                empty_state(
-                    "Looking for nearby devices…",
-                    "Open Siphon on another computer on this network.",
-                    theme,
-                )
-            } else {
-                empty_state(
-                    "No network connection",
-                    "Connect to Wi-Fi or Ethernet to find nearby devices.",
-                    theme,
-                )
-            }
-        };
+    fn snippet_row(
+        &self,
+        snippet: &ReceivedSnippet,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = snippet.id.clone();
+        let text = snippet.text.clone();
+        let copied = self.copied_snippet.as_deref() == Some(id.as_str());
         div()
             .flex()
-            .flex_row()
-            .size_full()
-            .min_h_0()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .text_size(px(13.))
-            .child(sidebar)
+            .items_start()
+            .gap(px(8.))
+            .py(px(4.))
             .child(
-                page_frame("transfer-scroll", theme)
-                    .px(px(28.))
-                    .py(px(22.))
-                    .gap(px(18.))
-                    .child(page_header(
-                        "LAN Transfer",
-                        Some("Send files, folders, or text to nearby Siphon devices."),
-                        None,
-                        theme,
-                    ))
-                    .when_some(self.error.clone(), |el, error| {
-                        el.child(crate::ui::error_line(error, theme))
-                    })
-                    .when(completely_empty, |el| el.child(discovery_message()))
-                    .when(!completely_empty, |el| {
-                        el.when_some(text_target, |el, name| {
-                            el.child(
-                                card(theme)
-                                    .child(section_heading(
-                                        "Send text",
-                                        Some(format!("to {name}")),
-                                        theme,
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .child(crate::ui::text_input(
-                                                Input::new(&self.text).flex_1().min_w_0(),
-                                                theme,
-                                            ))
-                                            .child(window_action_button(
-                                                "send-text",
-                                                "Send",
-                                                true,
-                                                theme,
-                                                cx,
-                                                |page, window, cx| {
-                                                    if let Some(target) = page.text_target.clone() {
-                                                        page.send_text(
-                                                            target.ip.clone(),
-                                                            target.port,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }
-                                                },
-                                            ))
-                                            .child(window_action_button(
-                                                "cancel-text",
-                                                "Cancel",
-                                                false,
-                                                theme,
-                                                cx,
-                                                |page, window, cx| {
-                                                    page.text_target = None;
-                                                    page.text.update(cx, |state, cx| {
-                                                        state.set_value("", window, cx)
-                                                    });
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    ),
-                            )
-                        })
-                        .when(!pairs.is_empty(), |el| {
-                            el.child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .flex_1()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.))
-                                    .child(section_heading("Pairing", None, theme))
-                                    .child(
-                                        div()
-                                            .border_t_1()
-                                            .border_color(theme.border)
-                                            .overflow_hidden()
-                                            .child(item_list(
-                                                theme,
-                                                pairs
-                                                    .iter()
-                                                    .map(|pair| self.pairing_row(pair, theme, cx)),
-                                            )),
-                                    ),
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(snippet.from_name.clone()),
                             )
-                        })
-                        .when(!offers.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.))
-                                    .child(section_heading("Incoming offers", None, theme))
-                                    .child(
-                                        div()
-                                            .border_t_1()
-                                            .border_color(theme.border)
-                                            .overflow_hidden()
-                                            .child(item_list(
-                                                theme,
-                                                offers
-                                                    .iter()
-                                                    .map(|offer| self.offer_card(offer, theme, cx)),
-                                            )),
-                                    ),
-                            )
-                        })
+                            .child(status_text(
+                                format_when(snippet.received_at),
+                                theme.muted_foreground,
+                            )),
+                    )
+                    .child(div().text_size(px(14.)).child(text.clone())),
+            )
+            .child(if copied {
+                crate::ui::start_button(
+                    SharedString::from(format!("copy-snippet-{id}")),
+                    icon_label("icons/check.svg", "Copied"),
+                    theme,
+                    cx,
+                    move |page, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        page.copied_snippet = Some(id.clone());
+                        cx.notify();
+                    },
+                )
+                .min_w(px(84.))
+                .into_any_element()
+            } else {
+                action_button(
+                    SharedString::from(format!("copy-snippet-{id}")),
+                    icon_label("icons/copy.svg", "Copy"),
+                    false,
+                    theme,
+                    cx,
+                    move |page, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        page.copied_snippet = Some(id.clone());
+                        cx.notify();
+                    },
+                )
+                .min_w(px(84.))
+                .into_any_element()
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for TransferPage {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = palette();
+        let peers = self.matching_peers();
+        let (recent, active): (Vec<_>, Vec<_>) = self
+            .transfers
+            .iter()
+            .partition(|item| transfer_finished(item));
+        let scanning = self.connection == Connection::Auto || self.local_ip().is_some();
+        let mut peer_elements = Vec::with_capacity(peers.len() * 2);
+        let mut target_on_peer = false;
+        for peer in peers {
+            let targets_peer = self
+                .text_target
+                .as_ref()
+                .is_some_and(|target| target.ip == peer.ip && target.port == peer.port);
+            if targets_peer {
+                target_on_peer = true;
+                if let Some(target) = self.text_target.as_ref() {
+                    peer_elements.push(self.composer(target, theme, cx).into_any_element());
+                }
+            }
+            peer_elements.push(self.peer_row(peer, theme, cx));
+        }
+        let orphan_target = if target_on_peer {
+            None
+        } else {
+            self.text_target.clone()
+        };
+
+        page_frame("transfer-scroll", theme)
+            .size_full()
+            .bg(theme.background)
+            .p(px(16.))
+            .gap(px(16.))
+            .child(self.connection_bar(scanning, theme, cx))
+            .when_some(self.error.clone(), |el, error| {
+                el.child(crate::ui::error_line(error, theme))
+            })
+            .when(!self.pairs.is_empty(), |el| {
+                el.child(
+                    section()
+                        .child(section_heading(
+                            "Pairing",
+                            Some("Check that the codes match on both devices.".into()),
+                            theme,
+                        ))
+                        .children(
+                            self.pairs
+                                .iter()
+                                .map(|pair| self.pairing_row(pair, theme, cx)),
+                        ),
+                )
+            })
+            .when(!self.offers.is_empty(), |el| {
+                el.child(
+                    section()
+                        .child(section_heading("Incoming offers", None, theme))
+                        .children(
+                            self.offers
+                                .iter()
+                                .map(|offer| self.offer_row(offer, theme, cx)),
+                        ),
+                )
+            })
+            .when(!active.is_empty(), |el| {
+                el.child(
+                    section()
+                        .child(section_heading(
+                            "Active transfers",
+                            Some(active.len().to_string()),
+                            theme,
+                        ))
+                        .children(
+                            active
+                                .into_iter()
+                                .map(|item| self.transfer_row(item, theme, cx)),
+                        ),
+                )
+            })
+            .when_some(orphan_target, |el, target| {
+                el.child(self.composer(&target, theme, cx))
+            })
+            .when(peer_elements.is_empty(), |el| {
+                let (title, hint) = if scanning {
+                    (
+                        "Looking for nearby devices…",
+                        "Open Siphon on another computer on this network.",
+                    )
+                } else {
+                    (
+                        "No network connection",
+                        "Connect to the selected network or choose Auto.",
+                    )
+                };
+                el.child(empty_state(title, hint, theme).flex_shrink_0())
+            })
+            .when(!peer_elements.is_empty(), |el| {
+                el.child(
+                    section()
+                        .child(section_heading(
+                            "Nearby devices",
+                            Some("Drop files or folders on a device to send.".into()),
+                            theme,
+                        ))
+                        .children(peer_elements),
+                )
+            })
+            .when(!recent.is_empty(), |el| {
+                el.child(
+                    section()
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap(px(8.))
+                                .items_center()
+                                .justify_between()
                                 .child(section_heading(
-                                    "Nearby devices",
-                                    (!peers.is_empty()).then(|| peers.len().to_string()),
+                                    "Recent transfers",
+                                    Some(recent.len().to_string()),
                                     theme,
                                 ))
-                                .when(peers.is_empty(), |el| el.child(discovery_message()))
-                                .when(!peers.is_empty(), |el| {
-                                    el.child(
-                                        div()
-                                            .border_t_1()
-                                            .border_color(theme.border)
-                                            .overflow_hidden()
-                                            .child(item_list(
-                                                theme,
-                                                peers
-                                                    .iter()
-                                                    .map(|peer| self.peer_row(peer, theme, cx)),
-                                            )),
-                                    )
-                                }),
+                                .child(crate::ui::ghost_danger_button(
+                                    "clear-finished",
+                                    icon_label("icons/delete.svg", "Clear finished"),
+                                    theme,
+                                    cx,
+                                    |page, cx| {
+                                        lan::clear_finished_transfers(&page.lan);
+                                        page.reload();
+                                        cx.notify();
+                                    },
+                                )),
                         )
-                        .when(!active.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.))
-                                    .child(section_heading(
-                                        "Active transfers",
-                                        Some(active.len().to_string()),
-                                        theme,
-                                    ))
-                                    .children(
-                                        active
-                                            .iter()
-                                            .map(|transfer| self.transfer_row(transfer, theme, cx)),
-                                    ),
-                            )
-                        })
-                        .when(!recent.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(section_heading(
-                                                "Recent transfers",
-                                                Some(recent.len().to_string()),
-                                                theme,
-                                            ))
-                                            .child(action_button(
-                                                "clear-finished",
-                                                icon_label("icons/delete.svg", "Clear finished"),
-                                                false,
-                                                theme,
-                                                cx,
-                                                |page, cx| {
-                                                    lan::clear_finished_transfers(&page.lan);
-                                                    page.reload();
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                    .children(
-                                        recent
-                                            .iter()
-                                            .map(|transfer| self.transfer_row(transfer, theme, cx)),
-                                    ),
-                            )
-                        })
-                        .when(!snippets.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(section_heading(
-                                                "Received text",
-                                                Some(snippets.len().to_string()),
-                                                theme,
-                                            ))
-                                            .child(action_button(
-                                                "clear-snippets",
-                                                icon_label("icons/delete.svg", "Clear"),
-                                                false,
-                                                theme,
-                                                cx,
-                                                |page, cx| {
-                                                    lan::clear_snippets(&page.lan);
-                                                    page.reload();
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                    .children(snippets.into_iter().map(|snippet| {
-                                        let snippet_id = snippet.id.clone();
-                                        let snippet_text = snippet.text.clone();
-                                        let copied = self.copied_snippet.as_deref()
-                                            == Some(snippet_id.as_str());
-                                        div()
-                                            .flex()
-                                            .items_start()
-                                            .justify_between()
-                                            .gap(px(12.))
-                                            .border_b_1()
-                                            .border_color(theme.border)
-                                            .px(px(14.))
-                                            .py(px(12.))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .min_w(px(0.))
-                                                    .flex_1()
-                                                    .flex_col()
-                                                    .gap(px(4.))
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(8.))
-                                                            .text_size(px(12.))
-                                                            .text_color(theme.muted_foreground)
-                                                            .child(
-                                                                div()
-                                                                    .font_weight(
-                                                                        gpui::FontWeight::MEDIUM,
-                                                                    )
-                                                                    .text_color(theme.foreground)
-                                                                    .child(
-                                                                        snippet.from_name.clone(),
-                                                                    ),
-                                                            )
-                                                            .child(format_when(
-                                                                snippet.received_at,
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(14.))
-                                                            .child(snippet.text.clone()),
-                                                    ),
-                                            )
-                                            .child(
-                                                action_button(
-                                                    SharedString::from(format!(
-                                                        "copy-snippet-{}",
-                                                        snippet.id
-                                                    )),
-                                                    icon_label(
-                                                        if copied {
-                                                            "icons/check.svg"
-                                                        } else {
-                                                            "icons/copy.svg"
-                                                        },
-                                                        if copied { "Copied" } else { "Copy" },
-                                                    ),
-                                                    false,
-                                                    theme,
-                                                    cx,
-                                                    move |page, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                snippet_text.clone(),
-                                                            ),
-                                                        );
-                                                        page.copied_snippet =
-                                                            Some(snippet_id.clone());
-                                                        cx.notify();
-                                                    },
-                                                )
-                                                .min_w(px(84.)),
-                                            )
-                                    })),
-                            )
-                        })
-                    }),
-            )
+                        .children(
+                            recent
+                                .into_iter()
+                                .map(|item| self.transfer_row(item, theme, cx)),
+                        ),
+                )
+            })
+            .when(!self.snippets.is_empty(), |el| {
+                el.child(
+                    section()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(section_heading(
+                                    "Received text",
+                                    Some(self.snippets.len().to_string()),
+                                    theme,
+                                ))
+                                .child(crate::ui::ghost_danger_button(
+                                    "clear-snippets",
+                                    icon_label("icons/delete.svg", "Clear"),
+                                    theme,
+                                    cx,
+                                    |page, cx| {
+                                        lan::clear_snippets(&page.lan);
+                                        page.reload();
+                                        cx.notify();
+                                    },
+                                )),
+                        )
+                        .children(
+                            self.snippets
+                                .iter()
+                                .map(|snippet| self.snippet_row(snippet, theme, cx)),
+                        ),
+                )
+            })
     }
 }
 
@@ -769,6 +734,7 @@ impl Render for TransferPage {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+    use siphon_core::lan::OfferFile;
 
     #[gpui::test]
     async fn renders_and_switches_connections(cx: &mut TestAppContext) {
@@ -787,17 +753,167 @@ mod tests {
         assert_eq!(format_code("123456"), "123 456");
         assert_eq!(format_code("abc"), "abc");
 
-        for connection in [
-            Connection::Wifi,
-            Connection::Ethernet,
-            Connection::Thunderbolt,
-            Connection::Auto,
-        ] {
-            page.update_in(&mut cx, |page, _window, cx| {
-                page.connection = connection;
-                cx.notify();
-            });
+        cx.simulate_scale_factor_change(1.25);
+        cx.simulate_resize(gpui::size(px(744.), px(460.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let device = cx.debug_bounds("local-device").unwrap();
+        assert_eq!(device.left(), px(16.));
+        for (option, label, _) in CONNECTIONS.into_iter().cycle().skip(1).take(4) {
+            let filter = cx.debug_bounds(label).unwrap();
+            assert!(filter.left() >= device.right() && filter.right() <= px(728.));
+            cx.simulate_click(filter.center(), Default::default());
             cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(page.read_with(&cx, |page, _| page.connection == option));
+            assert_eq!(cx.debug_bounds(label).unwrap(), filter);
         }
+
+        page.update(&mut cx, |page, cx| {
+            page.device_name = "Long device name ".repeat(12);
+            page.peers.push(Peer {
+                id: "peer".into(),
+                name: "Work laptop ".repeat(20),
+                ip: "192.168.1.10".into(),
+                port: 9000,
+                kind: "wifi".into(),
+                adapter: "Wi-Fi".into(),
+                trusted: false,
+                online: true,
+                last_seen: 0,
+            });
+            page.pairs.push(PairPrompt {
+                id: "request".into(),
+                role: "incoming".into(),
+                ip: "192.168.1.10".into(),
+                name: "Work laptop ".repeat(20),
+                port: 9000,
+                code: "123456".into(),
+                stage: "awaiting-you".into(),
+            });
+            page.transfers.push(TransferItem {
+                id: "active".into(),
+                direction: "send".into(),
+                peer_ip: "192.168.1.11".into(),
+                peer_name: "Desktop".into(),
+                status: "sending".into(),
+                total_bytes: 1024,
+                transferred_bytes: 512,
+                speed_bps: 100,
+                file_count: 1,
+                current_file: "archive.zip".into(),
+                destination: String::new(),
+                error: None,
+                started_at: 0,
+                finished_at: None,
+            });
+            cx.notify();
+        });
+        for (width, height) in [(592., 360.), (744., 460.), (1280., 780.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let device = cx.debug_bounds("local-device").unwrap();
+            let filters = cx.debug_bounds("Thunderbolt").unwrap();
+            let pair = cx.debug_bounds("pair-request").unwrap();
+            let cancel = cx.debug_bounds("cancel-transfer").unwrap();
+            assert!(filters.bottom() <= pair.top() && pair.bottom() <= cancel.top());
+            assert!(cancel.bottom() <= px(height), "{cancel:?}");
+            for control in [
+                device,
+                filters,
+                pair,
+                cancel,
+                cx.debug_bounds("send-folder").unwrap(),
+            ] {
+                assert!(control.right() <= px(width - 16.), "{control:?} at {width}");
+            }
+        }
+
+        cx.simulate_resize(gpui::size(px(592.), px(360.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(300.), px(180.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1000.))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let peer = cx.debug_bounds("peer-row").unwrap();
+        let text = cx.debug_bounds("peer-text").unwrap();
+        let folder = cx.debug_bounds("send-folder").unwrap();
+        assert!(peer.bottom() <= px(360.), "{peer:?}");
+        assert!(text.bottom() <= px(360.) && folder.bottom() <= px(360.));
+        assert!(folder.left() >= px(16.) && folder.right() <= px(576.));
+
+        cx.simulate_click(text.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(page.read_with(&cx, |page, _| page.text_target.is_some()));
+        assert!(cx.update(|window, cx| {
+            let page = page.read(cx);
+            page.text.read(cx).focus_handle(cx).is_focused(window)
+        }));
+        let cancel_text = cx.debug_bounds("cancel-text").unwrap();
+        assert!(
+            cancel_text.top() >= px(0.) && cancel_text.bottom() <= px(360.),
+            "{cancel_text:?}"
+        );
+        cx.simulate_click(cancel_text.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(page.read_with(&cx, |page, _| page.text_target.is_none()));
+
+        page.update(&mut cx, |page, cx| {
+            page.connection = Connection::Wifi;
+            page.adapters.clear();
+            page.error = None;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let position = cx.debug_bounds("peer-row").unwrap().center();
+        let dropped = tempfile::NamedTempFile::new().unwrap();
+        let paths = ExternalPaths([dropped.path().to_path_buf()].into_iter().collect());
+        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+        cx.simulate_event(gpui::FileDropEvent::Pending { position });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            page.read_with(&cx, |page, _| page.error.clone()).as_deref(),
+            Some("No Wi-Fi network is connected.")
+        );
+
+        page.update(&mut cx, |page, cx| {
+            page.error = None;
+            page.offers.push(PendingOffer {
+                id: "offer".into(),
+                from_name: "Long sender ".repeat(16),
+                ip: "192.168.1.12".into(),
+                files: (0..8)
+                    .map(|index| OfferFile {
+                        name: format!("very-long-file-name-{index}.zip"),
+                        size: 1024,
+                        dir: false,
+                    })
+                    .collect(),
+                file_count: 8,
+                total_bytes: 8192,
+            });
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(300.), px(180.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1000.))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let offer = cx.debug_bounds("offer-row").unwrap();
+        let accept = cx.debug_bounds("offer-accept").unwrap();
+        let decline = cx.debug_bounds("offer-decline").unwrap();
+        assert!(
+            offer.left() >= px(16.) && offer.right() <= px(576.),
+            "{offer:?}"
+        );
+        assert!(accept.right() <= px(576.) && decline.right() <= px(576.));
+        assert!(
+            accept.top() >= px(0.) && accept.bottom() <= px(360.),
+            "{accept:?}"
+        );
     }
 }
