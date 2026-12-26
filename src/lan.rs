@@ -287,10 +287,18 @@ fn random_nonce() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn pairing_code(a: &str, b: &str) -> String {
+pub(super) const PAIR_PROTOCOL_V2: u64 = 2;
+const PAIR_DOMAIN_SIPHON: &[u8] = b"siphon-pair-v1|";
+const PAIR_DOMAIN_LEGACY: &[u8] = b"leach-pair-v1|";
+
+fn pairing_code(a: &str, b: &str, v2: bool) -> String {
     let (x, y) = if a <= b { (a, b) } else { (b, a) };
     let mut hasher = Sha256::new();
-    hasher.update(b"leach-pair-v1|");
+    hasher.update(if v2 {
+        PAIR_DOMAIN_SIPHON
+    } else {
+        PAIR_DOMAIN_LEGACY
+    });
     hasher.update(x.as_bytes());
     hasher.update(b"|");
     hasher.update(y.as_bytes());
@@ -525,5 +533,19 @@ mod tests {
         );
         assert_eq!(long, b"56789");
         assert!(read_control_line(&mut &b"{}"[..], 3).await.is_err());
+    }
+
+    #[test]
+    fn pairing_code_is_symmetric_and_supports_siphon_and_legacy_domains() {
+        let v2_ab = pairing_code("aaa", "bbb", true);
+        let v2_ba = pairing_code("bbb", "aaa", true);
+        assert_eq!(v2_ab, v2_ba);
+        assert_eq!(v2_ab.len(), 6);
+
+        let legacy_ab = pairing_code("aaa", "bbb", false);
+        let legacy_ba = pairing_code("bbb", "aaa", false);
+        assert_eq!(legacy_ab, legacy_ba);
+        assert_eq!(legacy_ab.len(), 6);
+        assert_ne!(v2_ab, legacy_ab);
     }
 }

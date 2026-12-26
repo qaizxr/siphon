@@ -108,8 +108,7 @@ async fn run_download(
     let started = Instant::now();
     let dir = PathBuf::from(directory);
     fs::create_dir_all(&dir).map_err(|e| format!("Cannot create download folder: {e}"))?;
-    let temp_path = dir.join(format!(".leach-{id}.part"));
-    let state_path = dir.join(format!(".leach-{id}.state.json"));
+    let (temp_path, state_path) = resolve_partial_paths(&dir, id);
 
     let url = &item.url;
     let route_clients = build_route_clients(&adapter_ids, merge);
@@ -199,7 +198,10 @@ async fn run_download(
             );
         }
         // A single stream overwrites the partial file, invalidating any saved chunks.
-        let _ = fs::remove_file(&state_path);
+        let (_, new_state) = partial_paths(&dir, id);
+        let (_, old_state) = legacy_partial_paths(&dir, id);
+        let _ = fs::remove_file(&new_state);
+        let _ = fs::remove_file(&old_state);
         download_single(
             manager,
             id,
@@ -227,6 +229,9 @@ async fn run_download(
             return Ok(());
         }
     }
+    let (new_part, new_state) = partial_paths(&dir, id);
+    let (old_part, old_state) = legacy_partial_paths(&dir, id);
+    let published_is_legacy = temp_path == old_part;
     // Publish the verified partial file under its final name.
     let policy = prefs::snapshot().conflict_policy;
     let mut partial = tempfile::TempPath::try_from_path(temp_path).map_err(|e| e.to_string())?;
@@ -235,6 +240,13 @@ async fn run_download(
     let (final_path, skipped) = publish_file(partial, &dir.join(&filename), policy)
         .map_err(|e| format!("Could not finalize download: {e}"))?;
     let _ = fs::remove_file(&state_path);
+    let _ = fs::remove_file(&new_state);
+    let _ = fs::remove_file(&old_state);
+    if !published_is_legacy {
+        let _ = fs::remove_file(&old_part);
+    } else if new_part != old_part {
+        let _ = fs::remove_file(&new_part);
+    }
 
     if let Some(record) = manager
         .tasks

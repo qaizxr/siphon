@@ -4,7 +4,8 @@ use crate::downloads::checkpoint::{
 };
 use crate::downloads::{
     DownloadItem, DownloadStatus, DownloadTask, Recovery, apply_publish_result,
-    files::tests::write_test_zip, publish_file, sanitize_filename,
+    files::tests::write_test_zip, legacy_partial_paths, partial_paths, publish_file,
+    resolve_partial_paths, sanitize_filename,
 };
 use std::io::Write;
 #[tokio::test]
@@ -165,7 +166,7 @@ async fn manual_extraction_survives_polling_and_duplicate_requests() {
 async fn recovery_excludes_active_instances_and_supports_removal() {
     let dir = tempfile::tempdir().unwrap();
     let item = test_download(&dir);
-    let partial = dir.path().join(".leach-abc.part");
+    let partial = dir.path().join(".siphon-abc.part");
     fs::write(&partial, b"data").unwrap();
     let record = Recovery::create(dir.path(), &item).unwrap();
     assert!(DownloadManager::restore(dir.path()).list().is_empty());
@@ -185,7 +186,7 @@ async fn recovery_excludes_active_instances_and_supports_removal() {
     drop(_record);
     let manager = DownloadManager::restore(dir.path());
     manager.cancel("abc").unwrap();
-    let blocked = dir.path().join(".leach-abc.state.json");
+    let blocked = dir.path().join(".siphon-abc.state.json");
     fs::create_dir(&blocked).unwrap();
     assert!(manager.remove("abc", true).await.is_err());
     assert_eq!(manager.list()[0].status, DownloadStatus::Failed);
@@ -485,7 +486,7 @@ async fn downloads_chunked_body_without_content_length() {
             .await
             .unwrap();
     });
-    let path = std::env::temp_dir().join(format!("leach-test-{}", rand::random::<u64>()));
+    let path = std::env::temp_dir().join(format!("siphon-test-{}", rand::random::<u64>()));
     let (_tx, mut rx) = watch::channel(StopKind::Running);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     download_single(
@@ -568,8 +569,7 @@ fn setup_partial_manager(
     initial: &[u8],
     etag: Option<&str>,
 ) -> (DownloadManager, std::path::PathBuf, std::path::PathBuf) {
-    let partial = dir.path().join(".leach-abc.part");
-    let state = dir.path().join(".leach-abc.state.json");
+    let (partial, state) = partial_paths(dir.path(), "abc");
     let mut content = initial[..CHUNK_SIZE as usize].to_vec();
     fs::write(&partial, &content).unwrap();
     content.clear();
@@ -868,8 +868,7 @@ async fn untagged_resume_always_re_verifies_and_rejects_changed_content() {
     let mut new_payload = vec![0x22u8; total];
     new_payload[total - 16..].copy_from_slice(b"new-tail-content");
 
-    let partial = dir.path().join(".leach-abc.part");
-    let state = dir.path().join(".leach-abc.state.json");
+    let (partial, state) = partial_paths(dir.path(), "abc");
     fs::write(&partial, &old_payload[..CHUNK_SIZE as usize]).unwrap();
     // Simulate a state saved with verified_untagged = true from a prior update_url.
     write_resume_state(
@@ -2156,4 +2155,122 @@ async fn single_stream_download_completes_safely_during_adapter_events() {
     emitter.await.unwrap();
     server.abort();
     assert_eq!(fs::read(&temp).unwrap(), payload);
+}
+
+#[test]
+fn resolve_partial_paths_uses_siphon_for_new_and_falls_back_to_legacy_leach() {
+    let dir = tempfile::tempdir().unwrap();
+    let (new_part, new_state) = partial_paths(dir.path(), "abc");
+    let (old_part, old_state) = legacy_partial_paths(dir.path(), "abc");
+
+    assert_eq!(new_part, dir.path().join(".siphon-abc.part"));
+    assert_eq!(new_state, dir.path().join(".siphon-abc.state.json"));
+    assert_eq!(old_part, dir.path().join(".leach-abc.part"));
+    assert_eq!(old_state, dir.path().join(".leach-abc.state.json"));
+
+    // New downloads default to .siphon-* paths.
+    assert_eq!(
+        resolve_partial_paths(dir.path(), "abc"),
+        (new_part.clone(), new_state.clone())
+    );
+
+    // Existing legacy .leach-* partial files are recognized and resumed.
+    fs::write(&old_part, b"legacy-data").unwrap();
+    assert_eq!(
+        resolve_partial_paths(dir.path(), "abc"),
+        (old_part.clone(), old_state.clone())
+    );
+
+    // If both exist, canonical .siphon-* paths take precedence.
+    fs::write(&new_part, b"siphon-data").unwrap();
+    assert_eq!(
+        resolve_partial_paths(dir.path(), "abc"),
+        (new_part, new_state)
+    );
+}
+
+#[tokio::test]
+async fn legacy_leach_partial_files_restore_resume_and_clean_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let total = CHUNK_SIZE as usize + 16;
+    let mut payload = vec![0x33u8; total];
+    payload[CHUNK_SIZE as usize..].copy_from_slice(b"legacy-tail-1234");
+
+    let (legacy_part, legacy_state) = legacy_partial_paths(dir.path(), "abc");
+    fs::write(&legacy_part, &payload[..CHUNK_SIZE as usize]).unwrap();
+    write_resume_state(
+        &legacy_state,
+        &ResumeState {
+            etag: Some("\"v1\"".into()),
+            verified_untagged: false,
+            total: total as u64,
+            chunk_size: CHUNK_SIZE,
+            completed: vec![0],
+        },
+    )
+    .unwrap();
+
+    let mut item = test_download(&dir);
+    item.total_bytes = total as u64;
+    let record = Recovery::create(dir.path(), &item).unwrap();
+    drop(record);
+
+    // Restore picks up legacy .leach-* checkpoint progress.
+    let manager = DownloadManager::restore(dir.path());
+    let restored = manager.get("abc").unwrap();
+    assert_eq!(restored.status, DownloadStatus::Paused);
+    assert_eq!(restored.downloaded_bytes, CHUNK_SIZE);
+    assert_eq!(restored.total_bytes, total as u64);
+
+    // URL replacement and segmented resume reuse legacy .leach-* partial/state files.
+    let (url, server) = spawn_range_server(payload.clone(), Some("\"v2\""), true).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut prepared = manager
+        .prepare_url_update("abc", &url, Some(vec![client.clone()]))
+        .await
+        .unwrap();
+    let saved = read_resume_state(&legacy_state).unwrap();
+    assert_eq!(saved.etag.as_deref(), Some("\"v2\""));
+
+    let (resolved_part, resolved_state) = resolve_partial_paths(dir.path(), "abc");
+    assert_eq!(resolved_part, legacy_part);
+    assert_eq!(resolved_state, legacy_state);
+
+    download_segmented(
+        &manager,
+        "abc",
+        std::slice::from_ref(&client),
+        &url,
+        &resolved_part,
+        &resolved_state,
+        Some("\"v2\""),
+        total as u64,
+        &mut prepared.stop_rx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read(&legacy_part).unwrap(), payload);
+    server.abort();
+
+    // Removing with delete_file cleans up legacy .leach-* partial & state files.
+    manager.pause("abc").unwrap();
+    manager.remove("abc", true).await.unwrap();
+    assert!(!legacy_part.exists());
+    assert!(!legacy_state.exists());
+    assert!(!dir.path().join("abc.json").exists());
+}
+
+#[tokio::test]
+async fn restore_cleans_up_orphaned_legacy_leach_state_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, legacy_state) = legacy_partial_paths(dir.path(), "abc");
+    fs::write(&legacy_state, b"{}").unwrap();
+    let item = test_download(&dir);
+    let record = Recovery::create(dir.path(), &item).unwrap();
+    drop(record);
+
+    let manager = DownloadManager::restore(dir.path());
+    assert!(manager.list().is_empty());
+    assert!(!legacy_state.exists());
+    assert!(!dir.path().join("abc.json").exists());
 }

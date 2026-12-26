@@ -34,12 +34,7 @@ impl DownloadsPage {
                 Some(preview_label(&pending.url, 64)),
                 theme,
                 cx,
-                |page, window, cx| {
-                    page.dialog = AddDialog::Closed;
-                    page.media_items
-                        .update(cx, |state, cx| state.set_value("", window, cx));
-                    cx.notify();
-                },
+                |page, window, cx| page.close_add_dialog(window, cx),
             ))
             .child(
                 div()
@@ -219,12 +214,7 @@ impl DownloadsPage {
                         false,
                         theme,
                         cx,
-                        |page, window, cx| {
-                            page.dialog = AddDialog::Closed;
-                            page.media_items
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            cx.notify();
-                        },
+                        |page, window, cx| page.close_add_dialog(window, cx),
                     ))
                     .child(window_action_button(
                         "add-media",
@@ -260,12 +250,7 @@ impl DownloadsPage {
                 Some(preview_label(&pending.source, 64)),
                 theme,
                 cx,
-                |page, window, cx| {
-                    page.dialog = AddDialog::Closed;
-                    page.torrent_trackers
-                        .update(cx, |state, cx| state.set_value("", window, cx));
-                    cx.notify();
-                },
+                |page, window, cx| page.close_add_dialog(window, cx),
             ))
             .child(
                 div()
@@ -493,12 +478,7 @@ impl DownloadsPage {
                         false,
                         theme,
                         cx,
-                        |page, window, cx| {
-                            page.dialog = AddDialog::Closed;
-                            page.torrent_trackers
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            cx.notify();
-                        },
+                        |page, window, cx| page.close_add_dialog(window, cx),
                     ))
                     .child(
                         window_action_button(

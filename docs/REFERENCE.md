@@ -8,11 +8,11 @@
 - Siphon-managed media tools: `%LOCALAPPDATA%\Siphon\bin\` (`yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`, `node.exe`)
 - Speed test history: `%LOCALAPPDATA%\Siphon\speedtest-history.json`
 - Default download folder: `Downloads\Siphon` (configurable in Settings)
-- In-progress direct downloads: hidden `.leach-{id}.part` and `.leach-{id}.state.json` files in the destination folder until finished or removed.
+- In-progress direct downloads: hidden `.siphon-{id}.part` and `.siphon-{id}.state.json` files in the destination folder until finished or removed (legacy `.leach-{id}.part` and `.leach-{id}.state.json` files from older versions are still recognized, resumed, and cleaned up).
 
 Media tool resolution:
 
-- **yt-dlp**: `LEACH_YT_DLP` override (if valid), then Siphon-managed `%LOCALAPPDATA%\Siphon\bin\yt-dlp.exe`, then WinGet `yt-dlp`, then `yt-dlp` on `PATH`.
+- **yt-dlp**: `SIPHON_YT_DLP` override (falling back to legacy `LEACH_YT_DLP` if unset, when valid), then Siphon-managed `%LOCALAPPDATA%\Siphon\bin\yt-dlp.exe`, then WinGet `yt-dlp`, then `yt-dlp` on `PATH`.
 - **FFmpeg/ffprobe and Node.js**: Siphon-managed copies in `%LOCALAPPDATA%\Siphon\bin\` take precedence; system installations on `PATH` are used as a fallback.
 
 Managed downloads come from official sources:
