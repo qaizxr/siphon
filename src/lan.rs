@@ -1,4 +1,5 @@
 mod discovery;
+mod mdns;
 mod pairing;
 mod speed_test;
 mod text;
@@ -6,6 +7,7 @@ mod tls;
 mod transfer;
 
 use discovery::{discovery_loop, parse_ipv4, resolve_port};
+use mdns::mdns_loop;
 use pairing::handle_pair_incoming;
 use transfer::handle_offer_incoming;
 
@@ -150,6 +152,7 @@ struct DiscoveredPeer {
     port: u16,
     adapter: String,
     kind: String,
+    instance: Option<String>,
     last_seen: u64,
     seen_at: Instant,
 }
@@ -173,6 +176,11 @@ struct PendingOfferEntry {
     decide_tx: mpsc::Sender<OfferAnswer>,
 }
 
+struct RunningLan {
+    shutdown: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
 #[derive(Default)]
 struct PairRateLimiter {
     per_ip: HashMap<String, Vec<Instant>>,
@@ -189,7 +197,7 @@ struct LanInner {
     snippets: Mutex<Vec<ReceivedSnippet>>,
     text_rate: Mutex<HashMap<String, Instant>>,
     cancel: Mutex<HashMap<String, watch::Sender<bool>>>,
-    shutdown: Mutex<Option<watch::Sender<bool>>>,
+    running: Mutex<Option<RunningLan>>,
     identity: Mutex<Option<Arc<tls::DeviceIdentity>>>,
     #[cfg(test)]
     test_prefs: Option<Mutex<prefs::Prefs>>,
@@ -201,6 +209,19 @@ pub struct LanState {
 }
 
 impl LanState {
+    pub async fn shutdown(&self) {
+        let running = self
+            .inner
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(running) = running {
+            let _ = running.shutdown.send(true);
+            let _ = tokio::time::timeout(Duration::from_secs(2), running.task).await;
+        }
+    }
+
     fn emit(&self, event: &'static str) {
         events::emit(event, ());
     }
@@ -483,20 +504,25 @@ pub(super) async fn wait_disconnect<R: AsyncRead + Unpin>(reader: &mut BufReader
 pub fn start(state: LanState) {
     let port = prefs::snapshot().port;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    if let Some(old) = state
+    let mut guard = state
         .inner
-        .shutdown
+        .running
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .replace(shutdown_tx)
-    {
-        let _ = old.send(true);
-    }
+        .unwrap_or_else(|e| e.into_inner());
+    let prev = guard.take().map(|old| {
+        let _ = old.shutdown.send(true);
+        old.task
+    });
     let tcp_state = state.clone();
     let udp_state = state.clone();
-    crate::async_rt::spawn(async move {
-        // Give a previous listener a moment to release the port.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    let mdns_state = state.clone();
+    let task = crate::async_rt::spawn(async move {
+        if let Some(prev) = prev {
+            let _ = tokio::time::timeout(Duration::from_secs(2), prev).await;
+        } else {
+            // Give a previous listener a moment to release the port.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         if *shutdown_rx.borrow() {
             return;
         }
@@ -515,8 +541,13 @@ pub fn start(state: LanState) {
         };
         tokio::join!(
             tcp_accept_loop(tcp_state, listener, shutdown_rx.clone()),
-            discovery_loop(udp_state, port, shutdown_rx)
+            discovery_loop(udp_state, port, shutdown_rx.clone()),
+            mdns_loop(mdns_state, port, shutdown_rx)
         );
+    });
+    *guard = Some(RunningLan {
+        shutdown: shutdown_tx,
+        task,
     });
 }
 
