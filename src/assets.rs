@@ -18,3 +18,192 @@ impl AssetSource for Assets {
         Ok(Vec::new())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{DevicePixels, SvgRenderer, SvgSize, size};
+    use std::sync::Arc;
+
+    fn render_mask(path: &str, width: i32) -> Vec<u8> {
+        let renderer = SvgRenderer::new(Arc::new(Assets));
+        let bytes = Assets.load(path).unwrap().unwrap();
+        let svg = renderer.parse_svg(&bytes).unwrap();
+        let side = DevicePixels(width);
+        let image = renderer
+            .render_parsed(&svg, SvgSize::Size(size(side, side)))
+            .unwrap();
+        assert_eq!(image.size(0), size(side, side), "{path}");
+        let bytes = image.as_bytes(0).unwrap();
+        let (pixels, remainder) = bytes.as_chunks::<4>();
+        assert!(remainder.is_empty(), "{path}");
+        pixels.iter().map(|px| px[3]).collect()
+    }
+
+    #[test]
+    fn gpui_renders_filled_icons_at_control_size() {
+        for entry in
+            std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons")).unwrap()
+        {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "svg") {
+                continue;
+            }
+            let path = format!("icons/{}", path.file_name().unwrap().to_str().unwrap());
+            let svg = std::str::from_utf8(icon(&path).unwrap()).unwrap();
+            assert!(!svg.contains("stroke="), "{path}");
+            assert!(
+                svg.contains("currentColor"),
+                "{path} must inherit its color"
+            );
+            let mask = render_mask(&path, 16);
+            assert!(mask.iter().any(|a| *a > 128), "invisible {path}");
+            assert!(mask.contains(&0), "opaque background in {path}");
+        }
+    }
+
+    #[test]
+    fn close_has_two_visible_diagonals_in_caption_and_modal() {
+        for side in [11, 13, 16] {
+            let mask = render_mask("icons/close.svg", side);
+            let side = side as usize;
+            let center = side / 2;
+            let visible = |x: usize, y: usize| mask[y * side + x] > 128;
+            // The two filled diagonals cross at the center.
+            assert!(visible(center, center), "{side}px center");
+            for (left, top) in [(true, true), (false, true), (true, false), (false, false)] {
+                let mut arm = 0;
+                for y in 2..side - 2 {
+                    for x in 2..side - 2 {
+                        let on_main = x.abs_diff(y) <= 1;
+                        let on_anti = (x + y).abs_diff(side - 1) <= 1;
+                        if (left == (x < center))
+                            && (top == (y < center))
+                            && (on_main || on_anti)
+                            && visible(x, y)
+                        {
+                            arm += 1;
+                        }
+                    }
+                }
+                assert!(arm >= 3, "{side}px quadrant ({left}, {top}) arm too faint");
+            }
+            // A real X leaves the corners, edge midpoints and inner gaps clear.
+            for (x, y) in [
+                (0, 0),
+                (side - 1, 0),
+                (0, side - 1),
+                (side - 1, side - 1),
+                (center, 0),
+                (center, side - 1),
+                (0, center),
+                (side - 1, center),
+            ] {
+                assert!(!visible(x, y), "{side}px ({x}, {y}) should be clear");
+            }
+        }
+    }
+
+    #[cfg(all(windows, target_env = "msvc"))]
+    #[test]
+    fn windows_icons_preserve_brand_colors_and_pixel_aligned_shafts() {
+        use crate::brand::{PRIMARY, PRIMARY_FOREGROUND};
+        let ico = include_bytes!(concat!(env!("OUT_DIR"), "/siphon.ico"));
+        assert_eq!(&ico[..4], &[0, 0, 1, 0]);
+        let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+        assert_eq!(count, 19);
+        let (entries, remainder) = ico[6..6 + count * 16].as_chunks::<16>();
+        assert!(remainder.is_empty());
+        for side in [
+            16usize, 18, 20, 24, 28, 30, 32, 36, 40, 42, 48, 56, 60, 64, 72, 80, 96, 128, 256,
+        ] {
+            let entry = entries
+                .iter()
+                .find(|e| e[0] == side as u8 && e[1] == side as u8)
+                .unwrap_or_else(|| panic!("missing {side}px icon"));
+            let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
+            let pixels = &ico[offset + 40..][..4 * side * side];
+            let pixel = |x, y| {
+                let i = ((side - 1 - y) * side + x) * 4;
+                let [b, g, r, a] = pixels[i..i + 4] else {
+                    unreachable!()
+                };
+                ([r, g, b], a)
+            };
+            let mid = side / 2;
+            assert_eq!(pixel(0, 0).1, 0);
+            assert_eq!(pixel(mid, mid), (PRIMARY, 255));
+            // Both bars must have solid ink with no blended rows along their edges.
+            for y in side / 4..mid {
+                let color = pixel(mid, y);
+                assert!(
+                    color == (PRIMARY, 255) || color == (PRIMARY_FOREGROUND, 255),
+                    "{side}px"
+                );
+                assert_eq!(color, pixel(mid - 1, side - 1 - y));
+            }
+            assert_eq!(pixel(mid, mid - side / 8), (PRIMARY_FOREGROUND, 255));
+        }
+    }
+
+    #[cfg(all(windows, target_env = "msvc"))]
+    #[test]
+    fn windows_icon_resource_exposes_every_scale_to_the_window() {
+        const RT_ICON: u16 = 3;
+        const RT_GROUP_ICON: u16 = 14;
+        let res = include_bytes!(concat!(env!("OUT_DIR"), "/siphon_icon.res"));
+        let mut images = std::collections::HashMap::new();
+        let mut group = None;
+        let mut offset = 32;
+        while offset < res.len() {
+            let size = u32::from_le_bytes(res[offset..offset + 4].try_into().unwrap()) as usize;
+            assert_eq!(
+                u32::from_le_bytes(res[offset + 4..offset + 8].try_into().unwrap()),
+                32
+            );
+            assert_eq!(
+                u16::from_le_bytes(res[offset + 8..offset + 10].try_into().unwrap()),
+                0xFFFF
+            );
+            let kind = u16::from_le_bytes(res[offset + 10..offset + 12].try_into().unwrap());
+            assert_eq!(
+                u16::from_le_bytes(res[offset + 12..offset + 14].try_into().unwrap()),
+                0xFFFF
+            );
+            let id = u16::from_le_bytes(res[offset + 14..offset + 16].try_into().unwrap());
+            let data = &res[offset + 32..offset + 32 + size];
+            if kind == RT_GROUP_ICON {
+                assert_eq!(id, 1, "Explorer and gpui load resource ID 1");
+                group = Some(data);
+            } else if kind == RT_ICON {
+                images.insert(id, data);
+            }
+            offset += 32 + size.div_ceil(4) * 4;
+        }
+
+        let group = group.expect("RT_GROUP_ICON resource ID 1");
+        assert_eq!(u16::from_le_bytes([group[0], group[1]]), 0);
+        assert_eq!(u16::from_le_bytes([group[2], group[3]]), 1);
+        let count = u16::from_le_bytes([group[4], group[5]]) as usize;
+        assert_eq!(count, 19);
+        let (entries, remainder) = group[6..].as_chunks::<14>();
+        assert!(remainder.is_empty());
+        for (index, entry) in entries.iter().enumerate() {
+            let width = if entry[0] == 0 {
+                256usize
+            } else {
+                entry[0] as usize
+            };
+            assert_eq!(entry[1], entry[0], "square icon");
+            let bytes = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
+            let id = u16::from_le_bytes(entry[12..14].try_into().unwrap());
+            let dib = images.get(&id).expect("RT_ICON for every group entry");
+            assert_eq!(dib.len(), bytes, "entry {index}");
+            assert_eq!(
+                dib.len(),
+                40 + width * width * 4 + width.div_ceil(32) * 4 * width
+            );
+        }
+        assert_eq!(images.len(), count);
+    }
+}

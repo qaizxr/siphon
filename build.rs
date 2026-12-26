@@ -47,7 +47,12 @@ fn main() {
 }
 
 fn embed_windows_icon(out_dir: &Path) {
-    const SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
+    // Native 16px caption, 24px taskbar and 32px large icons at common Windows
+    // scale factors, including 20/30/40 at 125% and 28/42/56 at 175%, plus
+    // 18px for shell layouts that request it.
+    const SIZES: &[u32] = &[
+        16, 18, 20, 24, 28, 30, 32, 36, 40, 42, 48, 56, 60, 64, 72, 80, 96, 128, 256,
+    ];
     let mut res = Vec::new();
     // Standard 32-byte empty header required at the start of every 32-bit .res file.
     for word in [0u32, 32, 0x0000_FFFF, 0x0000_FFFF, 0, 0, 0, 0] {
@@ -134,7 +139,7 @@ fn render_icon_dib(size: u32) -> Vec<u8> {
     dib.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
 
     let mut mask = vec![0u8; mask_bytes];
-    let scale = 512.0 / size as f64;
+    let icon = BrandIcon::new(size);
     let sub: u32 = if size <= 64 { 8 } else { 4 };
     let inv_sub = 1.0 / sub as f64;
     let samples = (sub * sub) as f64;
@@ -152,14 +157,12 @@ fn render_icon_dib(size: u32) -> Vec<u8> {
             let mut sum_b = 0.0;
 
             for sy in 0..sub {
-                let py = (row as f64 + (sy as f64 + 0.5) * inv_sub) * scale;
+                let py = row as f64 + (sy as f64 + 0.5) * inv_sub;
                 for sx in 0..sub {
-                    let px = (col as f64 + (sx as f64 + 0.5) * inv_sub) * scale;
-                    if in_rounded_rect(px, py) {
+                    let px = col as f64 + (sx as f64 + 0.5) * inv_sub;
+                    if icon.tile(px, py) {
                         sum_a += 1.0;
-                        let gx = (px - 52.0) / 17.0;
-                        let gy = (py - 52.0) / 17.0;
-                        let color = if in_brand_glyph(gx, gy) { fg } else { bg };
+                        let color = if icon.mark(px, py) { fg } else { bg };
                         sum_r += color[0];
                         sum_g += color[1];
                         sum_b += color[2];
@@ -191,57 +194,64 @@ fn render_icon_dib(size: u32) -> Vec<u8> {
     dib
 }
 
-/// Rounded square matching `<rect x="24" y="24" width="464" height="464" rx="112"/>`.
-fn in_rounded_rect(x: f64, y: f64) -> bool {
-    let qx = (x - 256.0).abs() - (232.0 - 112.0);
-    let qy = (y - 256.0).abs() - (232.0 - 112.0);
-    let ox = qx.max(0.0);
-    let oy = qy.max(0.0);
-    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) <= 112.0
+/// Pixel-hinted version of assets/icons/brand.svg. Snap the straight edges
+/// before sampling so only the corners and diagonals need antialiasing.
+struct BrandIcon {
+    center: f64,
+    margin: f64,
+    inset: f64,
+    half_gap: f64,
+    shaft: f64,
 }
 
-/// Exact Siphon brand glyph in its 24×24 coordinate space (Minkowski offset r=0.75).
-fn in_brand_glyph(x: f64, y: f64) -> bool {
-    in_upper_arrow(x, y) || in_upper_arrow(24.0 - x, 24.0 - y)
-}
-
-fn in_upper_arrow(x: f64, y: f64) -> bool {
-    let seg_dist = dist_to_segment(x, y, 4.0, 10.0, 20.0, 10.0);
-    if seg_dist <= 0.75 {
-        return true;
+impl BrandIcon {
+    fn new(size: u32) -> Self {
+        let unit = size as f64 / 24.0;
+        Self {
+            center: size as f64 / 2.0,
+            margin: unit.round(),
+            inset: (4.0 * unit).round(),
+            half_gap: unit.round(),
+            shaft: (3.0 * unit).round(),
+        }
     }
-    let a = (9.5, 4.0);
-    let b = (4.0, 10.0);
-    let c = (9.5, 10.0);
-    if point_in_triangle(x, y, a, b, c) {
-        return true;
+
+    fn tile(&self, x: f64, y: f64) -> bool {
+        let radius = (self.center - self.margin) / 2.0;
+        let dx = ((x - self.center).abs() - radius).max(0.0);
+        let dy = ((y - self.center).abs() - radius).max(0.0);
+        dx * dx + dy * dy <= radius * radius
     }
-    dist_to_segment(x, y, a.0, a.1, b.0, b.1) <= 0.75
-        || dist_to_segment(x, y, b.0, b.1, c.0, c.1) <= 0.75
-        || dist_to_segment(x, y, c.0, c.1, a.0, a.1) <= 0.75
-}
 
-fn point_in_triangle(px: f64, py: f64, a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
-    let s1 = (px - b.0) * (a.1 - b.1) - (a.0 - b.0) * (py - b.1);
-    let s2 = (px - c.0) * (b.1 - c.1) - (b.0 - c.0) * (py - c.1);
-    let s3 = (px - a.0) * (c.1 - a.1) - (c.0 - a.0) * (py - a.1);
-    let has_neg = s1 < 0.0 || s2 < 0.0 || s3 < 0.0;
-    let has_pos = s1 > 0.0 || s2 > 0.0 || s3 > 0.0;
-    !(has_neg && has_pos)
-}
+    fn mark(&self, x: f64, y: f64) -> bool {
+        // Rotate the lower arrow onto the upper one. Measure from the
+        // bottom-left of the arrowhead, with positive y pointing up.
+        let x = if y < self.center {
+            x
+        } else {
+            2.0 * self.center - x
+        };
+        let x = x - self.inset;
+        let y = (y - self.center).abs() - self.half_gap;
+        let head = self.center - self.half_gap - self.inset;
+        if x < 0.0 || y < 0.0 || y > head {
+            return false;
+        }
 
-fn dist_to_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
-    let vx = bx - ax;
-    let vy = by - ay;
-    let wx = px - ax;
-    let wy = py - ay;
-    let len_sq = vx * vx + vy * vy;
-    let t = if len_sq > 0.0 {
-        ((wx * vx + wy * vy) / len_sq).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let dx = px - (ax + t * vx);
-    let dy = py - (ay + t * vy);
-    (dx * dx + dy * dy).sqrt()
+        if x >= head {
+            // Horizontal shaft with a semicircular end.
+            let r = self.shaft / 2.0;
+            let dx = (x - (2.0 * (self.center - self.inset) - r)).max(0.0);
+            return dx * dx + (y - r).powi(2) <= r * r;
+        }
+
+        // Round both ends of the 45-degree leading edge by measuring
+        // distance to the inset diagonal segment from (r,r) to (head-r,head-r).
+        let r = self.shaft / 3.0;
+        if x >= r && y <= head - r && y <= x {
+            return true;
+        }
+        let nearest = ((x + y) / 2.0).clamp(r, head - r);
+        (x - nearest).powi(2) + (y - nearest).powi(2) <= r * r
+    }
 }
