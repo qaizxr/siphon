@@ -15,7 +15,7 @@ const MAX_LINE_BYTES: usize = 64 * 1024;
 pub struct MediaOptions {
     format: String,
     quality: String,
-    playlist: bool,
+    pub(super) playlist: bool,
     #[serde(default, rename = "playlistItems")]
     playlist_items: Option<String>,
     subtitles: String,
@@ -593,6 +593,38 @@ fn output_size(files: &HashSet<String>) -> Result<u64, String> {
     })
 }
 
+pub(super) fn playlist_owned_folder(
+    root: &Path,
+    produced: &[String],
+) -> Option<super::files::OwnedFolder> {
+    let meta = root.symlink_metadata().ok()?;
+    if !meta.is_dir() || super::files::is_redirect(&meta) {
+        return None;
+    }
+    let mut folder = super::files::OwnedFolder::new(root.to_owned());
+    for raw in produced {
+        let path = Path::new(raw);
+        if path.parent() != Some(root)
+            || !path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && !super::files::is_redirect(&m))
+        {
+            continue;
+        }
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let Ok((size, digest)) = super::files::file_fingerprint(path) else {
+            continue;
+        };
+        folder.files.insert(
+            PathBuf::from(name),
+            super::files::OwnedFile { size, digest },
+        );
+    }
+    (!folder.files.is_empty()).then_some(folder)
+}
+
 pub(super) async fn run(
     manager: &DownloadManager,
     item: &DownloadItem,
@@ -670,6 +702,9 @@ pub(super) async fn run(
             Err(err)
         }
     };
+    // Only files reported by after_move:FILE were produced by this run; files
+    // recovered from EXPECTED below may have existed before the download.
+    let produced_files: Vec<String> = files.iter().cloned().collect();
     // When --no-overwrites skips an already-downloaded file, yt-dlp omits
     // after_move:FILE. Recover any existing non-empty expected outputs.
     if completed_run.is_ok() {
@@ -739,6 +774,12 @@ pub(super) async fn run(
         finished = Some(i.clone());
     });
     if let Some(i) = finished {
+        if options.playlist
+            && let Some(dest) = i.dest_path.as_deref()
+            && let Some(owned) = playlist_owned_folder(Path::new(dest), &produced_files)
+        {
+            manager.record_owned_folder(&i.id, owned);
+        }
         let success = i.status == DownloadStatus::Completed;
         prefs::add_history(prefs::HistoryRecord {
             id: i.id,

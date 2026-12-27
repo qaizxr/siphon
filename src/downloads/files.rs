@@ -1,7 +1,9 @@
 use crate::prefs;
+use sha2::{Digest, Sha256};
 use std::{
+    collections::{HashMap, HashSet},
     fs::{self, File},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 fn split_header_params(value: &str) -> Vec<&str> {
@@ -230,9 +232,98 @@ pub(crate) fn publish_file(
 const MAX_USER_ZIP_ENTRIES: usize = 100_000;
 const MAX_USER_ZIP_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
-pub(super) fn extract_zip_archive(archive: &Path) -> Result<PathBuf, String> {
-    use std::io::Read;
+/// One file produced by Siphon inside an owned output folder. The size and
+/// digest detect edits but cannot distinguish byte-identical replacements.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OwnedFile {
+    pub(super) size: u64,
+    pub(super) digest: [u8; 32],
+}
 
+/// Ledger of files and directories Siphon created inside an output folder.
+/// Anything not listed here is conservatively retained during cleanup.
+#[derive(Clone, Debug)]
+pub(super) struct OwnedFolder {
+    pub(super) root: PathBuf,
+    pub(super) files: HashMap<PathBuf, OwnedFile>,
+    pub(super) dirs: HashSet<PathBuf>,
+}
+
+impl OwnedFolder {
+    pub(super) fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            files: HashMap::new(),
+            dirs: HashSet::new(),
+        }
+    }
+
+    pub(super) fn merge(&mut self, other: OwnedFolder) {
+        self.files.extend(other.files);
+        self.dirs.extend(other.dirs);
+    }
+}
+
+pub(super) struct ExtractedZip {
+    pub(super) path: PathBuf,
+    pub(super) owned: OwnedFolder,
+}
+
+pub(super) fn file_fingerprint(path: &Path) -> std::io::Result<(u64, [u8; 32])> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 128 * 1024];
+    let mut size = 0u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        size += read as u64;
+        hasher.update(&buffer[..read]);
+    }
+    Ok((size, hasher.finalize().into()))
+}
+
+struct DigestingWriter<'a> {
+    inner: &'a mut File,
+    hasher: Sha256,
+}
+
+impl DigestingWriter<'_> {
+    fn new(inner: &mut File) -> DigestingWriter<'_> {
+        DigestingWriter {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    fn finish(self) -> [u8; 32] {
+        self.hasher.finalize().into()
+    }
+}
+
+impl Write for DigestingWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn record_owned_dirs(directory: &Path, dirs: &mut HashSet<PathBuf>) {
+    for path in directory.ancestors() {
+        if path.as_os_str().is_empty() || !dirs.insert(path.to_owned()) {
+            break;
+        }
+    }
+}
+
+pub(super) fn extract_zip_archive_owned(archive: &Path) -> Result<ExtractedZip, String> {
     let file = File::open(archive).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     if zip.len() > MAX_USER_ZIP_ENTRIES {
@@ -248,6 +339,8 @@ pub(super) fn extract_zip_archive(archive: &Path) -> Result<PathBuf, String> {
         .unwrap_or_else(|| "archive".to_string());
     let staging = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
     let mut total_extracted: u64 = 0;
+    let mut owned_files = HashMap::new();
+    let mut owned_dirs = HashSet::new();
     for index in 0..zip.len() {
         let entry = zip.by_index(index).map_err(|e| e.to_string())?;
         let enclosed = entry.enclosed_name().ok_or("Invalid path in ZIP archive")?;
@@ -276,23 +369,36 @@ pub(super) fn extract_zip_archive(archive: &Path) -> Result<PathBuf, String> {
         if sanitized.as_os_str().is_empty() {
             continue;
         }
-        let out_path = staging.path().join(sanitized);
+        let out_path = staging.path().join(&sanitized);
         if entry.is_dir() {
+            record_owned_dirs(&sanitized, &mut owned_dirs);
             fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
             continue;
+        }
+        if let Some(parent) = sanitized.parent() {
+            record_owned_dirs(parent, &mut owned_dirs);
         }
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let remaining = MAX_USER_ZIP_BYTES.saturating_sub(total_extracted);
         let mut out = File::create_new(&out_path).map_err(|e| e.to_string())?;
-        let copied = std::io::copy(&mut entry.take(remaining.saturating_add(1)), &mut out)
+        let mut writer = DigestingWriter::new(&mut out);
+        let copied = std::io::copy(&mut entry.take(remaining.saturating_add(1)), &mut writer)
             .map_err(|e| e.to_string())?;
         if copied > remaining {
             return Err("ZIP archive exceeds maximum allowed extracted size".to_string());
         }
-        total_extracted += copied;
+        let digest = writer.finish();
         out.flush().map_err(|e| e.to_string())?;
+        total_extracted += copied;
+        owned_files.insert(
+            sanitized,
+            OwnedFile {
+                size: copied,
+                digest,
+            },
+        );
     }
     for index in 0..10_000 {
         let name = if index == 0 {
@@ -307,13 +413,199 @@ pub(super) fn extract_zip_archive(archive: &Path) -> Result<PathBuf, String> {
         match fs::rename(staging.path(), &candidate) {
             Ok(()) => {
                 let _ = staging.keep();
-                return Ok(candidate);
+                return Ok(ExtractedZip {
+                    owned: OwnedFolder {
+                        root: candidate.clone(),
+                        files: owned_files,
+                        dirs: owned_dirs,
+                    },
+                    path: candidate,
+                });
             }
             Err(_) if candidate.symlink_metadata().is_ok() => continue,
             Err(err) => return Err(err.to_string()),
         }
     }
     Err("No available extraction folder".into())
+}
+
+#[cfg(test)]
+pub(super) fn extract_zip_archive(archive: &Path) -> Result<PathBuf, String> {
+    extract_zip_archive_owned(archive).map(|extracted| extracted.path)
+}
+
+struct RetainedEntry {
+    relative: PathBuf,
+    reason: &'static str,
+}
+
+fn is_empty_dir(path: &Path) -> bool {
+    fs::read_dir(path)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(false)
+}
+
+pub(super) fn is_redirect(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    meta.file_type().is_symlink()
+}
+
+fn cleanup_owned_directory(
+    dir: &Path,
+    prefix: &Path,
+    folder: &OwnedFolder,
+    retained: &mut Vec<RetainedEntry>,
+    errors: &mut Vec<String>,
+) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            errors.push(format!("Could not inspect {}: {err}", dir.display()));
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                errors.push(format!("Could not inspect {}: {err}", dir.display()));
+                continue;
+            }
+        };
+        let relative = prefix.join(entry.file_name());
+        let path = entry.path();
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                errors.push(format!("Could not inspect {}: {err}", path.display()));
+                continue;
+            }
+        };
+        if is_redirect(&meta) {
+            retained.push(RetainedEntry {
+                relative,
+                reason: "link or reparse point",
+            });
+        } else if meta.is_dir() {
+            if !folder.dirs.contains(relative.as_path()) {
+                retained.push(RetainedEntry {
+                    relative,
+                    reason: "untracked folder",
+                });
+                continue;
+            }
+            cleanup_owned_directory(&path, &relative, folder, retained, errors);
+            if is_empty_dir(&path)
+                && let Err(err) = fs::remove_dir(&path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                errors.push(format!("Could not delete {}: {err}", path.display()));
+            }
+        } else if meta.is_file() {
+            let Some(owned) = folder.files.get(relative.as_path()) else {
+                retained.push(RetainedEntry {
+                    relative,
+                    reason: "added",
+                });
+                continue;
+            };
+            let unchanged = meta.len() == owned.size
+                && file_fingerprint(&path)
+                    .is_ok_and(|(size, digest)| size == owned.size && digest == owned.digest);
+            if !unchanged {
+                retained.push(RetainedEntry {
+                    relative,
+                    reason: "modified or replaced",
+                });
+                continue;
+            }
+            if let Err(err) = fs::remove_file(&path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                errors.push(format!("Could not delete {}: {err}", path.display()));
+            }
+        } else {
+            retained.push(RetainedEntry {
+                relative,
+                reason: "added",
+            });
+        }
+    }
+}
+
+/// Removes only the tracked, unchanged files owned by a download inside
+/// `root`. Unrelated additions, replaced files and non-empty folders are kept
+/// and reported instead of recursively deleting user data.
+pub(super) fn remove_output_directory(
+    root: &Path,
+    owned: Option<&OwnedFolder>,
+    protected: &Path,
+) -> Result<(), String> {
+    let metadata = match fs::symlink_metadata(root) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("Could not inspect {}: {err}", root.display())),
+    };
+    if is_redirect(&metadata) || !metadata.is_dir() {
+        return Err(format!(
+            "Retained {}: it is no longer a directory created by this download",
+            root.display()
+        ));
+    }
+    let mut retained = Vec::new();
+    let mut errors = Vec::new();
+    if let Some(owned) = owned.filter(|owned| owned.root == root) {
+        cleanup_owned_directory(root, Path::new(""), owned, &mut retained, &mut errors);
+    } else {
+        let inspect_error = |err| format!("Could not inspect {}: {err}", root.display());
+        for entry in fs::read_dir(root).map_err(inspect_error)? {
+            retained.push(RetainedEntry {
+                relative: entry.map_err(inspect_error)?.file_name().into(),
+                reason: "ownership unknown",
+            });
+        }
+    }
+    if retained.is_empty()
+        && errors.is_empty()
+        && root != protected
+        && is_empty_dir(root)
+        && let Err(err) = fs::remove_dir(root)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        errors.push(format!("Could not delete {}: {err}", root.display()));
+    }
+    if retained.is_empty() && errors.is_empty() {
+        return Ok(());
+    }
+    let mut parts = Vec::new();
+    if !retained.is_empty() {
+        retained.sort_by(|a, b| a.relative.cmp(&b.relative));
+        retained.dedup_by(|a, b| a.relative == b.relative);
+        let details = retained
+            .iter()
+            .map(|entry| format!("{} ({})", entry.relative.display(), entry.reason))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(format!(
+            "retained {} item(s) not owned by this download: {details}",
+            retained.len()
+        ));
+    }
+    if !errors.is_empty() {
+        parts.extend(errors);
+    }
+    Err(format!(
+        "Could not delete {}: {}",
+        root.display(),
+        parts.join("; ")
+    ))
 }
 
 #[cfg(test)]

@@ -7,7 +7,10 @@ pub(crate) use files::{clean_component, publish_file};
 pub(crate) use media::process_group;
 pub use media::{MediaOptions, PlaylistInfo, playlist_info};
 
-use files::{extract_zip_archive, filename_from_headers, normalize_url, sanitize_filename};
+use files::{
+    OwnedFolder, extract_zip_archive_owned, filename_from_headers, normalize_url,
+    remove_output_directory, sanitize_filename,
+};
 mod checkpoint;
 use crate::events;
 use crate::prefs;
@@ -106,6 +109,8 @@ mod recovery;
 use recovery::Recovery;
 mod worker;
 use worker::{StartMode, spawn_worker};
+#[cfg(test)]
+mod cleanup_tests;
 mod task;
 struct PreparedUrlUpdate {
     item: DownloadItem,
@@ -123,9 +128,57 @@ struct DownloadTask {
 #[derive(Clone, Default)]
 pub struct DownloadManager {
     tasks: Arc<Mutex<HashMap<String, DownloadTask>>>,
+    owned_folders: Arc<Mutex<HashMap<String, Vec<OwnedFolder>>>>,
 }
 
 impl DownloadManager {
+    fn record_owned_folder(&self, id: &str, folder: OwnedFolder) {
+        let mut owned = self.owned_folders.lock().unwrap_or_else(|e| e.into_inner());
+        let folders = owned.entry(id.to_owned()).or_default();
+        if let Some(existing) = folders
+            .iter_mut()
+            .find(|existing| existing.root == folder.root)
+        {
+            existing.merge(folder);
+        } else {
+            folders.push(folder);
+        }
+    }
+
+    fn owned_folder(&self, id: &str, root: &Path) -> Option<OwnedFolder> {
+        self.owned_folders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .and_then(|folders| folders.iter().find(|folder| folder.root == root).cloned())
+    }
+
+    fn remove_output(
+        &self,
+        id: &str,
+        path: &Path,
+        directory_output: bool,
+        protected: &Path,
+    ) -> Result<(), String> {
+        if directory_output || path.is_dir() {
+            let owned = self.owned_folder(id, path);
+            remove_output_directory(path, owned.as_ref(), protected)
+        } else {
+            match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(format!("Could not delete {}: {err}", path.display())),
+            }
+        }
+    }
+
+    fn forget_owned_folders(&self, id: &str) {
+        self.owned_folders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+    }
+
     #[cfg(test)]
     pub fn restore(root: &Path) -> Self {
         let manager = Self::default();
@@ -384,10 +437,12 @@ impl DownloadManager {
                     .ok_or("This download has not finished yet")?,
             )
         };
-        let out = crate::async_rt::spawn_blocking(move || extract_zip_archive(&archive))
-            .await
-            .map_err(|e| e.to_string())??;
-        let path = out.to_string_lossy().into_owned();
+        let extracted =
+            crate::async_rt::spawn_blocking(move || extract_zip_archive_owned(&archive))
+                .await
+                .map_err(|e| e.to_string())??;
+        let path = extracted.path.to_string_lossy().into_owned();
+        self.record_owned_folder(id, extracted.owned);
         update_item(self, id, |item| {
             item.extracted_to = Some(path.clone());
             item.error = None;
@@ -415,24 +470,22 @@ impl DownloadManager {
             tasks.remove(id).expect("Download task should exist after worker cleanup; this indicates a data race or bug")
         };
         if delete_file {
+            let protected = PathBuf::from(&removed.item.directory);
+            let playlist = removed
+                .item
+                .media
+                .as_ref()
+                .is_some_and(|options| options.playlist);
             if removed.item.status == DownloadStatus::Completed {
-                let mut paths: Vec<PathBuf> = Vec::new();
-                if let Some(dest) = removed.item.dest_path.as_deref() {
-                    paths.push(PathBuf::from(dest));
-                }
-                if let Some(extracted) = removed.item.extracted_to.as_deref() {
-                    paths.push(PathBuf::from(extracted));
-                }
-                for path in paths {
-                    let result = if path.is_dir() {
-                        fs::remove_dir_all(&path)
-                    } else {
-                        fs::remove_file(&path)
-                    };
-                    if let Err(err) = result
-                        && err.kind() != std::io::ErrorKind::NotFound
-                    {
-                        let message = format!("Could not delete {}: {err}", path.display());
+                let paths = [
+                    (removed.item.dest_path.clone(), playlist),
+                    (removed.item.extracted_to.clone(), true),
+                ];
+                for (path, directory_output) in paths {
+                    let Some(path) = path else { continue };
+                    let result =
+                        self.remove_output(id, Path::new(&path), directory_output, &protected);
+                    if let Err(message) = result {
                         removed.item.error = Some(message.clone());
                         self.tasks
                             .lock()
@@ -466,16 +519,8 @@ impl DownloadManager {
                 let legacy_staging = MediaOptions::legacy_staging_dir(&removed.item);
                 let _ = fs::remove_dir_all(&legacy_staging);
                 if let Some(dest) = removed.item.dest_path.as_deref() {
-                    let path = PathBuf::from(dest);
-                    let result = if path.is_dir() {
-                        fs::remove_dir_all(&path)
-                    } else {
-                        fs::remove_file(&path)
-                    };
-                    if let Err(err) = result
-                        && err.kind() != std::io::ErrorKind::NotFound
-                    {
-                        let message = format!("Could not delete {}: {err}", path.display());
+                    let result = self.remove_output(id, Path::new(dest), playlist, &protected);
+                    if let Err(message) = result {
                         removed.item.error = Some(message.clone());
                         self.tasks
                             .lock()
@@ -489,6 +534,7 @@ impl DownloadManager {
         if let Some(record) = removed.recovery {
             record.forget();
         }
+        self.forget_owned_folders(id);
         Ok(())
     }
 
