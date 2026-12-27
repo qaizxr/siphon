@@ -14,7 +14,7 @@ use crate::prefs;
 use checkpoint::{check_probe_compatibility, has_valid_saved_chunks, verify_and_align_checkpoint};
 use http::{
     active_adapter_ids, build_clients, build_route_clients, download_segmented_live,
-    download_single, probe_download, verify_chunk_sample,
+    download_single, probe_download,
 };
 use serde::{Deserialize, Serialize};
 use std::{
