@@ -28,6 +28,7 @@ impl DownloadTask {
         self.item.status = DownloadStatus::Queued;
         self.item.error = None;
         self.item.speed_bps = 0;
+        self.published = None;
         rx
     }
     pub(super) fn begin_publish(&mut self, rx: &watch::Receiver<StopKind>) -> bool {
@@ -35,6 +36,7 @@ impl DownloadTask {
             return false;
         }
         self.publishing = true;
+        self.published = None;
         self.item.speed_bps = 0;
         true
     }
