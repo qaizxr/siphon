@@ -206,11 +206,9 @@ impl Render for LibraryPage {
         let filtered = self.filtered(&self.query_text);
         let total = self.records.len();
         let show_counts = total > 0 && window.viewport_size().width >= px(900.);
-        let filters = div()
-            .flex()
+        let filters = crate::ui::segment_strip(theme)
+            .debug_selector(|| "library-filters".into())
             .flex_shrink_0()
-            .items_center()
-            .gap(px(8.))
             .children(KindFilter::ALL.into_iter().map(|filter| {
                 let label = filter.label();
                 let selected = self.filter == filter;
@@ -494,7 +492,7 @@ async fn inline_filters_combine_with_search_and_clear_requires_confirmation(
         page.query
             .update(cx, |input, cx| input.set_value(" PHOTO ", window, cx));
     });
-    for width in [744., 1180.] {
+    for width in [744., 760., 1180.] {
         page.update_in(&mut cx, |page, _window, cx| {
             page.filter = KindFilter::All;
             page.confirm_clear = false;
@@ -503,11 +501,14 @@ async fn inline_filters_combine_with_search_and_clear_requires_confirmation(
         cx.simulate_resize(gpui::size(px(width), px(460.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let results = cx.debug_bounds("library-results").unwrap();
+        let track = cx.debug_bounds("library-filters").unwrap();
         let all = cx.debug_bounds("library-All").unwrap();
         let lan = cx.debug_bounds("library-LAN").unwrap();
         assert!(results.size.width >= px(width - 32.));
         assert_eq!(lan.top(), all.top());
-        assert!(lan.bottom() <= results.top() && lan.right() < px(width - 160.));
+        assert!(track.left() < all.left() && lan.right() < track.right());
+        assert!(track.top() < all.top() && lan.bottom() < track.bottom());
+        assert!(track.bottom() <= results.top() && track.right() < px(width - 160.));
         cx.simulate_click(lan.center(), Default::default());
         page.read_with(&cx, |page, _| {
             let records = page.filtered(&page.query_text);

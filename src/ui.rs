@@ -642,8 +642,8 @@ pub fn segment(
         })
         .when(!selected, |el| {
             el.text_color(theme.muted_foreground)
-                .hover(|style| style.bg(theme.surface_hover).text_color(theme.foreground))
-                .active(|style| style.bg(theme.accent))
+                .hover(|style| style.bg(theme.card).text_color(theme.foreground))
+                .active(|style| style.bg(theme.muted))
         })
 }
 
@@ -684,20 +684,18 @@ pub fn choice_button<T: 'static>(
         .child(self::label(label))
 }
 
-/// Group mutually exclusive options, allowing longer sets to wrap.
-pub fn segmented_group(theme: &Palette, controls: impl IntoElement) -> impl IntoElement {
-    segment_strip(theme).child(controls)
-}
-
+/// Borderless darker recessed pill track for mutually exclusive segments or tabs,
+/// allowing longer sets to wrap cleanly.
 pub fn segment_strip(theme: &Palette) -> gpui::Div {
     div()
         .flex()
         .flex_wrap()
         .items_center()
         .min_w_0()
+        .p(px(3.))
         .gap(px(2.))
-        .rounded(px(CONTROL_HEIGHT / 2.))
-        .bg(theme.card)
+        .rounded_full()
+        .bg(theme.control_track)
 }
 
 /// Keep the list in the enclosing page's scroll region. Rows own their
@@ -1122,6 +1120,62 @@ mod tests {
                 assert_eq!((thumb.top() - track.top()).0, inset);
                 assert_eq!((track.bottom() - thumb.bottom()).0, inset);
             }
+        }
+    }
+
+    struct SegmentedFixture;
+
+    impl Render for SegmentedFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let theme = crate::theme::palette();
+            div()
+                .flex()
+                .size_full()
+                .p(px(16.))
+                .bg(theme.background)
+                .child(
+                    div().flex().items_start().child(
+                        segment_strip(theme)
+                            .debug_selector(|| "seg-track".into())
+                            .child(
+                                segment("seg-a", true, theme)
+                                    .debug_selector(|| "seg-a".into())
+                                    .child(label("Alpha")),
+                            )
+                            .child(
+                                segment("seg-b", false, theme)
+                                    .debug_selector(|| "seg-b".into())
+                                    .child(label("Beta")),
+                            ),
+                    ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn recessed_segmented_group_wraps_children_with_dark_track(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(760.), px(520.)), |_, _| SegmentedFixture);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        for width in [760., 1180.] {
+            cx.simulate_resize(size(px(width), px(520.)));
+            let quads = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.painted_quads()
+            });
+            let track = cx.debug_bounds("seg-track").unwrap();
+            let a = cx.debug_bounds("seg-a").unwrap();
+            let b = cx.debug_bounds("seg-b").unwrap();
+            assert!(track.left() < a.left() && b.right() < track.right());
+            assert!(track.top() < a.top() && a.bottom() < track.bottom());
+            assert_eq!(a.top(), b.top());
+            assert!(a.right() < b.left());
+            assert!(track.right() <= px(width - 16.));
+            assert!(
+                quads
+                    .iter()
+                    .any(|q| q.background == crate::theme::palette().control_track.into()),
+                "missing recessed control_track quad at {width}"
+            );
         }
     }
 }

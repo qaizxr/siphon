@@ -30,8 +30,8 @@ use siphon_core::torrents::{
 use crate::theme::{Palette, palette};
 use crate::ui::{
     action_button, card, choice_button, empty_state, error_line, format_bytes, format_speed, muted,
-    page_frame, run_async, run_async_in, section_heading, segmented_group, subscribe_events,
-    toggle, window_action_button,
+    page_frame, run_async, run_async_in, section_heading, segment_strip, subscribe_events, toggle,
+    window_action_button,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1155,10 +1155,8 @@ impl DownloadsPage {
     fn queue_tools(&self, width: f32, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let show_counts =
             width >= 900. && (!self.items.is_empty() || !self.torrent_items.is_empty());
-        let filters = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
+        let filters = segment_strip(theme)
+            .debug_selector(|| "downloads-filters".into())
             .flex_shrink_0()
             .children(FILTERS.map(|(filter, label)| {
                 let selected = self.filter == filter;
@@ -1306,7 +1304,9 @@ impl Render for DownloadsPage {
             .id("downloads-pane")
             .bg(theme.background)
             .text_color(theme.foreground)
-            .p(px(16.))
+            .pt(px(16.))
+            .px(px(16.))
+            .pb(px(8.))
             .gap(px(8.))
             .child(link_bar)
             .child(self.queue_tools(queue_width, theme, cx))
@@ -1658,6 +1658,41 @@ mod tests {
                 action.top() > bounds.top() && action.bottom() <= bounds.bottom(),
                 "{button}: {action:?} inside {bounds:?}"
             );
+            if button == "add-media" {
+                for (group_sel, first_sel, last_sel) in [
+                    ("media-format-group", "media-format-mp4", "media-format-wav"),
+                    (
+                        "media-quality-group",
+                        "media-quality-best",
+                        "media-quality-360",
+                    ),
+                    (
+                        "media-subtitles-group",
+                        "media-subtitles-off",
+                        "media-subtitles-all",
+                    ),
+                ] {
+                    let group = cx.debug_bounds(group_sel).unwrap();
+                    let first = cx.debug_bounds(first_sel).unwrap();
+                    let last = cx.debug_bounds(last_sel).unwrap();
+                    assert!(
+                        group.left() >= bounds.left() && group.right() <= bounds.right(),
+                        "{group_sel}: {group:?} inside {bounds:?}"
+                    );
+                    assert!(
+                        group.left() < first.left()
+                            && last.right() < group.right()
+                            && group.top() < first.top()
+                            && last.bottom() < group.bottom(),
+                        "{group_sel} did not wrap {first_sel}..{last_sel}: {group:?}"
+                    );
+                }
+                let subs = cx.debug_bounds("media-subtitles-group").unwrap();
+                assert!(
+                    subs.size.width < bounds.size.width - px(100.),
+                    "subtitles track stretched awkwardly: {subs:?} in {bounds:?}"
+                );
+            }
             cx.simulate_keystrokes("escape");
             assert!(page.read_with(&cx, |page, _| matches!(page.dialog, AddDialog::Closed)));
         }
@@ -1796,6 +1831,17 @@ mod tests {
             assert!(initial_body.size.width >= px(width - 32.));
             assert!(initial_body.size.height >= px(80.), "{initial_body:?}");
             assert_eq!(cx.debug_bounds("queue-Upload").is_some(), width == 1180.);
+            let filter_track = cx.debug_bounds("downloads-filters").unwrap();
+            let first_filter = cx.debug_bounds("All").unwrap();
+            let last_filter = cx.debug_bounds("Completed").unwrap();
+            assert!(
+                filter_track.left() < first_filter.left()
+                    && last_filter.right() < filter_track.right()
+                    && filter_track.top() < first_filter.top()
+                    && last_filter.bottom() < filter_track.bottom()
+                    && filter_track.right() <= px(width),
+                "downloads filter track at {width}: {filter_track:?}"
+            );
             for group in [
                 &["download-button", "choose-torrent", "toggle-history"][..],
                 &[
@@ -1820,6 +1866,11 @@ mod tests {
                     left = bounds.right();
                 }
             }
+            let toggle_graph = cx.debug_bounds("toggle-graph").unwrap();
+            assert!(
+                px(460.) - toggle_graph.bottom() <= px(10.),
+                "downloads footer has excessive bottom gap at {width}: {toggle_graph:?}"
+            );
             for (sel, confirm) in [
                 (Some(QueueKey::Download("second".into())), None),
                 (Some(QueueKey::Download("live-test".into())), None),

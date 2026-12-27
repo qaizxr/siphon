@@ -783,13 +783,12 @@ impl SettingsPage {
         cx: &mut Context<Self>,
         select: fn(&mut Self, T, &mut Window, &mut Context<Self>),
     ) -> impl IntoElement {
-        div()
+        crate::ui::segment_strip(theme)
             .id(label)
+            .debug_selector(move || format!("settings-group-{label}"))
             .role(gpui::Role::RadioGroup)
             .aria_label(label)
-            .flex()
-            .items_center()
-            .gap(px(8.))
+            .flex_shrink_0()
             .children(choices.map(|(id, text, value)| {
                 let selected = value == current;
                 let seg = crate::ui::segment(id, selected, theme)
@@ -819,56 +818,57 @@ impl SettingsPage {
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .id("settings-tabs")
-            .role(gpui::Role::TabList)
-            .aria_label("Settings")
-            .flex()
-            .flex_shrink_0()
-            .gap(px(8.))
-            .children(
-                SECTIONS
-                    .into_iter()
-                    .map(|(section, label, icon, selector)| {
-                        let active = self.section == section;
-                        let tab = crate::ui::segment(
-                            SharedString::from(format!("settings-tab-{label}")),
-                            active,
-                            theme,
-                        )
-                        .map(Self::pill)
-                        .debug_selector(move || selector.to_owned())
-                        .role(gpui::Role::Tab)
-                        .aria_label(label)
-                        .aria_selected(active)
-                        .flex_1()
-                        .min_w_0()
-                        .px(px(6.))
-                        .gap(px(8.))
-                        .text_size(px(13.))
-                        .when(active, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
-                        .when(show_icons, |el| {
-                            el.child(svg().path(icon).size(px(15.)).flex_shrink_0().text_color(
-                                if active {
-                                    theme.foreground
-                                } else {
-                                    theme.muted_foreground
+        div().flex().flex_shrink_0().child(
+            crate::ui::segment_strip(theme)
+                .id("settings-tabs")
+                .debug_selector(|| "settings-tabs".into())
+                .role(gpui::Role::TabList)
+                .aria_label("Settings")
+                .flex_shrink_0()
+                .max_w_full()
+                .children(
+                    SECTIONS
+                        .into_iter()
+                        .map(|(section, label, icon, selector)| {
+                            let active = self.section == section;
+                            let tab = crate::ui::segment(
+                                SharedString::from(format!("settings-tab-{label}")),
+                                active,
+                                theme,
+                            )
+                            .map(Self::pill)
+                            .debug_selector(move || selector.to_owned())
+                            .role(gpui::Role::Tab)
+                            .aria_label(label)
+                            .aria_selected(active)
+                            .gap(px(6.))
+                            .text_size(px(13.))
+                            .when(active, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+                            .when(show_icons, |el| {
+                                el.child(svg().path(icon).size(px(15.)).flex_shrink_0().text_color(
+                                    if active {
+                                        theme.accent_text
+                                    } else {
+                                        theme.muted_foreground
+                                    },
+                                ))
+                            })
+                            .child(crate::ui::label(label))
+                            .on_click(cx.listener(
+                                move |page, _, _, cx| {
+                                    page.section = section;
+                                    cx.notify();
                                 },
-                            ))
-                        })
-                        .child(crate::ui::label(label))
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            page.section = section;
-                            cx.notify();
-                        }));
-                        crate::ui::animated_segment(
-                            tab,
-                            ("spring-settings-nav", section as usize),
-                            active,
-                            theme,
-                        )
-                    }),
-            )
+                            ));
+                            crate::ui::animated_segment(
+                                tab,
+                                ("spring-settings-nav", section as usize),
+                                active,
+                                theme,
+                            )
+                        }),
+                ),
+        )
     }
 
     fn footer(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1069,12 +1069,33 @@ mod tests {
             SECTIONS.map(|(_, _, _, selector)| cx.debug_bounds(selector).unwrap())
         };
         // Usable space after the title bar and gutters, including 760x520 at 125%.
-        for (width, height) in [(592., 356.), (744., 460.), (1424., 848.)] {
+        for (width, height) in [
+            (592., 356.),
+            (744., 460.),
+            (760., 520.),
+            (1180., 760.),
+            (1424., 848.),
+        ] {
             cx.simulate_resize(gpui::size(px(width), px(height)));
             draw(&mut cx);
             let initial = tab_bounds(&mut cx);
+            let track = cx.debug_bounds("settings-tabs").unwrap();
             let form = cx.debug_bounds("settings-scroll").unwrap();
             assert!(form.left() >= px(16.) && form.right() <= px(width - 16.));
+            assert!(
+                track.left() >= form.left()
+                    && track.right() <= form.right()
+                    && track.bottom() < form.top(),
+                "settings tab track at {width}: {track:?} vs {form:?}"
+            );
+            assert!(track.left() < initial[0].left() && initial[4].right() < track.right());
+            assert!(track.top() < initial[0].top() && initial[0].bottom() < track.bottom());
+            if width >= 1180. {
+                assert!(
+                    track.size.width < form.size.width - px(100.),
+                    "settings tab track stretched awkwardly at {width}: {track:?}"
+                );
+            }
             for pair in initial.windows(2) {
                 assert_eq!(pair[0].top(), pair[1].top());
                 assert!(pair[0].right() < pair[1].left());
@@ -1110,6 +1131,12 @@ mod tests {
         click(&mut cx, "settings-row-Watch clipboard for links");
         assert!(page.read_with(&cx, |page, _| page.is_dirty()));
         click(&mut cx, "settings-downloads");
+        let policy_track = cx.debug_bounds("settings-group-Duplicate files").unwrap();
+        let keep_both = cx.debug_bounds("policy-keep-both").unwrap();
+        let skip = cx.debug_bounds("policy-skip").unwrap();
+        assert!(policy_track.left() < keep_both.left() && skip.right() < policy_track.right());
+        assert!(policy_track.top() < keep_both.top() && skip.bottom() < policy_track.bottom());
+        assert_eq!(keep_both.top(), skip.top());
         click(&mut cx, "policy-skip");
         let form = cx.debug_bounds("settings-scroll").unwrap();
         cx.simulate_event(gpui::ScrollEvent {

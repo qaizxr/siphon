@@ -460,12 +460,9 @@ impl TransferPage {
                             );
                         },
                     ))
-                    .child(crate::ui::segmented_group(
-                        theme,
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
+                    .child(
+                        crate::ui::segment_strip(theme)
+                            .debug_selector(|| "offer-policy-group".into())
                             .child(self.policy_option(
                                 &id,
                                 "Keep both",
@@ -490,7 +487,7 @@ impl TransferPage {
                                 theme,
                                 cx,
                             )),
-                    )),
+                    ),
             )
             .child(
                 div()
