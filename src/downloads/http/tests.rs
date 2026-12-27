@@ -94,6 +94,7 @@ async fn only_matching_etags_reuse_saved_ranges() {
             &state,
             serde_json::to_vec(&ResumeState {
                 etag: Some("\"old\"".into()),
+                origin: None,
                 verified_untagged: false,
                 total: 4,
                 chunk_size: CHUNK_SIZE,
@@ -420,6 +421,7 @@ fn strong_etag_requires_valid_quoted_token() {
 fn valid_completed_chunks_rejects_zero_and_mismatched_chunk_size() {
     let state = ResumeState {
         etag: Some("\"v1\"".into()),
+        origin: None,
         verified_untagged: false,
         total: CHUNK_SIZE,
         chunk_size: 1024,
@@ -441,6 +443,7 @@ fn has_valid_saved_chunks_checks_expected_chunk_size() {
     fs::write(&partial, vec![0u8; CHUNK_SIZE as usize]).unwrap();
     let bad_state = ResumeState {
         etag: Some("\"v1\"".into()),
+        origin: None,
         verified_untagged: false,
         total: CHUNK_SIZE,
         chunk_size: 1024,
@@ -454,6 +457,7 @@ fn has_valid_saved_chunks_checks_expected_chunk_size() {
     ));
     let good_state = ResumeState {
         etag: Some("\"v1\"".into()),
+        origin: None,
         verified_untagged: false,
         total: CHUNK_SIZE,
         chunk_size: CHUNK_SIZE,
@@ -896,6 +900,7 @@ async fn untagged_resume_always_re_verifies_and_rejects_changed_content() {
         &state,
         &ResumeState {
             etag: None,
+            origin: None,
             verified_untagged: true,
             total: total as u64,
             chunk_size: CHUNK_SIZE,
@@ -2223,6 +2228,7 @@ async fn legacy_leach_partial_files_restore_resume_and_clean_up() {
         &legacy_state,
         &ResumeState {
             etag: Some("\"v1\"".into()),
+            origin: None,
             verified_untagged: false,
             total: total as u64,
             chunk_size: CHUNK_SIZE,

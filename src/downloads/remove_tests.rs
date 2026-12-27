@@ -56,6 +56,7 @@ async fn assert_unfinished_partials_cleaned(delete_file: bool) {
         &state,
         serde_json::to_vec(&ResumeState {
             etag: Some("\"v1\"".into()),
+            origin: None,
             verified_untagged: false,
             total: 10,
             chunk_size: CHUNK_SIZE,
