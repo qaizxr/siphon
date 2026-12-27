@@ -192,17 +192,22 @@ pub(super) async fn verify_and_align_checkpoint(
         return Ok(None);
     };
 
-    // Always verify representative chunk bytes against the replacement URL:
-    // strong ETags are only unique per origin and can collide across hosts.
-    verify_chunk_sample(
+    // Always verify every reused chunk byte against the replacement URL:
+    // strong ETags are only unique per origin and can collide across hosts,
+    // so sampled bytes could match even when other content changed.
+    if !http::verify_reused_chunks(
         clients,
         new_url,
         temp_path,
+        probe.etag.as_deref(),
         state.total,
         state.chunk_size,
         &completed,
     )
-    .await?;
+    .await?
+    {
+        return Err("The new link serves different content than what was already downloaded. Existing progress was kept.".into());
+    }
 
     if probe.etag.is_some() && state.etag == probe.etag {
         return Ok(None);
@@ -223,7 +228,7 @@ pub(super) enum ReusableChunks {
         completed: HashSet<u64>,
         allow_untagged: bool,
     },
-    VerifyUntagged(HashSet<u64>),
+    VerifyAll(HashSet<u64>),
 }
 
 pub(super) fn reusable_chunks(
@@ -244,10 +249,8 @@ pub(super) fn reusable_chunks(
             allow_untagged: false,
         };
     }
-    // Never blindly reuse untagged chunks across resumes: always verify
-    // representative bytes against the server so an updated file is never spliced.
-    if etag.is_none() && (state.etag.is_none() || state.verified_untagged) {
-        return ReusableChunks::VerifyUntagged(completed);
-    }
-    ReusableChunks::None
+    // A missing or changed validator cannot establish continuity. Verify every
+    // saved chunk against the source before reusing any range; sampled head/tail
+    // checks can miss same-size changes in unsampled bytes.
+    ReusableChunks::VerifyAll(completed)
 }

@@ -625,6 +625,18 @@ pub(super) fn playlist_owned_folder(
     (!folder.files.is_empty()).then_some(folder)
 }
 
+// Keep fragments for retries after process or output verification failures.
+// Explicit removal waits for the worker and reports cleanup errors itself.
+pub(super) fn finish_staging(item: &DownloadItem, status: DownloadStatus) {
+    if matches!(
+        status,
+        DownloadStatus::Completed | DownloadStatus::Cancelled
+    ) && let Err(err) = discard_owned_partials(item)
+    {
+        log::warn!("{err}");
+    }
+}
+
 pub(super) async fn run(
     manager: &DownloadManager,
     item: &DownloadItem,
@@ -679,28 +691,15 @@ pub(super) async fn run(
         }
     })
     .await;
-    let staging_dir = MediaOptions::staging_dir(item);
-    let legacy_staging_dir = MediaOptions::legacy_staging_dir(item);
     let completed_run = match exec_result {
-        Ok(true) => {
-            let _ = fs::remove_dir_all(&staging_dir);
-            let _ = fs::remove_dir_all(&legacy_staging_dir);
-            Ok(())
-        }
+        Ok(true) => Ok(()),
         Ok(false) => {
-            // Keep staging only on Pause so --continue can resume fragments;
-            // discard partial/truncated mux files on Cancel or Remove.
-            if current_stop(&rx) != StopKind::Pause {
-                let _ = fs::remove_dir_all(&staging_dir);
-                let _ = fs::remove_dir_all(&legacy_staging_dir);
+            if current_stop(&rx) == StopKind::Cancel {
+                finish_staging(item, DownloadStatus::Cancelled);
             }
             return;
         }
-        Err(err) => {
-            let _ = fs::remove_dir_all(&staging_dir);
-            let _ = fs::remove_dir_all(&legacy_staging_dir);
-            Err(err)
-        }
+        Err(err) => Err(err),
     };
     // Only files reported by after_move:FILE were produced by this run; files
     // recovered from EXPECTED below may have existed before the download.
@@ -781,6 +780,19 @@ pub(super) async fn run(
             manager.record_owned_folder(&i.id, owned);
         }
         let success = i.status == DownloadStatus::Completed;
+        finish_staging(item, i.status);
+        if success
+            && !options.playlist
+            && let Some(path) = i.dest_path.as_deref()
+        {
+            let published = published::record_published_output(Path::new(path));
+            let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(task) = tasks.get_mut(&item.id)
+                && task.stop_tx.subscribe().same_channel(&rx)
+            {
+                task.published = published;
+            }
+        }
         prefs::add_history(prefs::HistoryRecord {
             id: i.id,
             kind: "media".into(),

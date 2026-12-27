@@ -31,6 +31,11 @@ fn extracted_task(dir: &tempfile::TempDir, archive: &Path) -> DownloadItem {
 }
 
 fn insert_task(manager: &DownloadManager, item: DownloadItem) {
+    let playlist = item.media.as_ref().is_some_and(|options| options.playlist);
+    let published = (item.status == DownloadStatus::Completed && !playlist)
+        .then_some(item.dest_path.as_deref())
+        .flatten()
+        .and_then(|path| published::PublishedOutput::capture(Path::new(path)).ok());
     manager
         .tasks
         .lock()
@@ -42,6 +47,7 @@ fn insert_task(manager: &DownloadManager, item: DownloadItem) {
                 recovery: None,
                 worker: Arc::default(),
                 publishing: false,
+                published,
                 stop_tx: watch::channel(StopKind::Running).0,
             },
         );

@@ -17,7 +17,7 @@ use crate::prefs;
 use checkpoint::{check_probe_compatibility, has_valid_saved_chunks, verify_and_align_checkpoint};
 use http::{
     active_adapter_ids, build_clients, build_route_clients, download_segmented_live,
-    download_single, probe_download, verify_chunk_sample,
+    download_single, probe_download,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -107,10 +107,17 @@ impl DownloadStatus {
 }
 mod recovery;
 use recovery::Recovery;
+#[cfg(test)]
+mod remove_tests;
 mod worker;
 use worker::{StartMode, spawn_worker};
 #[cfg(test)]
 mod cleanup_tests;
+#[cfg(test)]
+mod output_identity_tests;
+mod published;
+#[cfg(test)]
+mod shutdown_tests;
 mod task;
 struct PreparedUrlUpdate {
     item: DownloadItem,
@@ -123,6 +130,7 @@ struct DownloadTask {
     worker: Arc<tokio::sync::Mutex<()>>,
     item: DownloadItem,
     stop_tx: watch::Sender<StopKind>,
+    published: Option<published::PublishedOutput>,
 }
 
 #[derive(Clone, Default)]
@@ -244,6 +252,7 @@ impl DownloadManager {
                     worker: Arc::default(),
                     publishing: false,
                     stop_tx: watch::channel(StopKind::Pause).0,
+                    published: None,
                     item,
                 },
             );
@@ -318,6 +327,7 @@ impl DownloadManager {
                 recovery: None,
                 worker: Arc::default(),
                 publishing: false,
+                published: None,
                 item: item.clone(),
                 stop_tx,
             },
@@ -469,6 +479,32 @@ impl DownloadManager {
             }
             tasks.remove(id).expect("Download task should exist after worker cleanup; this indicates a data race or bug")
         };
+        // Hidden partials and staging directories are owned by the task and
+        // cannot be resumed once it leaves the list, so discard them for both
+        // removal choices. Visible output is only touched when explicitly
+        // deleting files below.
+        let cleanup = if removed.item.status == DownloadStatus::Completed {
+            Ok(())
+        } else {
+            discard_owned_partials(&removed.item)
+        };
+        if let Err(message) = cleanup.and_then(|()| {
+            if let Some(record) = &removed.recovery {
+                record.clear()?;
+            }
+            Ok(())
+        }) {
+            if removed.item.status != DownloadStatus::Completed {
+                removed.item.status = DownloadStatus::Failed;
+                removed.item.speed_bps = 0;
+            }
+            removed.item.error = Some(message.clone());
+            self.tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_owned(), removed);
+            return Err(message);
+        }
         if delete_file {
             let protected = PathBuf::from(&removed.item.directory);
             let playlist = removed
@@ -477,62 +513,67 @@ impl DownloadManager {
                 .as_ref()
                 .is_some_and(|options| options.playlist);
             if removed.item.status == DownloadStatus::Completed {
-                let paths = [
-                    (removed.item.dest_path.clone(), playlist),
-                    (removed.item.extracted_to.clone(), true),
-                ];
-                for (path, directory_output) in paths {
-                    let Some(path) = path else { continue };
-                    let result =
-                        self.remove_output(id, Path::new(&path), directory_output, &protected);
-                    if let Err(message) = result {
-                        removed.item.error = Some(message.clone());
-                        self.tasks
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(id.to_owned(), removed);
-                        return Err(message);
+                if let Some(dest) = removed.item.dest_path.clone() {
+                    let path = PathBuf::from(&dest);
+                    if playlist {
+                        if let Err(message) = self.remove_output(id, &path, true, &protected) {
+                            removed.item.error = Some(message.clone());
+                            self.tasks
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(id.to_owned(), removed);
+                            return Err(message);
+                        }
+                    } else {
+                        match published::check_published_output(&path, removed.published.as_ref()) {
+                            Ok(false) => {}
+                            Ok(true) => {
+                                if let Err(err) = fs::remove_file(&path)
+                                    && err.kind() != std::io::ErrorKind::NotFound
+                                {
+                                    let message =
+                                        format!("Could not delete {}: {err}", path.display());
+                                    removed.item.error = Some(message.clone());
+                                    self.tasks
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(id.to_owned(), removed);
+                                    return Err(message);
+                                }
+                            }
+                            Err(message) => {
+                                removed.item.error = Some(message.clone());
+                                self.tasks
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(id.to_owned(), removed);
+                                return Err(message);
+                            }
+                        }
                     }
                 }
-            } else if removed.item.media.is_none() {
-                let dir = PathBuf::from(&removed.item.directory);
-                let (new_part, new_state) = partial_paths(&dir, id);
-                let (old_part, old_state) = legacy_partial_paths(&dir, id);
-                for path in [new_part, new_state, old_part, old_state] {
-                    if let Err(err) = fs::remove_file(&path)
-                        && err.kind() != std::io::ErrorKind::NotFound
-                    {
-                        let message = format!("Could not remove {}: {err}", path.display());
-                        removed.item.status = DownloadStatus::Failed;
-                        removed.item.error = Some(message.clone());
-                        removed.item.speed_bps = 0;
-                        self.tasks
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(id.to_owned(), removed);
-                        return Err(message);
-                    }
+                if let Some(extracted) = removed.item.extracted_to.clone()
+                    && let Err(message) =
+                        self.remove_output(id, Path::new(&extracted), true, &protected)
+                {
+                    removed.item.error = Some(message.clone());
+                    self.tasks
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id.to_owned(), removed);
+                    return Err(message);
                 }
-            } else {
-                let staging = MediaOptions::staging_dir(&removed.item);
-                let _ = fs::remove_dir_all(&staging);
-                let legacy_staging = MediaOptions::legacy_staging_dir(&removed.item);
-                let _ = fs::remove_dir_all(&legacy_staging);
-                if let Some(dest) = removed.item.dest_path.as_deref() {
-                    let result = self.remove_output(id, Path::new(dest), playlist, &protected);
-                    if let Err(message) = result {
-                        removed.item.error = Some(message.clone());
-                        self.tasks
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(id.to_owned(), removed);
-                        return Err(message);
-                    }
-                }
+            } else if removed.item.media.is_some()
+                && let Some(dest) = removed.item.dest_path.as_deref()
+                && let Err(message) = self.remove_output(id, Path::new(dest), playlist, &protected)
+            {
+                removed.item.error = Some(message.clone());
+                self.tasks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id.to_owned(), removed);
+                return Err(message);
             }
-        }
-        if let Some(record) = removed.recovery {
-            record.forget();
         }
         self.forget_owned_folders(id);
         Ok(())
@@ -721,6 +762,7 @@ impl DownloadManager {
     /// Pauses active downloads and waits briefly for workers to flush
     /// checkpoints and close file handles before process exit.
     pub async fn shutdown(&self) {
+        const SHUTDOWN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
         let gates: Vec<Arc<tokio::sync::Mutex<()>>> = {
             let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
             let mut gates = Vec::new();
@@ -732,10 +774,42 @@ impl DownloadManager {
             }
             gates
         };
-        for gate in gates {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), gate.lock()).await;
-        }
+        let wait_for_gates = futures_util::future::join_all(gates.iter().map(|gate| gate.lock()));
+        let _ = tokio::time::timeout(SHUTDOWN_DEADLINE, wait_for_gates).await;
     }
+}
+
+fn remove_owned_file(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Could not remove {}: {err}", path.display())),
+    }
+}
+
+fn remove_owned_dir(path: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Could not remove {}: {err}", path.display())),
+    }
+}
+
+fn discard_owned_partials(item: &DownloadItem) -> Result<(), String> {
+    if item.media.is_none() {
+        let dir = PathBuf::from(&item.directory);
+        let (new_part, new_state) = partial_paths(&dir, &item.id);
+        let (old_part, old_state) = legacy_partial_paths(&dir, &item.id);
+        for path in [&new_part, &new_state, &old_part, &old_state] {
+            remove_owned_file(path)?;
+        }
+    } else {
+        let staging = MediaOptions::staging_dir(item);
+        remove_owned_dir(&staging)?;
+        let legacy_staging = MediaOptions::legacy_staging_dir(item);
+        remove_owned_dir(&legacy_staging)?;
+    }
+    Ok(())
 }
 
 fn update_progress(

@@ -239,6 +239,11 @@ async fn run_download(
     partial.disable_cleanup(true);
     let (final_path, skipped) = publish_file(partial, &dir.join(&filename), policy)
         .map_err(|e| format!("Could not finalize download: {e}"))?;
+    let published = if skipped {
+        None
+    } else {
+        published::record_published_output(&final_path)
+    };
     let _ = fs::remove_file(&state_path);
     let _ = fs::remove_file(&new_state);
     let _ = fs::remove_file(&old_state);
@@ -293,6 +298,7 @@ async fn run_download(
             return Ok(());
         }
         task.publishing = false;
+        task.published = published;
         apply_publish_result(
             &mut task.item,
             &final_path,

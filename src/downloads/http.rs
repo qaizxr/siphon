@@ -474,79 +474,53 @@ fn make_client(local_ip: Option<IpAddr>) -> Option<reqwest::Client> {
     builder.build().ok()
 }
 
-/// Checks small bounded slices across completed chunks against the new URL so
-/// mirroring across different or missing ETags never silently mixes two files.
-pub(super) async fn verify_chunk_sample(
+/// Returns false only for a confirmed byte mismatch. Transport or protocol
+/// errors leave the checkpoint intact for a later retry.
+pub(super) async fn verify_reused_chunks(
     clients: &[reqwest::Client],
     url: &str,
     temp_path: &Path,
+    etag: Option<&str>,
     total: u64,
     chunk_size: u64,
     completed: &HashSet<u64>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     use std::io::{Read, Seek, SeekFrom};
 
-    const SAMPLE_BYTES: u64 = 256;
+    const COMPARE_BUF_BYTES: usize = 64 * 1024;
 
     if completed.is_empty() || chunk_size == 0 {
-        return Ok(());
+        return Ok(true);
     }
     let mut indices: Vec<u64> = completed.iter().copied().collect();
     indices.sort_unstable();
-    let mut chosen = vec![indices[0]];
-    let mid = indices[indices.len() / 2];
-    if !chosen.contains(&mid) {
-        chosen.push(mid);
-    }
-    let last = indices[indices.len() - 1];
-    if !chosen.contains(&last) {
-        chosen.push(last);
-    }
-
-    let mut ranges: Vec<(u64, u64)> = Vec::new();
-    for index in chosen {
-        let chunk_start = index * chunk_size;
-        let len = chunk_len(index, total, chunk_size);
-        let sample_len = len.min(SAMPLE_BYTES);
-        if sample_len == 0 {
-            continue;
-        }
-        // Check head and tail of each representative chunk to detect mismatched files.
-        let head = (chunk_start, chunk_start + sample_len - 1);
-        if !ranges.contains(&head) {
-            ranges.push(head);
-        }
-        if len > sample_len {
-            let tail_start = chunk_start + len - sample_len;
-            let tail = (tail_start, tail_start + sample_len - 1);
-            if !ranges.contains(&tail) {
-                ranges.push(tail);
-            }
-        }
-    }
-    if ranges.is_empty() {
-        return Ok(());
-    }
 
     let mut file =
         File::open(temp_path).map_err(|e| format!("Could not read partial file: {e}"))?;
-    for (start, end) in ranges {
-        let sample_len = end - start + 1;
-        let mut local = vec![0u8; sample_len as usize];
-        file.seek(SeekFrom::Start(start))
-            .map_err(|e| format!("Could not read partial file: {e}"))?;
-        file.read_exact(&mut local)
-            .map_err(|e| format!("Could not read partial file: {e}"))?;
+    let mut local = vec![0u8; COMPARE_BUF_BYTES];
+
+    for index in indices {
+        let start = index
+            .checked_mul(chunk_size)
+            .ok_or_else(|| "Saved chunk range overflowed".to_string())?;
+        let len = chunk_len(index, total, chunk_size);
+        if len == 0 {
+            continue;
+        }
+        let end = start + len - 1;
 
         let mut verified = false;
         let mut last_error = String::from("Enable a connected adapter in Networks");
         for client in clients {
-            let response = match client
+            file.seek(SeekFrom::Start(start))
+                .map_err(|e| format!("Could not read partial file: {e}"))?;
+            let mut request = client
                 .get(url)
-                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
-                .send()
-                .await
-            {
+                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"));
+            if let Some(tag) = etag {
+                request = request.header(reqwest::header::IF_RANGE, tag);
+            }
+            let response = match request.send().await {
                 Ok(response) => response,
                 Err(err) => {
                     last_error = format!("Could not reach server: {err}");
@@ -560,6 +534,14 @@ pub(super) async fn verify_chunk_sample(
                 );
                 continue;
             }
+            if let Some(expected) = etag
+                && let Some(actual) = response.headers().get(reqwest::header::ETAG)
+                && actual != expected
+            {
+                return Err(
+                    "The file changed during verification. Existing progress was kept.".into(),
+                );
+            }
             if has_unsupported_encoding(response.headers()) {
                 return Err(
                     "The new link sent a compressed byte range. Existing progress was kept."
@@ -572,7 +554,7 @@ pub(super) async fn verify_chunk_sample(
                         .to_string(),
                 );
             }
-            let mut remote = Vec::with_capacity(sample_len as usize);
+            let mut received = 0u64;
             let mut stream = response.bytes_stream();
             let mut stream_err = None;
             while let Some(chunk) = stream.next().await {
@@ -583,21 +565,29 @@ pub(super) async fn verify_chunk_sample(
                         break;
                     }
                 };
-                if remote.len() + bytes.len() > sample_len as usize {
+                if received + bytes.len() as u64 > len {
                     return Err(
                         "The new link returned more data than requested during verification. Existing progress was kept."
                             .to_string(),
                     );
                 }
-                remote.extend_from_slice(&bytes);
+                for piece in bytes.chunks(COMPARE_BUF_BYTES) {
+                    let local = &mut local[..piece.len()];
+                    file.read_exact(local)
+                        .map_err(|e| format!("Could not read partial file: {e}"))?;
+                    if local != piece {
+                        return Ok(false);
+                    }
+                }
+                received += bytes.len() as u64;
             }
             if let Some(err) = stream_err {
                 last_error = err;
                 continue;
             }
-            if remote.len() != local.len() || remote.as_slice() != local.as_slice() {
+            if received != len {
                 return Err(
-                    "The new link serves different content than what was already downloaded. Existing progress was kept."
+                    "The server returned an incomplete range. Existing progress was kept."
                         .to_string(),
                 );
             }
@@ -608,7 +598,7 @@ pub(super) async fn verify_chunk_sample(
             return Err(last_error);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn write_at_all(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
@@ -1014,22 +1004,23 @@ async fn download_segmented_with_routes(
             completed,
             allow_untagged,
         } => (completed, allow_untagged),
-        ReusableChunks::VerifyUntagged(candidate) => {
-            if !initial_clients.is_empty()
-                && verify_chunk_sample(
-                    &initial_clients,
-                    url,
-                    temp_path,
-                    total,
-                    chunk_size,
-                    &candidate,
-                )
-                .await
-                .is_ok()
-            {
-                (candidate, true)
-            } else {
+        ReusableChunks::VerifyAll(candidate) => {
+            if initial_clients.is_empty() {
                 (HashSet::new(), false)
+            } else {
+                let matches = tokio::select! {
+                    biased;
+                    _ = wait_for_stop(stop_rx.clone()) => return Ok(()),
+                    result = verify_reused_chunks(
+                        &initial_clients, url, temp_path, etag, total, chunk_size, &candidate,
+                    ) => result?,
+                };
+                if matches {
+                    (candidate, etag.is_none())
+                } else {
+                    log::warn!("Saved bytes differ from the source. Restarting from zero.");
+                    (HashSet::new(), false)
+                }
             }
         }
     };
@@ -1044,6 +1035,11 @@ async fn download_segmented_with_routes(
     if completed.is_empty() {
         let _ = fs::remove_file(state_path);
         file.set_len(0).map_err(|e| e.to_string())?;
+        // Restarting discards any unverified saved progress; reset displayed
+        // progress immediately instead of leaving stale bytes visible.
+        update_progress(manager, id, stop_rx, |item| {
+            item.downloaded_bytes = 0;
+        });
     }
     let file = Arc::new(file);
 
