@@ -27,11 +27,10 @@ use gpui_platform::application;
 fn window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        // GPUI removes the native Windows caption in transparent mode.
-        // Keep the OS frame and put navigation at the top of the client area.
+        // Keep the task switcher title but draw navigation in the Windows caption.
         titlebar: Some(TitlebarOptions {
             title: Some("Siphon".into()),
-            appears_transparent: false,
+            appears_transparent: cfg!(windows),
             traffic_light_position: None,
         }),
         window_min_size: Some(size(px(760.), px(520.))),
