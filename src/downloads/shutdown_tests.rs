@@ -42,6 +42,7 @@ fn insert_task(
                 worker,
                 item: test_item(dir, id, status),
                 stop_tx: watch::channel(StopKind::Running).0,
+                published: None,
             },
         );
 }
