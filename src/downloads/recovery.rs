@@ -28,11 +28,22 @@ impl Recovery {
             .map_err(|e| e.to_string())?;
         Ok(record)
     }
+    pub(super) fn clear(&self) -> Result<(), String> {
+        if let Err(err) = fs::remove_file(&self.path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("Could not clear download recovery record: {err}"));
+        }
+        if let Err(err) = fs::remove_file(self.path.with_extension("lock"))
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("Could not remove download recovery lock: {err}");
+        }
+        Ok(())
+    }
     pub(super) fn forget(self) {
-        if let Err(err) = fs::remove_file(&self.path) {
-            log::warn!("Could not clear download recovery record: {err}");
-        } else {
-            let _ = fs::remove_file(self.path.with_extension("lock"));
+        if let Err(err) = self.clear() {
+            log::warn!("{err}");
         }
     }
 }

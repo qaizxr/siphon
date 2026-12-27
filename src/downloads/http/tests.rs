@@ -175,15 +175,16 @@ async fn recovery_excludes_active_instances_and_supports_removal() {
     assert_eq!(manager.list()[0].status, DownloadStatus::Paused);
     manager.cancel("abc").unwrap();
     assert_eq!(manager.list()[0].status, DownloadStatus::Cancelled);
-    // Removing from the list keeps the partial file while forgetting recovery.
+    // Removing from the list discards task-owned partial and recovery data.
     manager.remove("abc", false).await.unwrap();
-    assert!(partial.exists());
+    assert!(!partial.exists());
     assert!(!dir.path().join("abc.json").exists());
 
     // Removing with delete_file removes both partial files and recovery,
     // and keeps the task as Failed if cleanup cannot finish.
     let _record = Recovery::create(dir.path(), &item).unwrap();
     drop(_record);
+    fs::write(&partial, b"data").unwrap();
     let manager = DownloadManager::restore(dir.path());
     manager.cancel("abc").unwrap();
     let blocked = dir.path().join(".siphon-abc.state.json");

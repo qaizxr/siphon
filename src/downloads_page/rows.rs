@@ -733,7 +733,11 @@ impl<'a> QueueRow<'a> {
                                 .text_size(px(12.))
                                 .text_color(theme.muted_foreground)
                                 .child(if confirming {
-                                    "Remove this item?".to_string()
+                                    removal_prompt(match self.source {
+                                        Source::File(item) => Some(item.status),
+                                        Source::Torrent(_) => None,
+                                    })
+                                    .to_string()
                                 } else {
                                     detail
                                 }),
@@ -929,6 +933,26 @@ fn has_editor(source: &Source<'_>, page: &DownloadsPage) -> bool {
                     .is_some_and(|target| target.id == item.id)
         }
     }
+}
+
+fn removal_prompt(status: Option<DownloadStatus>) -> &'static str {
+    match status {
+        None | Some(DownloadStatus::Completed) => "Remove this item?",
+        Some(_) => "Both choices permanently discard partial downloads.",
+    }
+}
+
+#[test]
+fn removal_warns_before_discarding_unfinished_downloads() {
+    use DownloadStatus::*;
+    for status in [Queued, Downloading, Paused, Failed, Cancelled] {
+        assert_eq!(
+            removal_prompt(Some(status)),
+            "Both choices permanently discard partial downloads."
+        );
+    }
+    assert_eq!(removal_prompt(Some(Completed)), "Remove this item?");
+    assert_eq!(removal_prompt(None), "Remove this item?");
 }
 
 fn removal_actions(
