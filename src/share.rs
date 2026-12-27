@@ -100,6 +100,7 @@ struct ShareInner {
     token: String,
     allow_upload: bool,
     files: Vec<ShareFile>,
+    file_identities: HashMap<String, FileIdentity>,
     received_files: Vec<ReceivedShareFile>,
     pending_uploads: HashMap<String, (PendingShareUpload, oneshot::Sender<bool>)>,
     approved_uploads: HashMap<String, ApprovedUpload>,
@@ -119,6 +120,7 @@ impl Default for ShareInner {
             token: random_token(),
             allow_upload: true,
             files: Vec::new(),
+            file_identities: HashMap::new(),
             received_files: Vec::new(),
             pending_uploads: HashMap::new(),
             approved_uploads: HashMap::new(),
@@ -189,6 +191,74 @@ fn encode_rfc5987(name: &str) -> String {
         }
     }
     out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    volume: u64,
+    file_id: [u8; 16],
+}
+
+#[cfg(windows)]
+fn file_identity(
+    file: &impl std::os::windows::io::AsRawHandle,
+    _metadata: &fs::Metadata,
+) -> std::io::Result<FileIdentity> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
+    };
+
+    let handle = file.as_raw_handle();
+    unsafe {
+        let mut info: FILE_ID_INFO = std::mem::zeroed();
+        if GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&mut info as *mut FILE_ID_INFO).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        ) != 0
+        {
+            return Ok(FileIdentity {
+                volume: info.VolumeSerialNumber,
+                file_id: info.FileId.Identifier,
+            });
+        }
+        let mut basic: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        if GetFileInformationByHandle(handle, &mut basic) != 0 {
+            let index = ((basic.nFileIndexHigh as u64) << 32) | basic.nFileIndexLow as u64;
+            let mut file_id = [0u8; 16];
+            file_id[..8].copy_from_slice(&index.to_be_bytes());
+            return Ok(FileIdentity {
+                volume: basic.dwVolumeSerialNumber as u64,
+                file_id,
+            });
+        }
+    }
+    Err(std::io::Error::last_os_error())
+}
+
+#[cfg(unix)]
+fn file_identity(
+    _file: &impl std::os::unix::io::AsRawFd,
+    metadata: &fs::Metadata,
+) -> std::io::Result<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut file_id = [0u8; 16];
+    file_id[..8].copy_from_slice(&metadata.ino().to_be_bytes());
+    Ok(FileIdentity {
+        volume: metadata.dev(),
+        file_id,
+    })
+}
+
+#[cfg(not(any(windows, unix)))]
+fn file_identity<F>(_file: &F, _metadata: &fs::Metadata) -> std::io::Result<FileIdentity> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "file identity is not supported on this platform",
+    ))
 }
 
 struct PartialUpload {
@@ -312,7 +382,10 @@ impl ShareState {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for raw in paths {
             let path = PathBuf::from(&raw);
-            let Ok(meta) = fs::metadata(&path) else {
+            let Ok(file) = fs::File::open(&path) else {
+                continue;
+            };
+            let Ok(meta) = file.metadata() else {
                 continue;
             };
             if !meta.is_file() {
@@ -321,12 +394,17 @@ impl ShareState {
             if guard.files.iter().any(|f| f.path == raw) {
                 continue;
             }
+            let Ok(identity) = file_identity(&file, &meta) else {
+                continue;
+            };
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "file".to_string());
+            let id = random_id();
+            guard.file_identities.insert(id.clone(), identity);
             guard.files.push(ShareFile {
-                id: random_id(),
+                id,
                 name,
                 path: raw,
                 size: meta.len(),
@@ -341,6 +419,7 @@ impl ShareState {
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.files.retain(|f| f.id != id);
+            guard.file_identities.remove(id);
         }
         events::emit("share-updated", ());
         self.status()
@@ -350,6 +429,7 @@ impl ShareState {
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.files.clear();
+            guard.file_identities.clear();
         }
         events::emit("share-updated", ());
         self.status()
@@ -520,6 +600,8 @@ impl ShareState {
 
 mod http;
 mod page;
+#[cfg(test)]
+mod tests;
 mod upload;
 use http::handle_http;
 use page::render_page;
