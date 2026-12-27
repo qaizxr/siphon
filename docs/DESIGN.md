@@ -35,6 +35,7 @@ The sky fill is paired with `primary_foreground`. Use `accent_text` for sky-tone
 | Token | Value / role |
 | --- | --- |
 | `sidebar` | `#000000` — shell, title bar and gutter/window-control surface supplied by the window shell |
+| `control_track` | `#121212` — recessed outer pill track behind segmented controls and section tabs |
 | `background` | `#1C1C1C` — workspace/content background behind panes |
 | `card` | `#242424` — raised card/panel surface |
 | `muted` | `#303030` — filled inputs and quiet secondary controls |
@@ -143,11 +144,10 @@ It exposes `Role::Switch`, an accessible label derived from the id and `aria_tog
 
 ### Segmented controls and choices
 
-- `segment(id, selected, theme)` — `Role::RadioButton`, 32px pill, 6px internal gap and 12px horizontal padding. Selected uses `control_selected` + `accent_text`; unselected uses `muted_foreground`.
+- `segment(id, selected, theme)` — `Role::RadioButton`, 32px pill, 6px internal gap and 12px horizontal padding. Selected uses `control_selected` + `accent_text`; unselected uses `muted_foreground` with `card` hover and `muted` active inside the darker track.
 - `choice_button(...)` — a clickable segment with an accessible label.
 - `animated_segment(...)` — applies the snappy spring color transition to a segment.
-- `segment_strip(theme)` — rounded pill strip on `card` with a 2px gap.
-- `segmented_group(theme, controls)` — wraps options in a `RadioGroup` that can wrap to multiple lines.
+- `segment_strip(theme)` — borderless recessed `rounded_full` pill track on `control_track` (`#121212`) with 3px inner padding and a 2px gap between child pills.
 
 ### Statuses and rows
 

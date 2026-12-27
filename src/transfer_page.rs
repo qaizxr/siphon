@@ -390,11 +390,11 @@ impl TransferPage {
                     )),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
+                crate::ui::segment_strip(theme)
+                    .id("transfer-connections")
+                    .debug_selector(|| "transfer-connections".into())
+                    .role(gpui::Role::TabList)
+                    .aria_label("Connection")
                     .children(CONNECTIONS.into_iter().map(|(option, label, icon)| {
                         let selected = self.connection == option;
                         crate::ui::segment(
@@ -412,8 +412,9 @@ impl TransferPage {
                             page.select_connection(option, cx);
                         }))
                         .child(
-                            row_icon(if selected { "icons/check.svg" } else { icon }, theme)
-                                .size(px(14.)),
+                            row_icon(icon, theme)
+                                .size(px(14.))
+                                .when(selected, |el| el.text_color(theme.accent_text)),
                         )
                         .child(crate::ui::label(label))
                     })),
@@ -754,11 +755,33 @@ mod tests {
         assert_eq!(format_code("abc"), "abc");
 
         cx.simulate_scale_factor_change(1.25);
+        for width in [744., 760., 1180.] {
+            cx.simulate_resize(gpui::size(px(width), px(460.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let device = cx.debug_bounds("local-device").unwrap();
+            let track = cx.debug_bounds("transfer-connections").unwrap();
+            assert_eq!(device.left(), px(16.));
+            assert!(
+                track.left() >= device.right() && track.right() <= px(width - 16.),
+                "connection track at {width}: {track:?}"
+            );
+            let mut prev_right = track.left();
+            for (_, label, _) in CONNECTIONS {
+                let filter = cx.debug_bounds(label).unwrap();
+                assert!(
+                    filter.left() > prev_right
+                        && filter.right() < track.right()
+                        && filter.top() > track.top()
+                        && filter.bottom() < track.bottom(),
+                    "{label} at {width}: {filter:?} in {track:?}"
+                );
+                prev_right = filter.right();
+            }
+        }
         cx.simulate_resize(gpui::size(px(744.), px(460.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
-
         let device = cx.debug_bounds("local-device").unwrap();
-        assert_eq!(device.left(), px(16.));
         for (option, label, _) in CONNECTIONS.into_iter().cycle().skip(1).take(4) {
             let filter = cx.debug_bounds(label).unwrap();
             assert!(filter.left() >= device.right() && filter.right() <= px(728.));

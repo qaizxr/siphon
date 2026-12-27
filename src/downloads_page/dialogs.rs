@@ -78,48 +78,44 @@ impl DownloadsPage {
                 .flex_col()
                 .gap(px(8.))
                 .child(muted("Format".to_string(), 12., theme))
-                .child(segmented_group(
-                    theme,
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(2.))
-                        .children(MEDIA_FORMATS.into_iter().map(|(value, label)| {
-                            choice_button(
-                                format!("media-format-{value}"),
-                                label,
-                                pending.format == value,
-                                theme,
-                                cx,
-                                move |page, cx| {
-                                    if let Some(pending) = page.dialog.media_mut() {
-                                        pending.format = value;
-                                        if !media_qualities(value)
-                                            .iter()
-                                            .any(|(quality, _)| *quality == pending.quality)
-                                        {
-                                            pending.quality = "best";
+                .child(
+                    div().flex().child(
+                        segment_strip(theme)
+                            .debug_selector(|| "media-format-group".into())
+                            .max_w_full()
+                            .children(MEDIA_FORMATS.into_iter().map(|(value, label)| {
+                                choice_button(
+                                    format!("media-format-{value}"),
+                                    label,
+                                    pending.format == value,
+                                    theme,
+                                    cx,
+                                    move |page, cx| {
+                                        if let Some(pending) = page.dialog.media_mut() {
+                                            pending.format = value;
+                                            if !media_qualities(value)
+                                                .iter()
+                                                .any(|(quality, _)| *quality == pending.quality)
+                                            {
+                                                pending.quality = "best";
+                                            }
                                         }
-                                    }
-                                    cx.notify();
-                                },
-                            )
-                            .h(px(32.))
-                        })),
-                ))
+                                        cx.notify();
+                                    },
+                                )
+                                .debug_selector(move || format!("media-format-{value}"))
+                                .h(px(32.))
+                            })),
+                    ),
+                )
                 .child(muted("Quality".to_string(), 12., theme))
-                .child(segmented_group(
-                    theme,
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(2.))
-                        .children(
-                            media_qualities(pending.format)
-                                .iter()
-                                .map(|(value, label)| {
+                .child(
+                    div().flex().child(
+                        segment_strip(theme)
+                            .debug_selector(|| "media-quality-group".into())
+                            .max_w_full()
+                            .children(media_qualities(pending.format).iter().map(
+                                |(value, label)| {
                                     let value = *value;
                                     choice_button(
                                         format!("media-quality-{value}"),
@@ -134,35 +130,37 @@ impl DownloadsPage {
                                             cx.notify();
                                         },
                                     )
+                                    .debug_selector(move || format!("media-quality-{value}"))
                                     .h(px(32.))
-                                }),
-                        ),
-                ))
-                .child(muted("Subtitles".to_string(), 12., theme))
-                .child(segmented_group(
-                    theme,
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(2.))
-                        .children(MEDIA_SUBTITLES.into_iter().map(|(value, label)| {
-                            choice_button(
-                                format!("media-subtitles-{value}"),
-                                label,
-                                pending.subtitles == value,
-                                theme,
-                                cx,
-                                move |page, cx| {
-                                    if let Some(pending) = page.dialog.media_mut() {
-                                        pending.subtitles = value;
-                                    }
-                                    cx.notify();
                                 },
-                            )
-                            .h(px(32.))
-                        })),
-                ))
+                            )),
+                    ),
+                )
+                .child(muted("Subtitles".to_string(), 12., theme))
+                .child(
+                    div().flex().child(
+                        segment_strip(theme)
+                            .debug_selector(|| "media-subtitles-group".into())
+                            .max_w_full()
+                            .children(MEDIA_SUBTITLES.into_iter().map(|(value, label)| {
+                                choice_button(
+                                    format!("media-subtitles-{value}"),
+                                    label,
+                                    pending.subtitles == value,
+                                    theme,
+                                    cx,
+                                    move |page, cx| {
+                                        if let Some(pending) = page.dialog.media_mut() {
+                                            pending.subtitles = value;
+                                        }
+                                        cx.notify();
+                                    },
+                                )
+                                .debug_selector(move || format!("media-subtitles-{value}"))
+                                .h(px(32.))
+                            })),
+                    ),
+                )
                 .child(
                     div()
                         .flex()

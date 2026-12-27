@@ -87,6 +87,7 @@ pub struct Palette {
     pub primary_foreground: Hsla,
     /// High-contrast tone for active text, icons, links, and progress.
     pub accent_text: Hsla,
+    pub control_track: Hsla,
     pub control_selected: Hsla,
     pub control_off: Hsla,
     pub sidebar: Hsla,
@@ -123,6 +124,7 @@ impl Palette {
             primary_active: brand_color([53, 160, 237]),
             primary_foreground: brand_color(crate::brand::PRIMARY_FOREGROUND),
             accent_text: sky,
+            control_track: brand_color([18; 3]),
             control_selected: brand_color([58; 3]),
             control_off: brand_color([128; 3]),
             sidebar: brand_color([0; 3]),
@@ -288,6 +290,8 @@ mod tests {
         assert_eq!(p.primary, brand_color([83, 183, 255]));
         assert_eq!(p.primary_foreground, brand_color([10, 18, 26]));
         assert!(p.primary_active.l < p.primary.l && p.primary.l < p.primary_hover.l);
+        assert!(p.sidebar.l < p.control_track.l);
+        assert!(p.control_track.l < p.background.l);
         assert!(p.background.l < p.card.l);
         assert!(p.card.l < p.muted.l);
         assert!(p.muted.l < p.surface_hover.l);
@@ -312,6 +316,9 @@ mod tests {
             (p.primary_active, p.primary_foreground),
             (p.primary_hover, p.primary_foreground),
             (p.foreground, p.background),
+            (p.foreground, p.control_track),
+            (p.muted_foreground, p.control_track),
+            (p.accent_text, p.control_track),
             (p.foreground, p.card),
             (p.muted_foreground, p.muted),
             (p.muted_foreground, p.accent),
@@ -413,6 +420,7 @@ mod tests {
             ("muted", p.muted),
             ("surface_hover", p.surface_hover),
             ("accent", p.accent),
+            ("control_track", p.control_track),
             ("control_selected", p.control_selected),
             ("control_off", p.control_off),
             ("sidebar_accent", p.sidebar_accent),
