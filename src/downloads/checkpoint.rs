@@ -3,6 +3,8 @@ use super::*;
 pub(super) struct ResumeState {
     pub(super) etag: Option<String>,
     #[serde(default)]
+    pub(super) origin: Option<String>,
+    #[serde(default)]
     pub(super) verified_untagged: bool,
     pub(super) total: u64,
     pub(super) chunk_size: u64,
@@ -43,6 +45,7 @@ pub(super) fn valid_completed_chunks(
 
 fn snapshot(
     etag: Option<&str>,
+    origin: Option<&str>,
     allow_untagged: bool,
     total: u64,
     chunks: &Mutex<HashSet<u64>>,
@@ -54,6 +57,7 @@ fn snapshot(
     }
     Some(ResumeState {
         etag: etag.map(str::to_owned),
+        origin: origin.and_then(http::url_origin),
         verified_untagged: etag.is_none() && allow_untagged,
         total,
         chunk_size: CHUNK_SIZE,
@@ -71,7 +75,7 @@ pub(super) fn save_checkpoint(
     chunks: &Mutex<HashSet<u64>>,
     saved_count: &mut usize,
 ) {
-    let Some(state) = snapshot(etag, allow_untagged, total, chunks, *saved_count) else {
+    let Some(state) = snapshot(etag, None, allow_untagged, total, chunks, *saved_count) else {
         return;
     };
     let save = || -> std::io::Result<()> {
@@ -86,16 +90,18 @@ pub(super) fn save_checkpoint(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn save_checkpoint_async(
     file: &Arc<File>,
     path: &Path,
     etag: Option<&str>,
+    origin: Option<&str>,
     allow_untagged: bool,
     total: u64,
     chunks: &Mutex<HashSet<u64>>,
     saved_count: &mut usize,
 ) {
-    let Some(state) = snapshot(etag, allow_untagged, total, chunks, *saved_count) else {
+    let Some(state) = snapshot(etag, origin, allow_untagged, total, chunks, *saved_count) else {
         return;
     };
     let count = state.completed.len();
@@ -192,30 +198,47 @@ pub(super) async fn verify_and_align_checkpoint(
         return Ok(None);
     };
 
-    // Always verify every reused chunk byte against the replacement URL:
-    // strong ETags are only unique per origin and can collide across hosts,
-    // so sampled bytes could match even when other content changed.
-    if !http::verify_reused_chunks(
-        clients,
-        new_url,
-        temp_path,
-        probe.etag.as_deref(),
-        state.total,
-        state.chunk_size,
-        &completed,
-    )
-    .await?
+    let saved_origin = match state.origin.as_deref() {
+        Some(origin) => http::url_origin(origin),
+        None => http::url_origin(&item.url),
+    };
+    let new_origin = http::url_origin(new_url);
+    let same_origin = saved_origin.is_some() && saved_origin == new_origin;
+    let same_strong_etag =
+        probe.etag.as_deref().is_some_and(http::is_strong_etag) && state.etag == probe.etag;
+
+    // Fast path: same origin + matching strong ETag + matching total size
+    // (the common expired signed-URL refresh case) needs zero byte re-downloads.
+    // Otherwise (different mirror/origin, or changed/missing ETag), verify
+    // saved ranges via full comparison for small payloads or bounded multi-point
+    // sampling for larger payloads.
+    if !(same_origin && same_strong_etag)
+        && !http::verify_reused_chunks(
+            clients,
+            new_url,
+            temp_path,
+            probe.etag.as_deref(),
+            state.total,
+            state.chunk_size,
+            &completed,
+        )
+        .await?
     {
         return Err("The new link serves different content than what was already downloaded. Existing progress was kept.".into());
     }
 
-    if probe.etag.is_some() && state.etag == probe.etag {
+    let next_verified_untagged = probe.etag.is_none();
+    if state.etag == probe.etag
+        && state.origin == new_origin
+        && state.verified_untagged == next_verified_untagged
+    {
         return Ok(None);
     }
 
     Ok(Some(ResumeState {
         etag: probe.etag.clone(),
-        verified_untagged: probe.etag.is_none(),
+        origin: new_origin,
+        verified_untagged: next_verified_untagged,
         ..state
     }))
 }
@@ -228,13 +251,14 @@ pub(super) enum ReusableChunks {
         completed: HashSet<u64>,
         allow_untagged: bool,
     },
-    VerifyAll(HashSet<u64>),
+    Verify(HashSet<u64>),
 }
 
 pub(super) fn reusable_chunks(
     temp_path: &Path,
     state_path: &Path,
     etag: Option<&str>,
+    origin: Option<&str>,
     total: u64,
 ) -> ReusableChunks {
     let Some(SavedChunks { state, completed }) = load(temp_path, state_path, CHUNK_SIZE) else {
@@ -243,14 +267,22 @@ pub(super) fn reusable_chunks(
     if total != state.total {
         return ReusableChunks::None;
     }
-    if etag.is_some() && etag == state.etag.as_deref() {
+    let origin_matches = match state.origin.as_deref() {
+        Some(saved) => {
+            let saved = http::url_origin(saved);
+            let current = origin.and_then(http::url_origin);
+            saved.is_some() && saved == current
+        }
+        None => true,
+    };
+    if origin_matches && etag.is_some_and(http::is_strong_etag) && etag == state.etag.as_deref() {
         return ReusableChunks::Reuse {
             completed,
             allow_untagged: false,
         };
     }
-    // A missing or changed validator cannot establish continuity. Verify every
-    // saved chunk against the source before reusing any range; sampled head/tail
-    // checks can miss same-size changes in unsampled bytes.
-    ReusableChunks::VerifyAll(completed)
+    // A missing, changed, or cross-origin validator cannot establish continuity
+    // on its own; verify saved chunks (bounded sampling for large payloads)
+    // before reusing any range.
+    ReusableChunks::Verify(completed)
 }

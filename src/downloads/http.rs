@@ -182,11 +182,20 @@ pub(super) async fn probe_download(
     Err(last_error)
 }
 
-fn is_strong_etag(value: &str) -> bool {
+pub(super) fn is_strong_etag(value: &str) -> bool {
     value.len() > 2
         && value.starts_with('"')
         && value.ends_with('"')
         && !value[1..value.len() - 1].contains('"')
+}
+
+pub(super) fn url_origin(raw: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let origin = parsed.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
 fn has_unsupported_encoding(headers: &reqwest::header::HeaderMap) -> bool {
@@ -474,6 +483,108 @@ fn make_client(local_ip: Option<IpAddr>) -> Option<reqwest::Client> {
     builder.build().ok()
 }
 
+const FULL_VERIFY_MAX_BYTES: u64 = 1024 * 1024;
+const SAMPLE_BLOCK_BYTES: u64 = 32 * 1024;
+const MAX_SAMPLE_POINTS: usize = 12;
+
+fn build_verification_ranges(
+    completed: &HashSet<u64>,
+    total: u64,
+    chunk_size: u64,
+) -> Result<Vec<(u64, u64)>, String> {
+    if completed.is_empty() || chunk_size == 0 || total == 0 {
+        return Ok(Vec::new());
+    }
+    let mut indices: Vec<u64> = completed.iter().copied().collect();
+    indices.sort_unstable();
+
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    let mut total_saved = 0u64;
+    for index in indices {
+        let start = index
+            .checked_mul(chunk_size)
+            .ok_or_else(|| "Saved chunk range overflowed".to_string())?;
+        let len = chunk_len(index, total, chunk_size);
+        if len == 0 {
+            continue;
+        }
+        let end = start + len - 1;
+        total_saved = total_saved.saturating_add(len);
+        if let Some(last) = spans.last_mut()
+            && last.1.saturating_add(1) == start
+        {
+            last.1 = end;
+        } else {
+            spans.push((start, end));
+        }
+    }
+    if total_saved == 0 {
+        return Ok(Vec::new());
+    }
+    if total_saved <= FULL_VERIFY_MAX_BYTES {
+        return Ok(spans);
+    }
+
+    // Bounded multi-point sampling: head, tail, and evenly spaced interior
+    // windows across the saved byte stream, capped at
+    // MAX_SAMPLE_POINTS * SAMPLE_BLOCK_BYTES (384 KiB).
+    let block_len = SAMPLE_BLOCK_BYTES.min(total_saved);
+    let max_offset = total_saved - block_len;
+    let mut logical_windows: Vec<(u64, u64)> = Vec::with_capacity(MAX_SAMPLE_POINTS);
+    for i in 0..MAX_SAMPLE_POINTS {
+        let start = if MAX_SAMPLE_POINTS <= 1 {
+            0
+        } else {
+            (u128::from(max_offset) * (i as u128) / ((MAX_SAMPLE_POINTS - 1) as u128)) as u64
+        };
+        let end = start + block_len - 1;
+        if let Some(last) = logical_windows.last_mut()
+            && start <= last.1.saturating_add(1)
+        {
+            last.1 = last.1.max(end);
+        } else {
+            logical_windows.push((start, end));
+        }
+    }
+
+    let mut physical: Vec<(u64, u64)> = Vec::new();
+    let mut span_idx = 0usize;
+    let mut span_logical_start = 0u64;
+    for (win_start, win_end) in logical_windows {
+        while span_idx < spans.len() {
+            let (phys_start, phys_end) = spans[span_idx];
+            let span_len = phys_end - phys_start + 1;
+            let span_logical_end = span_logical_start + span_len - 1;
+            if span_logical_end < win_start {
+                span_logical_start += span_len;
+                span_idx += 1;
+                continue;
+            }
+            if span_logical_start > win_end {
+                break;
+            }
+            let overlap_start = win_start.max(span_logical_start);
+            let overlap_end = win_end.min(span_logical_end);
+            let p_start = phys_start + (overlap_start - span_logical_start);
+            let p_end = phys_start + (overlap_end - span_logical_start);
+            if let Some(last) = physical.last_mut()
+                && p_start <= last.1.saturating_add(1)
+            {
+                last.1 = last.1.max(p_end);
+            } else {
+                physical.push((p_start, p_end));
+            }
+            if span_logical_end <= win_end {
+                span_logical_start += span_len;
+                span_idx += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    Ok(physical)
+}
+
 /// Returns false only for a confirmed byte mismatch. Transport or protocol
 /// errors leave the checkpoint intact for a later retry.
 pub(super) async fn verify_reused_chunks(
@@ -489,25 +600,17 @@ pub(super) async fn verify_reused_chunks(
 
     const COMPARE_BUF_BYTES: usize = 64 * 1024;
 
-    if completed.is_empty() || chunk_size == 0 {
+    let ranges = build_verification_ranges(completed, total, chunk_size)?;
+    if ranges.is_empty() {
         return Ok(true);
     }
-    let mut indices: Vec<u64> = completed.iter().copied().collect();
-    indices.sort_unstable();
 
     let mut file =
         File::open(temp_path).map_err(|e| format!("Could not read partial file: {e}"))?;
     let mut local = vec![0u8; COMPARE_BUF_BYTES];
 
-    for index in indices {
-        let start = index
-            .checked_mul(chunk_size)
-            .ok_or_else(|| "Saved chunk range overflowed".to_string())?;
-        let len = chunk_len(index, total, chunk_size);
-        if len == 0 {
-            continue;
-        }
-        let end = start + len - 1;
+    for (start, end) in ranges {
+        let len = end - start + 1;
 
         let mut verified = false;
         let mut last_error = String::from("Enable a connected adapter in Networks");
@@ -998,32 +1101,34 @@ async fn download_segmented_with_routes(
         .map(|route| route.client.clone())
         .collect();
 
-    let (completed, allow_untagged) = match reusable_chunks(temp_path, state_path, etag, total) {
-        ReusableChunks::None => (HashSet::new(), false),
-        ReusableChunks::Reuse {
-            completed,
-            allow_untagged,
-        } => (completed, allow_untagged),
-        ReusableChunks::VerifyAll(candidate) => {
-            if initial_clients.is_empty() {
-                (HashSet::new(), false)
-            } else {
-                let matches = tokio::select! {
-                    biased;
-                    _ = wait_for_stop(stop_rx.clone()) => return Ok(()),
-                    result = verify_reused_chunks(
-                        &initial_clients, url, temp_path, etag, total, chunk_size, &candidate,
-                    ) => result?,
-                };
-                if matches {
-                    (candidate, etag.is_none())
-                } else {
-                    log::warn!("Saved bytes differ from the source. Restarting from zero.");
+    let origin = url_origin(url);
+    let (completed, allow_untagged) =
+        match reusable_chunks(temp_path, state_path, etag, origin.as_deref(), total) {
+            ReusableChunks::None => (HashSet::new(), false),
+            ReusableChunks::Reuse {
+                completed,
+                allow_untagged,
+            } => (completed, allow_untagged),
+            ReusableChunks::Verify(candidate) => {
+                if initial_clients.is_empty() {
                     (HashSet::new(), false)
+                } else {
+                    let matches = tokio::select! {
+                        biased;
+                        _ = wait_for_stop(stop_rx.clone()) => return Ok(()),
+                        result = verify_reused_chunks(
+                            &initial_clients, url, temp_path, etag, total, chunk_size, &candidate,
+                        ) => result?,
+                    };
+                    if matches {
+                        (candidate, etag.is_none())
+                    } else {
+                        log::warn!("Saved bytes differ from the source. Restarting from zero.");
+                        (HashSet::new(), false)
+                    }
                 }
             }
-        }
-    };
+        };
 
     let file = OpenOptions::new()
         .create(true)
@@ -1251,6 +1356,7 @@ async fn download_segmented_with_routes(
                         &file,
                         state_path,
                         etag,
+                        origin.as_deref(),
                         allow_untagged,
                         total,
                         &completed_chunks,
@@ -1292,6 +1398,7 @@ async fn download_segmented_with_routes(
             &file,
             state_path,
             etag,
+            origin.as_deref(),
             allow_untagged,
             total,
             &completed_chunks,
