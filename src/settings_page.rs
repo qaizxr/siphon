@@ -13,8 +13,8 @@ use siphon_core::ytdlp::{self, YtDlpStatus};
 
 use crate::theme::{Palette, palette};
 use crate::ui::{
-    action_button, error_line, format_when, item_list, muted, page_frame, run_async,
-    subscribe_events, toggle, window_action_button,
+    action_button, error_line, format_when, muted, page_frame, run_async, subscribe_events, toggle,
+    window_action_button,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -659,52 +659,36 @@ impl SettingsPage {
         rows: Vec<gpui::AnyElement>,
         theme: &Palette,
     ) -> impl IntoElement {
-        let heading = title.into();
         div()
             .flex()
             .flex_col()
+            .flex_shrink_0()
             .gap(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.))
-                    .px(px(2.))
+                    .gap(px(8.))
                     .child(
-                        div()
-                            .relative()
-                            .top(crate::ui::text_offset())
-                            .text_size(px(14.))
+                        crate::ui::label(title)
+                            .text_size(px(15.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(heading),
+                            .text_color(theme.foreground),
                     )
                     .when_some(trailing, |el, right| el.child(right)),
             )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .overflow_hidden()
-                    .child(item_list(theme, rows)),
-            )
+            .children(rows)
     }
 
-    fn setting_row(
-        title: &'static str,
-        description: Option<String>,
-        control: impl IntoElement,
-        theme: &Palette,
-    ) -> gpui::AnyElement {
+    fn row(title: &'static str, description: Option<String>, theme: &Palette) -> gpui::Div {
         div()
+            .debug_selector(move || format!("settings-row-{title}"))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(16.))
-            .min_h(px(52.))
-            .px(px(2.))
-            .py(px(11.))
+            .min_h(px(36.))
             .child(
                 div()
                     .flex()
@@ -713,13 +697,10 @@ impl SettingsPage {
                     .flex_col()
                     .gap(px(2.))
                     .child(
-                        div()
-                            .relative()
-                            .top(crate::ui::text_offset())
+                        crate::ui::label(title)
                             .text_size(px(13.))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.foreground)
-                            .child(title),
+                            .text_color(theme.foreground),
                     )
                     .when_some(description, |el, desc| {
                         el.child(
@@ -731,6 +712,15 @@ impl SettingsPage {
                         )
                     }),
             )
+    }
+
+    fn setting_row(
+        title: &'static str,
+        description: Option<String>,
+        control: impl IntoElement,
+        theme: &Palette,
+    ) -> gpui::AnyElement {
+        Self::row(title, description, theme)
             .child(div().flex_shrink_0().child(control))
             .into_any_element()
     }
@@ -749,43 +739,17 @@ impl SettingsPage {
             page.saved_message = None;
             cx.notify();
         };
-        div()
+        Self::row(title, description.map(str::to_owned), theme)
             .id(SharedString::from(format!("setting-row-{title}")))
+            .role(gpui::Role::Switch)
+            .aria_label(title)
+            .aria_toggled(checked.into())
+            .tab_index(0)
             .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(16.))
-            .min_h(px(48.))
-            .px(px(2.))
-            .py(px(11.))
+            .rounded(px(8.))
             .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
+            .focus_visible(|style| style.border_1().border_color(theme.ring))
             .on_click(cx.listener(move |page, _, _, cx| change(page, cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .relative()
-                            .top(crate::ui::text_offset())
-                            .text_size(px(13.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.foreground)
-                            .child(title),
-                    )
-                    .when_some(description, |el, desc| {
-                        el.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.muted_foreground)
-                                .child(desc),
-                        )
-                    }),
-            )
             .child(
                 div()
                     .id(SharedString::from(format!("setting-toggle-wrap-{title}")))
@@ -802,199 +766,245 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    fn option_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        selected: bool,
-        theme: &Palette,
-        cx: &mut Context<Self>,
-        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> impl IntoElement {
-        let seg = crate::ui::segment(id, selected, theme)
-            .on_click(cx.listener(move |page, _, window, cx| {
-                action(page, window, cx);
-                page.saved_message = None;
-                cx.notify();
-            }))
-            .child(crate::ui::label(label));
-        crate::ui::animated_segment(
-            seg,
-            SharedString::from(format!("spring-{id}")),
-            selected,
-            theme,
-        )
+    fn pill(control: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+        control
+            .h(px(32.))
+            .rounded_full()
+            .tab_index(0)
+            .focus_visible(|style| style.border_1().border_color(palette().ring))
     }
 
-    fn sidebar(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let version = env!("CARGO_PKG_VERSION");
+    fn options<T: Copy + PartialEq + 'static>(
+        &self,
+        label: &'static str,
+        choices: [(&'static str, &'static str, T); 3],
+        current: T,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+        select: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+    ) -> impl IntoElement {
+        div()
+            .id(label)
+            .role(gpui::Role::RadioGroup)
+            .aria_label(label)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .children(choices.map(|(id, text, value)| {
+                let selected = value == current;
+                let seg = crate::ui::segment(id, selected, theme)
+                    .map(Self::pill)
+                    .role(gpui::Role::RadioButton)
+                    .aria_label(text)
+                    .aria_toggled(selected.into())
+                    .debug_selector(move || id.to_owned())
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        select(page, value, window, cx);
+                        page.saved_message = None;
+                        cx.notify();
+                    }))
+                    .child(crate::ui::label(text));
+                crate::ui::animated_segment(
+                    seg,
+                    SharedString::from(format!("spring-{id}")),
+                    selected,
+                    theme,
+                )
+            }))
+    }
 
-        crate::ui::sidebar_shell(theme)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .gap(px(2.))
-                    .p(px(12.))
-                    .child(crate::ui::sidebar_heading("Preferences", theme))
-                    .children(
-                        SECTIONS
-                            .into_iter()
-                            .map(|(section, label, icon, selector)| {
-                                let active = self.section == section;
-                                crate::ui::sidebar_nav_row(
-                                    SharedString::from(format!("settings-tab-{label}")),
-                                    ("spring-settings-nav", section as usize),
-                                    Some(icon),
-                                    label,
-                                    None,
-                                    active,
-                                    false,
-                                    theme,
-                                    cx.listener(move |page, _, _, cx| {
-                                        if page.section != section {
-                                            page.section = section;
-                                            cx.notify();
-                                        }
-                                    }),
-                                    Some(selector),
-                                )
-                            }),
-                    ),
+    fn section_tabs(
+        &self,
+        show_icons: bool,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("settings-tabs")
+            .role(gpui::Role::TabList)
+            .aria_label("Settings")
+            .flex()
+            .flex_shrink_0()
+            .gap(px(8.))
+            .children(
+                SECTIONS
+                    .into_iter()
+                    .map(|(section, label, icon, selector)| {
+                        let active = self.section == section;
+                        let tab = crate::ui::segment(
+                            SharedString::from(format!("settings-tab-{label}")),
+                            active,
+                            theme,
+                        )
+                        .map(Self::pill)
+                        .debug_selector(move || selector.to_owned())
+                        .role(gpui::Role::Tab)
+                        .aria_label(label)
+                        .aria_selected(active)
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(6.))
+                        .gap(px(8.))
+                        .text_size(px(13.))
+                        .when(active, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+                        .when(show_icons, |el| {
+                            el.child(svg().path(icon).size(px(15.)).flex_shrink_0().text_color(
+                                if active {
+                                    theme.foreground
+                                } else {
+                                    theme.muted_foreground
+                                },
+                            ))
+                        })
+                        .child(crate::ui::label(label))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.section = section;
+                            cx.notify();
+                        }));
+                        crate::ui::animated_segment(
+                            tab,
+                            ("spring-settings-nav", section as usize),
+                            active,
+                            theme,
+                        )
+                    }),
             )
+    }
+
+    fn footer(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let dirty = self.is_dirty();
+        div()
+            .debug_selector(|| "settings-save-bar".into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(32.))
+            .text_size(px(12.))
             .child(
-                crate::ui::sidebar_footer(theme)
-                    .text_size(px(12.))
-                    .text_color(theme.muted_foreground)
-                    .child(crate::ui::label(format!("Siphon Desktop {version}"))),
+                crate::ui::label(concat!("Siphon Desktop ", env!("CARGO_PKG_VERSION")))
+                    .debug_selector(|| "settings-version".into())
+                    .text_color(theme.muted_foreground),
+            )
+            .child(div().flex_1())
+            .when(dirty, |el| {
+                el.child(
+                    div()
+                        .id("settings-unsaved")
+                        .role(gpui::Role::Status)
+                        .text_color(theme.warning)
+                        .child(crate::ui::label("Unsaved changes")),
+                )
+                .child(
+                    window_action_button(
+                        "discard-settings",
+                        "Discard",
+                        false,
+                        theme,
+                        cx,
+                        Self::discard,
+                    )
+                    .map(Self::pill)
+                    .debug_selector(|| "discard-settings".into()),
+                )
+                .child(
+                    window_action_button(
+                        "save-settings",
+                        "Save changes",
+                        true,
+                        theme,
+                        cx,
+                        Self::save,
+                    )
+                    .map(Self::pill)
+                    .debug_selector(|| "save-settings".into()),
+                )
+            })
+            .when_some(
+                self.saved_message
+                    .clone()
+                    .filter(|_| !dirty && self.error.is_none()),
+                |el, msg| {
+                    el.child(
+                        div()
+                            .id("settings-saved")
+                            .role(gpui::Role::Status)
+                            .debug_selector(|| "settings-saved".into())
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_color(theme.success)
+                            .child(
+                                svg()
+                                    .path("icons/check.svg")
+                                    .size(px(14.))
+                                    .text_color(theme.success),
+                            )
+                            .child(crate::ui::label(msg)),
+                    )
+                },
             )
     }
 }
 mod updates;
 mod views;
+
 impl Render for SettingsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = palette();
-        let dirty = self.is_dirty();
+        let section = match self.section {
+            Section::General => self.general_section(theme, cx).into_any_element(),
+            Section::Downloads => self.downloads_section(theme, cx).into_any_element(),
+            Section::Torrents => self.torrents_section(theme, cx).into_any_element(),
+            Section::Transfers => self.transfers_section(theme, cx).into_any_element(),
+            Section::Advanced => self.advanced_section(theme, cx).into_any_element(),
+        };
 
         div()
             .flex()
-            .flex_row()
+            .justify_center()
             .size_full()
             .min_h_0()
+            .p(px(16.))
             .bg(theme.background)
             .text_color(theme.foreground)
             .text_size(px(13.))
-            .child(self.sidebar(theme, cx))
             .child(
                 div()
+                    .tab_group()
                     .flex()
                     .flex_col()
-                    .flex_1()
+                    .w_full()
+                    .max_w(px(880.))
                     .min_w_0()
                     .min_h_0()
+                    .gap(px(16.))
+                    .child(self.section_tabs(window.viewport_size().width >= px(700.), theme, cx))
                     .child(
                         page_frame("settings-scroll", theme)
-                            .px(px(28.))
-                            .py(px(22.))
-                            .gap(px(0.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .w_full()
-                                    .max_w(px(740.))
-                                    .gap(px(18.))
-                                    .when_some(self.error.clone(), |el, error| {
-                                        el.child(error_line(error, theme))
-                                    })
-                                    .child(crate::ui::fade_in_view(
-                                        ("settings-section", self.section as usize),
-                                        div().child(match self.section {
-                                            Section::General => {
-                                                self.general_section(theme, cx).into_any_element()
-                                            }
-                                            Section::Downloads => {
-                                                self.downloads_section(theme, cx).into_any_element()
-                                            }
-                                            Section::Torrents => {
-                                                self.torrents_section(theme, cx).into_any_element()
-                                            }
-                                            Section::Transfers => {
-                                                self.transfers_section(theme, cx).into_any_element()
-                                            }
-                                            Section::Advanced => {
-                                                self.advanced_section(theme, cx).into_any_element()
-                                            }
-                                        }),
-                                    )),
-                            ),
+                            .role(gpui::Role::TabPanel)
+                            .aria_label(SECTIONS[self.section as usize].1)
+                            .debug_selector(|| "settings-scroll".into())
+                            .p(px(0.))
+                            .child(crate::ui::fade_in_view(
+                                ("settings-section", self.section as usize),
+                                div().flex_shrink_0().child(section),
+                            )),
                     )
-                    .when(dirty || self.saved_message.is_some(), |el| {
+                    .when_some(self.error.clone(), |el, message| {
                         el.child(
                             div()
-                                .debug_selector(|| "settings-save-bar".to_owned())
-                                .flex()
-                                .items_center()
-                                .justify_between()
+                                .id("settings-error")
+                                .debug_selector(|| "settings-error".into())
+                                .role(gpui::Role::Alert)
                                 .flex_shrink_0()
-                                .h(px(52.))
-                                .px(px(28.))
-                                .bg(theme.card)
-                                .border_t_1()
-                                .border_color(theme.border)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(7.))
-                                        .text_size(px(12.))
-                                        .when(dirty, |el| {
-                                            el.font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(theme.warning)
-                                                .child(crate::ui::label("Unsaved changes"))
-                                        })
-                                        .when(!dirty, |el| {
-                                            el.when_some(self.saved_message.clone(), |el, msg| {
-                                                el.gap(px(6.))
-                                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                                    .text_color(theme.success)
-                                                    .child(
-                                                        svg()
-                                                            .path("icons/check.svg")
-                                                            .size(px(13.))
-                                                            .text_color(theme.success),
-                                                    )
-                                                    .child(crate::ui::label(msg.to_string()))
-                                            })
-                                        }),
-                                )
-                                .child(div().flex().items_center().h(px(29.)).gap(px(8.)).when(
-                                    dirty,
-                                    |el| {
-                                        el.child(window_action_button(
-                                            "discard-settings",
-                                            "Discard",
-                                            false,
-                                            theme,
-                                            cx,
-                                            |page, window, cx| page.discard(window, cx),
-                                        ))
-                                        .child(
-                                            window_action_button(
-                                                "save-settings",
-                                                "Save changes",
-                                                true,
-                                                theme,
-                                                cx,
-                                                |page, window, cx| page.save(window, cx),
-                                            ),
-                                        )
-                                    },
-                                )),
+                                .max_h(px(60.))
+                                .overflow_y_scroll()
+                                .text_color(theme.destructive)
+                                .child(message),
                         )
-                    }),
+                    })
+                    .child(self.footer(theme, cx)),
             )
     }
 }
@@ -1021,8 +1031,7 @@ mod tests {
         assert!(parse_limit("abc", SpeedUnit::Mb).is_err());
     }
 
-    #[gpui::test]
-    async fn renders_every_section(cx: &mut TestAppContext) {
+    async fn settings_window(cx: &mut TestAppContext) -> (Entity<SettingsPage>, VisualTestContext) {
         let window = cx
             .update(|cx| {
                 gpui_component::init(cx);
@@ -1040,24 +1049,117 @@ mod tests {
             .unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         let page = window.root(&mut cx).unwrap();
+        (page, cx)
+    }
 
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        draw(cx);
+    }
+
+    #[gpui::test]
+    async fn section_tabs_stay_in_one_row_above_the_form(cx: &mut TestAppContext) {
+        let (page, mut cx) = settings_window(cx).await;
         let tab_bounds = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| window.draw(cx).clear(cx));
             SECTIONS.map(|(_, _, _, selector)| cx.debug_bounds(selector).unwrap())
         };
-        let initial = tab_bounds(&mut cx);
-        for section in [
-            Section::General,
-            Section::Downloads,
-            Section::Torrents,
-            Section::Transfers,
-            Section::Advanced,
-        ] {
-            page.update_in(&mut cx, |page, _window, cx| {
-                page.section = section;
-                cx.notify();
-            });
-            assert_eq!(tab_bounds(&mut cx), initial, "settings tabs shifted");
+        // Usable space after the title bar and gutters, including 760x520 at 125%.
+        for (width, height) in [(592., 356.), (744., 460.), (1424., 848.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            draw(&mut cx);
+            let initial = tab_bounds(&mut cx);
+            let form = cx.debug_bounds("settings-scroll").unwrap();
+            assert!(form.left() >= px(16.) && form.right() <= px(width - 16.));
+            for pair in initial.windows(2) {
+                assert_eq!(pair[0].top(), pair[1].top());
+                assert!(pair[0].right() < pair[1].left());
+            }
+            for (section, _, _, selector) in SECTIONS {
+                click(&mut cx, selector);
+                assert!(page.read_with(&cx, |page, _| page.section == section));
+                assert_eq!(tab_bounds(&mut cx), initial, "settings tabs shifted");
+                let tab = cx.debug_bounds(selector).unwrap();
+                assert_eq!(tab.size.height, px(32.));
+                assert!(tab.left() >= form.left() && tab.right() <= form.right());
+                assert!(tab.bottom() < form.top());
+                let version = cx.debug_bounds("settings-version").unwrap();
+                assert!(version.top() > form.bottom() && version.bottom() <= px(height));
+            }
         }
+    }
+
+    #[gpui::test]
+    async fn edits_survive_navigation_and_save_errors_stay_visible(cx: &mut TestAppContext) {
+        let (page, mut cx) = settings_window(cx).await;
+        cx.simulate_resize(gpui::size(px(592.), px(356.)));
+        draw(&mut cx);
+        let version = cx.debug_bounds("settings-version").unwrap();
+        assert!(cx.debug_bounds("save-settings").is_none());
+        let form = cx.debug_bounds("settings-scroll").unwrap();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: form.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-500.))),
+            ..Default::default()
+        });
+        draw(&mut cx);
+        click(&mut cx, "settings-row-Watch clipboard for links");
+        assert!(page.read_with(&cx, |page, _| page.is_dirty()));
+        click(&mut cx, "settings-downloads");
+        click(&mut cx, "policy-skip");
+        let form = cx.debug_bounds("settings-scroll").unwrap();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: form.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-500.))),
+            ..Default::default()
+        });
+        draw(&mut cx);
+        let unit = cx.debug_bounds("speed-unit-gb").unwrap();
+        assert!(unit.right() <= form.right() && unit.bottom() <= form.bottom());
+        click(&mut cx, "speed-unit-gb");
+        click(&mut cx, "settings-advanced");
+        page.update_in(&mut cx, |page, window, cx| {
+            assert_ne!(page.draft.clipboard_watcher, page.saved.clipboard_watcher);
+            assert_eq!(page.draft.conflict_policy, ConflictPolicy::Skip);
+            assert_eq!(page.speed_unit, SpeedUnit::Gb);
+            page.port.update(cx, |input, cx| {
+                input.set_value("80", window, cx);
+                cx.emit(InputEvent::Change);
+            });
+        });
+        draw(&mut cx);
+        assert!(page.read_with(&cx, |page, _| page.port_text == "80"));
+        click(&mut cx, "save-settings");
+        let error = cx.debug_bounds("settings-error").unwrap();
+        let save = cx.debug_bounds("save-settings").unwrap();
+        let discard = cx.debug_bounds("discard-settings").unwrap();
+        assert!(error.bottom() < save.top() && save.bottom() <= px(356.));
+        assert!(version.right() < discard.left() && discard.right() < save.left());
+        assert!(save.right() <= px(592. - 16.));
+        click(&mut cx, "discard-settings");
+        assert!(!page.read_with(&cx, |page, _| page.is_dirty()));
+        assert!(cx.debug_bounds("save-settings").is_none());
+        assert!(cx.debug_bounds("settings-error").is_none());
+        assert_eq!(cx.debug_bounds("settings-version").unwrap(), version);
+    }
+
+    #[gpui::test]
+    async fn section_tabs_accept_keyboard_activation(cx: &mut TestAppContext) {
+        let (page, mut cx) = settings_window(cx).await;
+        draw(&mut cx);
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.focus_next(cx);
+        });
+        draw(&mut cx);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert!(page.read_with(&cx, |page, _| page.section == Section::Downloads));
     }
 }

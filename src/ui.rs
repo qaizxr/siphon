@@ -190,47 +190,6 @@ pub fn text_input(input: Input, theme: &Palette) -> Input {
     input.bg(theme.muted).rounded_full().h(px(CONTROL_HEIGHT))
 }
 
-/// Consistent page header with strong title hierarchy and optional subtitle + trailing actions.
-pub fn page_header(
-    title: &'static str,
-    subtitle: Option<&'static str>,
-    trailing: Option<gpui::AnyElement>,
-    theme: &Palette,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(CONTROL_GAP))
-        .flex_shrink_0()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .flex_1()
-                .min_w(px(160.))
-                .child(
-                    div()
-                        .text_size(px(18.))
-                        .line_height(px(22.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child(title),
-                )
-                .when_some(subtitle, |el, sub| {
-                    el.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .child(sub),
-                    )
-                }),
-        )
-        .when_some(trailing, |el, right| el.child(right))
-}
-
 /// Inline state for list rows. Keep the wording legible without relying on color.
 pub fn status_text(text: impl Into<SharedString>, color: Hsla) -> gpui::Div {
     div()

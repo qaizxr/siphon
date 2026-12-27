@@ -9,8 +9,7 @@ impl SettingsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(18.))
-            .child(crate::ui::page_header("General", None, None, theme))
+            .gap(px(16.))
             .child(Self::group(
                 "Application",
                 None,
@@ -19,7 +18,7 @@ impl SettingsPage {
                     Self::setting_row(
                         "Device name",
                         None,
-                        crate::ui::text_input(Input::new(&self.device_name), theme).w(px(230.)),
+                        Self::input(&self.device_name, 230., theme),
                         theme,
                     ),
                     self.toggle_setting_row(
@@ -58,6 +57,13 @@ impl SettingsPage {
             ))
     }
 
+    fn input(state: &Entity<InputState>, width: f32, theme: &Palette) -> Input {
+        crate::ui::text_input(Input::new(state), theme)
+            .h(px(32.))
+            .rounded_full()
+            .w(px(width))
+    }
+
     pub(super) fn downloads_section(
         &self,
         theme: &Palette,
@@ -67,8 +73,7 @@ impl SettingsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(18.))
-            .child(crate::ui::page_header("Downloads", None, None, theme))
+            .gap(px(16.))
             .child(Self::group(
                 "Storage",
                 None,
@@ -96,46 +101,24 @@ impl SettingsPage {
                                     },
                                 );
                             },
-                        ),
+                        )
+                        .map(Self::pill),
                         theme,
                     ),
                     Self::setting_row(
                         "Duplicate files",
                         None,
-                        crate::ui::segmented_group(
+                        self.options(
+                            "Duplicate files",
+                            [
+                                ("policy-keep-both", "Keep both", ConflictPolicy::KeepBoth),
+                                ("policy-replace", "Replace", ConflictPolicy::Replace),
+                                ("policy-skip", "Skip", ConflictPolicy::Skip),
+                            ],
+                            self.draft.conflict_policy,
                             theme,
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.))
-                                .child(self.option_button(
-                                    "policy-keep-both",
-                                    "Keep both",
-                                    self.draft.conflict_policy == ConflictPolicy::KeepBoth,
-                                    theme,
-                                    cx,
-                                    |page, _, _| {
-                                        page.draft.conflict_policy = ConflictPolicy::KeepBoth
-                                    },
-                                ))
-                                .child(self.option_button(
-                                    "policy-replace",
-                                    "Replace",
-                                    self.draft.conflict_policy == ConflictPolicy::Replace,
-                                    theme,
-                                    cx,
-                                    |page, _, _| {
-                                        page.draft.conflict_policy = ConflictPolicy::Replace
-                                    },
-                                ))
-                                .child(self.option_button(
-                                    "policy-skip",
-                                    "Skip",
-                                    self.draft.conflict_policy == ConflictPolicy::Skip,
-                                    theme,
-                                    cx,
-                                    |page, _, _| page.draft.conflict_policy = ConflictPolicy::Skip,
-                                )),
+                            cx,
+                            |page, policy, _, _| page.draft.conflict_policy = policy,
                         ),
                         theme,
                     ),
@@ -167,13 +150,14 @@ impl SettingsPage {
                                 window
                                     .dispatch_action(Box::new(crate::shell::NavigateNetworks), cx);
                             },
-                        ),
+                        )
+                        .map(Self::pill),
                         theme,
                     ),
                     Self::setting_row(
                         "Max simultaneous downloads",
                         Some("0 = unlimited".into()),
-                        crate::ui::text_input(Input::new(&self.max_concurrent), theme).w(px(88.)),
+                        Self::input(&self.max_concurrent, 88., theme),
                         theme,
                     ),
                     Self::setting_row(
@@ -183,46 +167,18 @@ impl SettingsPage {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(
-                                crate::ui::text_input(Input::new(&self.speed_limit), theme)
-                                    .w(px(88.)),
-                            )
-                            .child(crate::ui::segmented_group(
+                            .child(Self::input(&self.speed_limit, 88., theme))
+                            .child(self.options(
+                                "Download speed unit",
+                                [
+                                    ("speed-unit-kb", "KB/s", SpeedUnit::Kb),
+                                    ("speed-unit-mb", "MB/s", SpeedUnit::Mb),
+                                    ("speed-unit-gb", "GB/s", SpeedUnit::Gb),
+                                ],
+                                self.speed_unit,
                                 theme,
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(2.))
-                                    .child(self.option_button(
-                                        "speed-unit-kb",
-                                        "KB/s",
-                                        self.speed_unit == SpeedUnit::Kb,
-                                        theme,
-                                        cx,
-                                        |page, window, cx| {
-                                            page.set_speed_unit(SpeedUnit::Kb, window, cx)
-                                        },
-                                    ))
-                                    .child(self.option_button(
-                                        "speed-unit-mb",
-                                        "MB/s",
-                                        self.speed_unit == SpeedUnit::Mb,
-                                        theme,
-                                        cx,
-                                        |page, window, cx| {
-                                            page.set_speed_unit(SpeedUnit::Mb, window, cx)
-                                        },
-                                    ))
-                                    .child(self.option_button(
-                                        "speed-unit-gb",
-                                        "GB/s",
-                                        self.speed_unit == SpeedUnit::Gb,
-                                        theme,
-                                        cx,
-                                        |page, window, cx| {
-                                            page.set_speed_unit(SpeedUnit::Gb, window, cx)
-                                        },
-                                    )),
+                                cx,
+                                Self::set_speed_unit,
                             )),
                         theme,
                     ),
@@ -236,84 +192,51 @@ impl SettingsPage {
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(18.))
-            .child(crate::ui::page_header("Torrents", None, None, theme))
-            .child(Self::group(
-                "Seeding & limits",
-                None,
-                vec![
-                    Self::setting_row(
-                        "Upload speed limit",
-                        Some("0 = unlimited".into()),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                crate::ui::text_input(Input::new(&self.upload_limit), theme)
-                                    .w(px(88.)),
-                            )
-                            .child(crate::ui::segmented_group(
-                                theme,
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(2.))
-                                    .child(self.option_button(
-                                        "upload-unit-kb",
-                                        "KB/s",
-                                        self.upload_unit == SpeedUnit::Kb,
-                                        theme,
-                                        cx,
-                                        |page, window, cx| {
-                                            page.set_upload_unit(SpeedUnit::Kb, window, cx)
-                                        },
-                                    ))
-                                    .child(self.option_button(
-                                        "upload-unit-mb",
-                                        "MB/s",
-                                        self.upload_unit == SpeedUnit::Mb,
-                                        theme,
-                                        cx,
-                                        |page, window, cx| {
-                                            page.set_upload_unit(SpeedUnit::Mb, window, cx)
-                                        },
-                                    ))
-                                    .child(self.option_button(
-                                        "upload-unit-gb",
-                                        "GB/s",
-                                        self.upload_unit == SpeedUnit::Gb,
-                                        theme,
-                                        cx,
-                                        |page, window, cx| {
-                                            page.set_upload_unit(SpeedUnit::Gb, window, cx)
-                                        },
-                                    )),
-                            )),
-                        theme,
-                    ),
-                    self.toggle_setting_row(
-                        "Don't seed torrents",
-                        None,
-                        self.draft.dont_seed_torrents,
-                        theme,
-                        cx,
-                        |prefs, value| prefs.dont_seed_torrents = value,
-                    ),
-                    self.toggle_setting_row(
-                        "Remove torrent after completion",
-                        Some("Keeps downloaded files on disk."),
-                        self.draft.remove_completed_torrents,
-                        theme,
-                        cx,
-                        |prefs, value| prefs.remove_completed_torrents = value,
-                    ),
-                ],
-                theme,
-            ))
+        Self::group(
+            "Seeding & limits",
+            None,
+            vec![
+                Self::setting_row(
+                    "Upload speed limit",
+                    Some("0 = unlimited".into()),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(Self::input(&self.upload_limit, 88., theme))
+                        .child(self.options(
+                            "Upload speed unit",
+                            [
+                                ("upload-unit-kb", "KB/s", SpeedUnit::Kb),
+                                ("upload-unit-mb", "MB/s", SpeedUnit::Mb),
+                                ("upload-unit-gb", "GB/s", SpeedUnit::Gb),
+                            ],
+                            self.upload_unit,
+                            theme,
+                            cx,
+                            Self::set_upload_unit,
+                        )),
+                    theme,
+                ),
+                self.toggle_setting_row(
+                    "Don't seed torrents",
+                    None,
+                    self.draft.dont_seed_torrents,
+                    theme,
+                    cx,
+                    |prefs, value| prefs.dont_seed_torrents = value,
+                ),
+                self.toggle_setting_row(
+                    "Remove torrent after completion",
+                    Some("Keeps downloaded files on disk."),
+                    self.draft.remove_completed_torrents,
+                    theme,
+                    cx,
+                    |prefs, value| prefs.remove_completed_torrents = value,
+                ),
+            ],
+            theme,
+        )
     }
 
     pub(super) fn transfers_section(
@@ -325,8 +248,7 @@ impl SettingsPage {
         let peer_rows: Vec<gpui::AnyElement> = if trusted.is_empty() {
             vec![
                 div()
-                    .px(px(14.))
-                    .py(px(14.))
+                    .py(px(8.))
                     .text_size(px(12.))
                     .text_color(theme.muted_foreground)
                     .child("No paired devices yet.")
@@ -341,10 +263,8 @@ impl SettingsPage {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
-                        .min_h(px(48.))
-                        .px(px(14.))
-                        .py(px(10.))
+                        .gap(px(16.))
+                        .min_h(px(36.))
                         .child(
                             div()
                                 .flex()
@@ -372,22 +292,25 @@ impl SettingsPage {
                                     theme,
                                 )),
                         )
-                        .child(crate::ui::ghost_danger_button(
-                            SharedString::from(format!("forget-{}", peer.ip)),
-                            crate::ui::icon_label("icons/delete.svg", "Forget"),
-                            theme,
-                            cx,
-                            move |page, cx| {
-                                match prefs::remove_trusted(&ip) {
-                                    Ok(updated) => {
-                                        page.saved = updated;
-                                        page.error = None;
+                        .child(
+                            crate::ui::ghost_danger_button(
+                                SharedString::from(format!("forget-{}", peer.ip)),
+                                crate::ui::icon_label("icons/delete.svg", "Forget"),
+                                theme,
+                                cx,
+                                move |page, cx| {
+                                    match prefs::remove_trusted(&ip) {
+                                        Ok(updated) => {
+                                            page.saved = updated;
+                                            page.error = None;
+                                        }
+                                        Err(message) => page.error = Some(message.into()),
                                     }
-                                    Err(message) => page.error = Some(message.into()),
-                                }
-                                cx.notify();
-                            },
-                        ))
+                                    cx.notify();
+                                },
+                            )
+                            .map(Self::pill),
+                        )
                         .into_any_element()
                 })
                 .collect()
@@ -396,8 +319,7 @@ impl SettingsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(18.))
-            .child(crate::ui::page_header("Transfers", None, None, theme))
+            .gap(px(16.))
             .child(Self::group(
                 "Incoming transfers",
                 None,
@@ -451,7 +373,6 @@ impl SettingsPage {
         } else {
             "Check"
         };
-        let version = env!("CARGO_PKG_VERSION");
 
         let mut tool_rows = vec![Self::setting_row(
             "yt-dlp",
@@ -475,6 +396,7 @@ impl SettingsPage {
                     }
                 },
             )
+            .map(Self::pill)
             .min_w(px(84.)),
             theme,
         )];
@@ -493,7 +415,8 @@ impl SettingsPage {
                     theme,
                     cx,
                     |page, cx| page.install_media_tool("ffmpeg", cx),
-                ),
+                )
+                .map(Self::pill),
                 theme,
             ));
         } else if ffmpeg_ready {
@@ -526,7 +449,8 @@ impl SettingsPage {
                     theme,
                     cx,
                     |page, cx| page.install_media_tool("node", cx),
-                ),
+                )
+                .map(Self::pill),
                 theme,
             ));
         } else if node_ready {
@@ -548,15 +472,14 @@ impl SettingsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(18.))
-            .child(crate::ui::page_header("Advanced", None, None, theme))
+            .gap(px(16.))
             .child(Self::group(
                 "LAN listener",
                 None,
                 vec![Self::setting_row(
                     "Transfer port",
                     Some("1024–65535".into()),
-                    crate::ui::text_input(Input::new(&self.port), theme).w(px(110.)),
+                    Self::input(&self.port, 110., theme),
                     theme,
                 )],
                 theme,
@@ -579,9 +502,7 @@ impl SettingsPage {
                         cx,
                         |page, cx| page.refresh_dependencies(cx),
                     )
-                    .h(px(24.))
-                    .px(px(8.))
-                    .text_size(px(12.))
+                    .map(Self::pill)
                     .into_any_element(),
                 ),
                 tool_rows,
@@ -594,32 +515,22 @@ impl SettingsPage {
                 el.child(muted(message.to_string(), 12., theme))
             })
             .child(Self::group(
-                "Diagnostics & about",
+                "Support",
                 None,
-                vec![
-                    Self::setting_row(
-                        "Diagnostics report",
-                        None,
-                        action_button(
-                            "export-diagnostics",
-                            "Export",
-                            false,
-                            theme,
-                            cx,
-                            |page, cx| page.export_diagnostics(cx),
-                        ),
+                vec![Self::setting_row(
+                    "Diagnostics report",
+                    None,
+                    action_button(
+                        "export-diagnostics",
+                        "Export",
+                        false,
                         theme,
-                    ),
-                    Self::setting_row(
-                        "App version",
-                        None,
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .child(crate::ui::label(format!("Siphon {version}"))),
-                        theme,
-                    ),
-                ],
+                        cx,
+                        |page, cx| page.export_diagnostics(cx),
+                    )
+                    .map(Self::pill),
+                    theme,
+                )],
                 theme,
             ))
     }
