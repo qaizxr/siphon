@@ -210,9 +210,9 @@ impl BrandIcon {
         Self {
             center: size as f64 / 2.0,
             margin: unit.round(),
-            inset: (4.0 * unit).round(),
-            half_gap: unit.round(),
-            shaft: (3.0 * unit).round(),
+            inset: (3.5 * unit).round(),
+            half_gap: (1.25 * unit).round().max(1.0),
+            shaft: (1.85 * unit).round().max(1.0),
         }
     }
 

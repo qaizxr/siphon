@@ -4,9 +4,9 @@
   <p>A native Windows download manager, multi-adapter accelerator, and LAN file transfer app built with Rust and GPUI.</p>
 
   <p>
-    <a href="https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe"><img alt="Download Siphon v2.0.0 for Windows x64" src="https://img.shields.io/badge/Download-Windows_x64_v2.0.0-3FA4F0?style=flat-square&logo=windows11&logoColor=white"></a>
-    <a href="https://github.com/qaizxr/siphon/releases/latest"><img alt="Release Notes" src="https://img.shields.io/github/v/release/qaizxr/siphon?style=flat-square&logo=github"></a>
-    <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-blue?style=flat-square"></a>
+    <a href="https://github.com/qaizxr/siphon/releases/download/v2.1.0/Siphon-2.1.0-Setup-x64.exe"><img alt="Download Siphon v2.1.0 for Windows x64" src="https://img.shields.io/badge/Download-Windows_x64_v2.1.0-1C7ED6?style=flat-square&logo=windows11&logoColor=white"></a>
+    <a href="https://github.com/qaizxr/siphon/releases/latest"><img alt="Release Notes" src="https://img.shields.io/github/v/release/qaizxr/siphon?style=flat-square&logo=github&color=2d333b"></a>
+    <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-2d333b?style=flat-square"></a>
   </p>
 
   <p>
@@ -22,15 +22,15 @@
 
 ## Features
 
-- **Unified Downloads** — Manage direct HTTP/HTTPS files, `.torrent` files, magnet links, and online media (via `yt-dlp` and `FFmpeg`) from a single queue with pause, resume, and live bandwidth graphs.
-- **Multi-Adapter Acceleration** — Combine bandwidth across multiple active network interfaces (such as Ethernet and Wi-Fi) to accelerate downloads.
-- **LAN Device Transfer** — Send files and folders directly between paired PCs on your local network with pairing codes.
-- **Browser Sharing** — Share files over LAN with phones or other devices using a QR code, with optional browser-based uploads.
+- **Unified Downloads** — Manage direct HTTP/HTTPS files, `.torrent` files, `magnet:` links (with Windows file and protocol associations), and online media (via `yt-dlp` and `FFmpeg`) from a single queue with pause, resume, byte-verified link replacement, and safe deletion that protects unrelated or replaced files.
+- **Multi-Adapter Acceleration** — Combine bandwidth across multiple active network interfaces (such as Ethernet and Wi-Fi) with live mid-download worker rebalancing as connections are toggled, plugged in, or unplugged.
+- **Encrypted LAN Device Transfer** — Discover nearby PCs via mDNS and UDP broadcast, pair with a 6-digit code, and send files, folders, or text over mutual TLS 1.3 with pinned peer certificates.
+- **Browser Sharing** — Share files over LAN with phones or other devices using a QR code and optional uploads, with file identity checks and immediate cancellation when sharing stops.
 - **Per-Adapter Speed Test** — Measure download, upload, ping, and jitter independently for each network interface.
-- **Native Windows UI** — Fast, GPU-accelerated desktop interface built in Rust with GPUI.
+- **Native Windows UI** — Fast, GPU-accelerated Rust + GPUI desktop app with a single integrated title bar, floating tabs, sidebar-free layouts, and built-in update checks.
 
 > [!WARNING]
-> Paired LAN transfers and text messages are encrypted with mutual TLS 1.3 using pinned device certificates verified via the 6-digit pairing code. **Browser Share (HTTP)** and **LAN discovery broadcasts** remain unencrypted, and unpaired transfers are not authenticated against active man-in-the-middle attacks. Read the [security and limitations](docs/REFERENCE.md#security-and-limitations) before sharing sensitive files on untrusted networks.
+> Paired LAN transfers and text messages are encrypted with mutual TLS 1.3 using pinned device certificates verified via the 6-digit pairing code. **Browser Share (HTTP)** and **LAN discovery announcements (mDNS and UDP broadcast)** remain unencrypted, and unpaired transfers are not authenticated against active man-in-the-middle attacks. Read the [security and limitations](docs/REFERENCE.md#security-and-limitations) before sharing sensitive files on untrusted networks.
 
 ## Screenshots
 
@@ -56,15 +56,15 @@ Test download speed, upload speed, ping, and jitter per network adapter.
 
 ## Quick Start
 
-1. [Download Siphon 2.0.0 for Windows x64](https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe) (Windows 10 or 11). Setup installs for the current user and adds a Start menu shortcut.
-2. In **Downloads**, press <kbd>Ctrl</kbd> + <kbd>L</kbd> to paste a file, media, or magnet link — or select **Open torrent** for a local `.torrent` file.
+1. [Download Siphon 2.1.0 for Windows x64](https://github.com/qaizxr/siphon/releases/download/v2.1.0/Siphon-2.1.0-Setup-x64.exe) (Windows 10 or 11). Setup installs for the current user, adds a Start menu shortcut, and can register `.torrent` files and `magnet:` links.
+2. In **Downloads**, press <kbd>Ctrl</kbd> + <kbd>L</kbd> to paste a file, media, or magnet link — or select **Open torrent** (or open any `.torrent` file / `magnet:` link from Windows).
 3. For media downloads, open **Settings → Advanced** to install or check `yt-dlp`, `FFmpeg`, and `Node.js`.
 
 > [!NOTE]
-> The installer is unsigned, so Windows may display a publisher warning. You can verify the file against the [release SHA-256 checksum](https://github.com/qaizxr/siphon/releases/download/v2.0.0/Siphon-2.0.0-Setup-x64.exe.sha256):
+> The installer is unsigned, so Windows may display a publisher warning. You can verify the file against the [release SHA-256 checksum](https://github.com/qaizxr/siphon/releases/download/v2.1.0/Siphon-2.1.0-Setup-x64.exe.sha256):
 >
 > ```powershell
-> Get-FileHash .\Siphon-2.0.0-Setup-x64.exe -Algorithm SHA256
+> Get-FileHash .\Siphon-2.1.0-Setup-x64.exe -Algorithm SHA256
 > ```
 
 <details>

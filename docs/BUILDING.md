@@ -60,14 +60,15 @@ cargo test --release --locked `
 
 The script builds the release and writes `Siphon-<version>-Setup-x64.exe` to the current user's Desktop. Pass `-OutputDir` to select an existing output folder. Use `-Compiler` and `-RuntimeDll` to specify full paths to `ISCC.exe` and the x64 Visual C++ redistributable `vcruntime140.dll` if automatic discovery fails.
 
-Setup installs for the current user, adds a Start menu shortcut and offers a desktop shortcut. Uninstalling preserves downloads, preferences and managed media tools. The build script produces an unsigned installer.
+Setup installs for the current user, adds a Start menu shortcut, offers a desktop shortcut, and registers per-user `.torrent` file and `magnet:` URL protocol associations (cleaned up on uninstall). Uninstalling preserves downloads, preferences and managed media tools. The build script produces an unsigned installer.
 
 ## Project structure
 
 ```text
+.github/workflows/       Windows CI checks (`ci.yml`) and tag releases (`release.yml`)
 Cargo.toml               Package settings and dependencies
 Cargo.lock               Locked dependencies
-build.rs                 Generates the embedded icon table
+build.rs                 Generates embedded icons and the 19-size Windows ICO/resource
 src/                     Application and library sources
   lib.rs                 Backend library entry point
   downloads.rs           Download orchestration
@@ -78,27 +79,31 @@ src/                     Application and library sources
     recovery.rs          Locked recovery records
     http.rs              Resumable segmented/single-stream HTTP engine
     media.rs             yt-dlp media downloads
-    files.rs             Filename handling, publishing, ZIP extraction
+    files.rs             Filename handling, publishing, ZIP extraction, owned-folder cleanup
+    published.rs         Published regular-file identity checks before deletion
   torrents.rs            librqbit torrent session management
   torrent_routes.rs      SOCKS5 relay for torrent peer routing
-  lan.rs                 LAN state, TCP listener, and message framing
+  lan.rs                 LAN state, TCP/TLS listener, and message framing
   lan/
-    discovery.rs         UDP broadcast discovery and probing
-    pairing.rs           Device pairing and confirmation codes
-    transfer.rs          File/folder transfer offers and streams
-    text.rs              LAN text snippets
+    discovery.rs         UDP broadcast discovery, peer merging, and probing
+    mdns.rs              mDNS / DNS-SD advertisement and discovery
+    tls.rs               Persistent self-signed mTLS 1.3 identity and cert pinning
+    pairing.rs           Device pairing, commitment flow, and confirmation codes
+    transfer.rs          Encrypted file/folder transfer offers and streams
+    text.rs              Encrypted LAN text snippets
     speed_test.rs        Local drive and loopback speed checks
   share.rs               Local sharing sessions
   share/                 HTTP routing, uploads and browser page rendering
   internet_speed.rs      Internet speed test backend
   ytdlp.rs               yt-dlp resolution, update checks, installation
+  updater.rs             Non-blocking GitHub release update checker
   dependencies.rs        Media tool status and managed installs
   prefs.rs               Settings, paired peers, history, diagnostics
   adapters.rs            Windows network adapter enumeration
-  platform.rs            Native dialogs, startup, open-in-explorer
+  platform.rs            Native dialogs, single-instance CLI/IPC forwarding, startup, open-in-explorer
 
-  main.rs                Entry point and window setup
-  shell.rs               Titlebar, sidebar, routing, keyboard shortcuts
+  main.rs                Entry point, CLI launch args, and window setup
+  shell.rs               Integrated title bar, floating tabs, routing, keyboard shortcuts
   backend.rs             Shared download/torrent/LAN handles
   downloads_page.rs      Downloads and torrents
   downloads_page/        Dialogs, commands, rows and completion tracking
@@ -108,9 +113,10 @@ src/                     Application and library sources
   speedtest_page.rs      Speed gauge, readings, history
   library_page.rs        History records with stats, filters, search
   settings_page.rs       Preferences, pairing, media tools, diagnostics
-  theme.rs               Design tokens (light and dark)
+  theme.rs               Neutral dark design tokens and GPUI component theme mapping
   ui.rs                  Shared building blocks and formatters
-assets/icons/            Bundled SVG icons
+assets/icons/            Bundled solid Fluent SVG icons and Siphon brand mark
 assets/fonts/            Bundled fonts
 assets/share/            Embedded browser templates and CSS
+tests/                   Windows integration regression suite (recovery, sharing, native frame)
 ```
