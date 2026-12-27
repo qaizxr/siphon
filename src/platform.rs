@@ -1098,123 +1098,160 @@ pub fn set_start_with_windows(enabled: bool) -> Result<(), String> {
     }
 }
 
-/// Styles top-level Windows titlebars belonging to this process to match
-/// Siphon's active light/dark gray sidebar palette (Windows 11 DWM caption
-/// color + immersive dark mode) and sets the native small/big window icons.
-/// No-op on non-Windows or headless tests.
+/// Match the native caption and icons to Siphon's main window on the UI thread.
 pub fn style_native_titlebar(dark: bool, caption_rgb: (u8, u8, u8), text_rgb: (u8, u8, u8)) {
     #[cfg(windows)]
-    {
-        use windows_sys::Win32::{
-            Foundation::{HWND, LPARAM},
-            Graphics::Dwm::{
-                DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                DwmSetWindowAttribute,
-            },
-            System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
-            UI::WindowsAndMessaging::{
-                EnumWindows, GetSystemMetrics, GetWindowThreadProcessId, ICON_BIG, ICON_SMALL,
-                IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
-                SendMessageW, WM_SETICON,
-            },
-        };
+    caption::apply(dark, caption_rgb, text_rgb);
+    #[cfg(not(windows))]
+    let _ = (dark, caption_rgb, text_rgb);
+}
 
-        #[repr(C)]
-        struct Params {
-            pid: u32,
-            dark: i32,
-            caption: u32,
-            text: u32,
-            icon_small: *mut std::ffi::c_void,
-            icon_big: *mut std::ffi::c_void,
+#[cfg(windows)]
+mod caption {
+    use std::{cell::RefCell, collections::HashMap};
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Graphics::Dwm::{
+            DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmDefWindowProc,
+            DwmSetWindowAttribute,
+        },
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+        UI::{
+            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{
+                DefWindowProcW, DestroyIcon, EnumThreadWindows, GetWindowTextW, HICON, HTCLOSE,
+                HTMAXBUTTON, HTMINBUTTON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR,
+                LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW,
+                WM_DPICHANGED, WM_NCDESTROY, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCMOUSELEAVE,
+                WM_SETICON,
+            },
+        },
+    };
+
+    struct Icon(HICON);
+
+    impl Drop for Icon {
+        fn drop(&mut self) {
+            unsafe { DestroyIcon(self.0) };
         }
+    }
 
+    fn set_icons(hwnd: HWND) {
+        // LR_SHARED can return the first size loaded for a resource. Keep one
+        // owned handle per size alive until the UI thread exits instead.
+        thread_local! {
+            static ICONS: RefCell<HashMap<(i32, i32), Icon>> = RefCell::default();
+        }
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        for (kind, cx, cy) in [
+            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+            (ICON_BIG, SM_CXICON, SM_CYICON),
+        ] {
+            let width = unsafe { GetSystemMetricsForDpi(cx, dpi) };
+            let height = unsafe { GetSystemMetricsForDpi(cy, dpi) };
+            let icon = ICONS.with_borrow_mut(|icons| {
+                icons
+                    .entry((width, height))
+                    .or_insert_with(|| {
+                        Icon(unsafe {
+                            LoadImageW(
+                                GetModuleHandleW(std::ptr::null()),
+                                std::ptr::without_provenance::<u16>(1),
+                                IMAGE_ICON,
+                                width,
+                                height,
+                                LR_DEFAULTCOLOR,
+                            )
+                        })
+                    })
+                    .0
+            });
+            if !icon.is_null() {
+                unsafe { SendMessageW(hwnd, WM_SETICON, kind as WPARAM, icon as LPARAM) };
+            }
+        }
+    }
+
+    unsafe extern "system" fn frame_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        id: usize,
+        _: usize,
+    ) -> LRESULT {
+        match msg {
+            // GPUI 0.3 consumes caption presses even with a system title bar.
+            // Let Windows track capture, cancellation and the pressed state.
+            // WM_SYSCOMMAND and WM_CLOSE still reach GPUI normally.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK
+                if matches!(wparam as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) =>
+            {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+            WM_NCMOUSELEAVE => {
+                // GPUI consumes this message too. Clear DWM's button highlight.
+                let mut result = 0;
+                unsafe { DwmDefWindowProc(hwnd, msg, wparam, lparam, &mut result) };
+            }
+            WM_DPICHANGED => set_icons(hwnd),
+            WM_NCDESTROY => {
+                unsafe { RemoveWindowSubclass(hwnd, Some(frame_proc), id) };
+            }
+            _ => {}
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    pub(super) fn apply(dark: bool, caption: (u8, u8, u8), text: (u8, u8, u8)) {
         fn colorref((r, g, b): (u8, u8, u8)) -> u32 {
             u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
         }
 
-        unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> i32 {
-            let params = unsafe { &*(lparam as *const Params) };
-            let mut window_pid = 0u32;
-            unsafe { GetWindowThreadProcessId(hwnd, &mut window_pid) };
-            if window_pid == params.pid {
-                unsafe {
-                    DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-                        (&params.dark as *const i32).cast(),
-                        std::mem::size_of::<i32>() as u32,
-                    );
-                    DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_CAPTION_COLOR as u32,
-                        (&params.caption as *const u32).cast(),
-                        std::mem::size_of::<u32>() as u32,
-                    );
-                    DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_TEXT_COLOR as u32,
-                        (&params.text as *const u32).cast(),
-                        std::mem::size_of::<u32>() as u32,
-                    );
-                    if !params.icon_small.is_null() {
-                        SendMessageW(
-                            hwnd,
-                            WM_SETICON,
-                            ICON_SMALL as usize,
-                            params.icon_small as isize,
-                        );
-                    }
-                    if !params.icon_big.is_null() {
-                        SendMessageW(
-                            hwnd,
-                            WM_SETICON,
-                            ICON_BIG as usize,
-                            params.icon_big as isize,
-                        );
-                    }
-                }
+        unsafe extern "system" fn find_main(hwnd: HWND, data: LPARAM) -> i32 {
+            let mut title = [0u16; 8];
+            let len = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
+            if title[..len as usize]
+                .iter()
+                .copied()
+                .eq("Siphon".encode_utf16())
+            {
+                unsafe { *(data as *mut HWND) = hwnd };
+                return 0;
             }
             1
         }
 
-        let module = unsafe { GetModuleHandleW(std::ptr::null()) };
-        let icon_resource = std::ptr::without_provenance::<u16>(1);
-        let icon_small = unsafe {
-            LoadImageW(
-                module,
-                icon_resource,
-                IMAGE_ICON,
-                GetSystemMetrics(SM_CXSMICON),
-                GetSystemMetrics(SM_CYSMICON),
-                LR_SHARED,
-            )
-        };
-        let icon_big = unsafe {
-            LoadImageW(
-                module,
-                icon_resource,
-                IMAGE_ICON,
-                GetSystemMetrics(SM_CXICON),
-                GetSystemMetrics(SM_CYICON),
-                LR_SHARED,
-            )
-        };
-        let params = Params {
-            pid: unsafe { GetCurrentProcessId() },
-            dark: i32::from(dark),
-            caption: colorref(caption_rgb),
-            text: colorref(text_rgb),
-            icon_small,
-            icon_big,
-        };
+        let mut hwnd: HWND = std::ptr::null_mut();
+        // EnumThreadWindows calls find_main synchronously on the window's owner thread.
         unsafe {
-            EnumWindows(Some(callback), (&params as *const Params) as LPARAM);
+            EnumThreadWindows(
+                GetCurrentThreadId(),
+                Some(find_main),
+                (&raw mut hwnd) as LPARAM,
+            )
+        };
+        if hwnd.is_null() {
+            return;
         }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (dark, caption_rgb, text_rgb);
+        for (attribute, value) in [
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+            (DWMWA_CAPTION_COLOR, colorref(caption)),
+            (DWMWA_TEXT_COLOR, colorref(text)),
+        ] {
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    attribute as u32,
+                    (&raw const value).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+        // Reapplying the same callback/id on appearance changes is idempotent.
+        unsafe { SetWindowSubclass(hwnd, Some(frame_proc), 1, 0) };
+        set_icons(hwnd);
     }
 }
 

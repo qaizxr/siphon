@@ -24,6 +24,21 @@ use gpui::{
 };
 use gpui_platform::application;
 
+fn window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // GPUI removes the native Windows caption in transparent mode.
+        // Keep the OS frame and put navigation at the top of the client area.
+        titlebar: Some(TitlebarOptions {
+            title: Some("Siphon".into()),
+            appears_transparent: false,
+            traffic_light_position: None,
+        }),
+        window_min_size: Some(size(px(760.), px(520.))),
+        ..Default::default()
+    }
+}
+
 fn main() {
     let launch = siphon_core::platform::parse_launch_args(std::env::args_os().skip(1));
 
@@ -60,32 +75,20 @@ fn main() {
             let backend = backend.clone();
             let lan = lan.clone();
             let initial_sources = initial_sources.clone();
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Siphon".into()),
-                        appears_transparent: cfg!(target_os = "windows"),
-                        traffic_light_position: None,
-                    }),
-                    window_min_size: Some(size(px(760.), px(520.))),
-                    ..Default::default()
-                },
-                move |window, cx| {
-                    if start_minimized {
-                        window.minimize_window();
-                    }
-                    siphon_core::lan::start(lan.clone());
-                    cx.new(|cx| {
-                        shell::Shell::new_with_backend(
-                            window,
-                            cx,
-                            backend.clone(),
-                            initial_sources.clone(),
-                        )
-                    })
-                },
-            )
+            cx.open_window(window_options(bounds), move |window, cx| {
+                if start_minimized {
+                    window.minimize_window();
+                }
+                siphon_core::lan::start(lan.clone());
+                cx.new(|cx| {
+                    shell::Shell::new_with_backend(
+                        window,
+                        cx,
+                        backend.clone(),
+                        initial_sources.clone(),
+                    )
+                })
+            })
             .detach_and_log_err(cx);
             if !start_minimized {
                 cx.activate(true);
