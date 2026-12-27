@@ -14,6 +14,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     sync::{Mutex as AsyncMutex, Semaphore, oneshot, watch},
+    task::{JoinHandle, JoinSet},
 };
 
 const DEFAULT_PORT: u16 = 8787;
@@ -109,6 +110,7 @@ struct ShareInner {
     download_count: u64,
     upload_count: u64,
     shutdown: Option<watch::Sender<bool>>,
+    server_task: Option<JoinHandle<()>>,
 }
 
 impl Default for ShareInner {
@@ -129,6 +131,7 @@ impl Default for ShareInner {
             download_count: 0,
             upload_count: 0,
             shutdown: None,
+            server_task: None,
         }
     }
 }
@@ -348,6 +351,95 @@ fn build_urls(port: u16, token: &str) -> Vec<ShareUrl> {
     urls
 }
 
+async fn wait_for_shutdown(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow_and_update() {
+        return;
+    }
+    loop {
+        if rx.changed().await.is_err() {
+            return;
+        }
+        if *rx.borrow_and_update() {
+            return;
+        }
+    }
+}
+
+async fn run_handler(
+    state: ShareState,
+    stream: TcpStream,
+    client_ip: IpAddr,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    mut cancel: watch::Receiver<bool>,
+) {
+    let _permit = permit;
+    tokio::select! {
+        biased;
+        _ = wait_for_shutdown(&mut cancel) => {}
+        result = handle_http(state, stream, client_ip) => {
+            let _ = result;
+        }
+    }
+}
+
+enum AcceptEvent {
+    Shutdown,
+    HandlerFinished,
+    Accepted(std::io::Result<(TcpStream, std::net::SocketAddr)>),
+}
+
+async fn run_accept_loop(
+    state: ShareState,
+    listener: TcpListener,
+    generation: u64,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let sem = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut handlers = JoinSet::new();
+    loop {
+        let handler_cancel = shutdown_rx.clone();
+        let event = tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown_rx) => AcceptEvent::Shutdown,
+            completed = handlers.join_next(), if !handlers.is_empty() => {
+                let _ = completed;
+                AcceptEvent::HandlerFinished
+            }
+            accepted = listener.accept() => AcceptEvent::Accepted(accepted),
+        };
+        match event {
+            AcceptEvent::Shutdown => break,
+            AcceptEvent::HandlerFinished => {}
+            AcceptEvent::Accepted(Ok((stream, addr))) => {
+                let Ok(permit) = sem.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
+                let st = state.clone();
+                handlers.spawn(run_handler(st, stream, addr.ip(), permit, handler_cancel));
+            }
+            AcceptEvent::Accepted(Err(_)) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+    // Abort and await every handler so dropped futures close sockets and clean
+    // partial uploads before this generation is finished.
+    handlers.abort_all();
+    while handlers.join_next().await.is_some() {}
+    drop(listener);
+    let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.generation == generation {
+        guard.running = false;
+        guard.shutdown = None;
+        guard.server_task = None;
+        guard.pending_uploads.clear();
+        guard.approved_uploads.clear();
+    }
+    drop(guard);
+    events::emit("share-updated", ());
+}
+
 impl ShareState {
     pub fn status(&self) -> ShareStatus {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -486,7 +578,7 @@ impl ShareState {
 
     pub async fn start(&self, allow_upload: Option<bool>) -> Result<ShareStatus, String> {
         let _start_guard = self.start_lock.lock().await;
-        {
+        let previous_task = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(enabled) = allow_upload {
                 guard.allow_upload = enabled;
@@ -499,6 +591,13 @@ impl ShareState {
                 drop(guard);
                 return Ok(self.status());
             }
+            if let Some(shutdown) = guard.shutdown.take() {
+                let _ = shutdown.send(true);
+            }
+            guard.server_task.take()
+        };
+        if let Some(task) = previous_task {
+            let _ = task.await;
         }
 
         let mut listener = None;
@@ -525,9 +624,9 @@ impl ShareState {
             .map_err(|e| format!("Could not read server port: {e}"))?
             .port();
         let token = random_token();
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-        let generation = {
+        {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(old) = guard.shutdown.replace(shutdown_tx) {
                 let _ = old.send(true);
@@ -539,45 +638,14 @@ impl ShareState {
             guard.pending_uploads.clear();
             guard.approved_uploads.clear();
             guard.bad_tokens.clear();
-            guard.generation
-        };
-
-        let state = self.clone();
-        let sem = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-        crate::async_rt::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = shutdown_rx.changed() => break,
-                    accepted = listener.accept() => {
-                        match accepted {
-                            Ok((stream, addr)) => {
-                                let Ok(permit) = sem.clone().try_acquire_owned() else {
-                                    drop(stream);
-                                    continue;
-                                };
-                                let st = state.clone();
-                                crate::async_rt::spawn(async move {
-                                    let _permit = permit;
-                                    let _ = handle_http(st, stream, addr.ip()).await;
-                                });
-                            }
-                            Err(_) => {
-                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                            }
-                        }
-                    }
-                }
-            }
-            let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.generation == generation {
-                guard.running = false;
-                guard.shutdown = None;
-                guard.pending_uploads.clear();
-                guard.approved_uploads.clear();
-            }
-            drop(guard);
-            events::emit("share-updated", ());
-        });
+            let generation = guard.generation;
+            guard.server_task = Some(crate::async_rt::spawn(run_accept_loop(
+                self.clone(),
+                listener,
+                generation,
+                shutdown_rx,
+            )));
+        }
 
         events::emit("share-updated", ());
         Ok(self.status())
