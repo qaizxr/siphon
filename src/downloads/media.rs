@@ -593,6 +593,18 @@ fn output_size(files: &HashSet<String>) -> Result<u64, String> {
     })
 }
 
+// Keep fragments for retries after process or output verification failures.
+// Explicit removal waits for the worker and reports cleanup errors itself.
+pub(super) fn finish_staging(item: &DownloadItem, status: DownloadStatus) {
+    if matches!(
+        status,
+        DownloadStatus::Completed | DownloadStatus::Cancelled
+    ) && let Err(err) = discard_owned_partials(item)
+    {
+        log::warn!("{err}");
+    }
+}
+
 pub(super) async fn run(
     manager: &DownloadManager,
     item: &DownloadItem,
@@ -647,28 +659,15 @@ pub(super) async fn run(
         }
     })
     .await;
-    let staging_dir = MediaOptions::staging_dir(item);
-    let legacy_staging_dir = MediaOptions::legacy_staging_dir(item);
     let completed_run = match exec_result {
-        Ok(true) => {
-            let _ = fs::remove_dir_all(&staging_dir);
-            let _ = fs::remove_dir_all(&legacy_staging_dir);
-            Ok(())
-        }
+        Ok(true) => Ok(()),
         Ok(false) => {
-            // Keep staging only on Pause so --continue can resume fragments;
-            // discard partial/truncated mux files on Cancel or Remove.
-            if current_stop(&rx) != StopKind::Pause {
-                let _ = fs::remove_dir_all(&staging_dir);
-                let _ = fs::remove_dir_all(&legacy_staging_dir);
+            if current_stop(&rx) == StopKind::Cancel {
+                finish_staging(item, DownloadStatus::Cancelled);
             }
             return;
         }
-        Err(err) => {
-            let _ = fs::remove_dir_all(&staging_dir);
-            let _ = fs::remove_dir_all(&legacy_staging_dir);
-            Err(err)
-        }
+        Err(err) => Err(err),
     };
     // When --no-overwrites skips an already-downloaded file, yt-dlp omits
     // after_move:FILE. Recover any existing non-empty expected outputs.
@@ -740,6 +739,7 @@ pub(super) async fn run(
     });
     if let Some(i) = finished {
         let success = i.status == DownloadStatus::Completed;
+        finish_staging(item, i.status);
         if success
             && !options.playlist
             && let Some(path) = i.dest_path.as_deref()

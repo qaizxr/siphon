@@ -104,6 +104,8 @@ impl DownloadStatus {
 }
 mod recovery;
 use recovery::Recovery;
+#[cfg(test)]
+mod remove_tests;
 mod worker;
 use worker::{StartMode, spawn_worker};
 #[cfg(test)]
@@ -422,6 +424,32 @@ impl DownloadManager {
             }
             tasks.remove(id).expect("Download task should exist after worker cleanup; this indicates a data race or bug")
         };
+        // Hidden partials and staging directories are owned by the task and
+        // cannot be resumed once it leaves the list, so discard them for both
+        // removal choices. Visible output is only touched when explicitly
+        // deleting files below.
+        let cleanup = if removed.item.status == DownloadStatus::Completed {
+            Ok(())
+        } else {
+            discard_owned_partials(&removed.item)
+        };
+        if let Err(message) = cleanup.and_then(|()| {
+            if let Some(record) = &removed.recovery {
+                record.clear()?;
+            }
+            Ok(())
+        }) {
+            if removed.item.status != DownloadStatus::Completed {
+                removed.item.status = DownloadStatus::Failed;
+                removed.item.speed_bps = 0;
+            }
+            removed.item.error = Some(message.clone());
+            self.tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_owned(), removed);
+            return Err(message);
+        }
         if delete_file {
             if removed.item.status == DownloadStatus::Completed {
                 if let Some(dest) = removed.item.dest_path.clone() {
@@ -488,53 +516,27 @@ impl DownloadManager {
                         return Err(message);
                     }
                 }
-            } else if removed.item.media.is_none() {
-                let dir = PathBuf::from(&removed.item.directory);
-                let (new_part, new_state) = partial_paths(&dir, id);
-                let (old_part, old_state) = legacy_partial_paths(&dir, id);
-                for path in [new_part, new_state, old_part, old_state] {
-                    if let Err(err) = fs::remove_file(&path)
-                        && err.kind() != std::io::ErrorKind::NotFound
-                    {
-                        let message = format!("Could not remove {}: {err}", path.display());
-                        removed.item.status = DownloadStatus::Failed;
-                        removed.item.error = Some(message.clone());
-                        removed.item.speed_bps = 0;
-                        self.tasks
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(id.to_owned(), removed);
-                        return Err(message);
-                    }
-                }
-            } else {
-                let staging = MediaOptions::staging_dir(&removed.item);
-                let _ = fs::remove_dir_all(&staging);
-                let legacy_staging = MediaOptions::legacy_staging_dir(&removed.item);
-                let _ = fs::remove_dir_all(&legacy_staging);
-                if let Some(dest) = removed.item.dest_path.as_deref() {
-                    let path = PathBuf::from(dest);
-                    let result = if path.is_dir() {
-                        fs::remove_dir_all(&path)
-                    } else {
-                        fs::remove_file(&path)
-                    };
-                    if let Err(err) = result
-                        && err.kind() != std::io::ErrorKind::NotFound
-                    {
-                        let message = format!("Could not delete {}: {err}", path.display());
-                        removed.item.error = Some(message.clone());
-                        self.tasks
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(id.to_owned(), removed);
-                        return Err(message);
-                    }
+            } else if removed.item.media.is_some()
+                && let Some(dest) = removed.item.dest_path.as_deref()
+            {
+                let path = PathBuf::from(dest);
+                let result = if path.is_dir() {
+                    fs::remove_dir_all(&path)
+                } else {
+                    fs::remove_file(&path)
+                };
+                if let Err(err) = result
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    let message = format!("Could not delete {}: {err}", path.display());
+                    removed.item.error = Some(message.clone());
+                    self.tasks
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id.to_owned(), removed);
+                    return Err(message);
                 }
             }
-        }
-        if let Some(record) = removed.recovery {
-            record.forget();
         }
         Ok(())
     }
@@ -737,6 +739,39 @@ impl DownloadManager {
         let wait_for_gates = futures_util::future::join_all(gates.iter().map(|gate| gate.lock()));
         let _ = tokio::time::timeout(SHUTDOWN_DEADLINE, wait_for_gates).await;
     }
+}
+
+fn remove_owned_file(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Could not remove {}: {err}", path.display())),
+    }
+}
+
+fn remove_owned_dir(path: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Could not remove {}: {err}", path.display())),
+    }
+}
+
+fn discard_owned_partials(item: &DownloadItem) -> Result<(), String> {
+    if item.media.is_none() {
+        let dir = PathBuf::from(&item.directory);
+        let (new_part, new_state) = partial_paths(&dir, &item.id);
+        let (old_part, old_state) = legacy_partial_paths(&dir, &item.id);
+        for path in [&new_part, &new_state, &old_part, &old_state] {
+            remove_owned_file(path)?;
+        }
+    } else {
+        let staging = MediaOptions::staging_dir(item);
+        remove_owned_dir(&staging)?;
+        let legacy_staging = MediaOptions::legacy_staging_dir(item);
+        remove_owned_dir(&legacy_staging)?;
+    }
+    Ok(())
 }
 
 fn update_progress(
