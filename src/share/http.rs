@@ -235,11 +235,12 @@ pub(super) async fn handle_http(
         return send_simple(&mut write_half, "404 Not Found", "text/plain", b"Not found").await;
     }
 
-    let (token, files, allow_upload, upload_dir) = {
+    let (token, files, file_identities, allow_upload, upload_dir) = {
         let guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         (
             guard.token.clone(),
             guard.files.clone(),
+            guard.file_identities.clone(),
             guard.allow_upload,
             effective_upload_dir(&guard.upload_dir),
         )
@@ -311,6 +312,7 @@ pub(super) async fn handle_http(
             state,
             write_half,
             files,
+            file_identities,
             file_id,
             method == "HEAD",
             range_header.as_deref(),
@@ -382,6 +384,7 @@ async fn deliver_file(
     state: ShareState,
     mut write_half: tokio::net::tcp::OwnedWriteHalf,
     files: Vec<ShareFile>,
+    file_identities: HashMap<String, FileIdentity>,
     file_id: &str,
     head_only: bool,
     range_header: Option<&str>,
@@ -395,6 +398,15 @@ async fn deliver_file(
         )
         .await;
     };
+    let Some(expected_identity) = file_identities.get(&entry.id) else {
+        return send_simple(
+            &mut write_half,
+            "409 Conflict",
+            "text/plain",
+            b"Shared file is no longer registered",
+        )
+        .await;
+    };
     let Ok(mut file) = tokio::fs::File::open(&entry.path).await else {
         return send_simple(
             &mut write_half,
@@ -404,7 +416,49 @@ async fn deliver_file(
         )
         .await;
     };
-    let size = file.metadata().await.map(|m| m.len()).unwrap_or(entry.size);
+    let metadata = match file.metadata().await {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            return send_simple(
+                &mut write_half,
+                "500 Internal Server Error",
+                "text/plain",
+                b"Could not read shared file metadata",
+            )
+            .await;
+        }
+    };
+    if !metadata.is_file() {
+        return send_simple(
+            &mut write_half,
+            "404 Not Found",
+            "text/plain",
+            b"File no longer exists",
+        )
+        .await;
+    }
+    let opened_identity = match file_identity(&file, &metadata) {
+        Ok(identity) => identity,
+        Err(_) => {
+            return send_simple(
+                &mut write_half,
+                "409 Conflict",
+                "text/plain",
+                b"Could not verify shared file",
+            )
+            .await;
+        }
+    };
+    if opened_identity != *expected_identity {
+        return send_simple(
+            &mut write_half,
+            "409 Conflict",
+            "text/plain",
+            b"Shared file was replaced; re-add it to share",
+        )
+        .await;
+    }
+    let size = metadata.len();
     let safe_ascii = sanitize_content_disposition_ascii(&entry.name);
     let encoded_utf8 = encode_rfc5987(&entry.name);
 

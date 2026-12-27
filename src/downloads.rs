@@ -109,6 +109,8 @@ use worker::{StartMode, spawn_worker};
 #[cfg(test)]
 mod output_identity_tests;
 mod published;
+#[cfg(test)]
+mod shutdown_tests;
 mod task;
 struct PreparedUrlUpdate {
     item: DownloadItem,
@@ -720,6 +722,7 @@ impl DownloadManager {
     /// Pauses active downloads and waits briefly for workers to flush
     /// checkpoints and close file handles before process exit.
     pub async fn shutdown(&self) {
+        const SHUTDOWN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
         let gates: Vec<Arc<tokio::sync::Mutex<()>>> = {
             let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
             let mut gates = Vec::new();
@@ -731,9 +734,8 @@ impl DownloadManager {
             }
             gates
         };
-        for gate in gates {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), gate.lock()).await;
-        }
+        let wait_for_gates = futures_util::future::join_all(gates.iter().map(|gate| gate.lock()));
+        let _ = tokio::time::timeout(SHUTDOWN_DEADLINE, wait_for_gates).await;
     }
 }
 
