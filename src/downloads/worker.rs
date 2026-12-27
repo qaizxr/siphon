@@ -276,8 +276,12 @@ async fn run_download(
             .unwrap_or(false);
         if is_zip {
             let archive = final_path.clone();
-            match crate::async_rt::spawn_blocking(move || extract_zip_archive(&archive)).await {
-                Ok(Ok(path)) => extracted_to = Some(path.to_string_lossy().to_string()),
+            match crate::async_rt::spawn_blocking(move || extract_zip_archive_owned(&archive)).await
+            {
+                Ok(Ok(extracted)) => {
+                    manager.record_owned_folder(id, extracted.owned);
+                    extracted_to = Some(extracted.path.to_string_lossy().to_string());
+                }
                 Ok(Err(err)) => note = Some(format!("Downloaded, but extraction failed: {err}")),
                 Err(err) => note = Some(format!("Downloaded, but extraction failed: {err}")),
             }

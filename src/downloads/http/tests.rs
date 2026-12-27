@@ -216,6 +216,8 @@ async fn removing_completed_download_can_keep_or_delete_files() {
         item.status = DownloadStatus::Completed;
         item.dest_path = Some(file.to_string_lossy().into_owned());
         item.extracted_to = Some(extracted.to_string_lossy().into_owned());
+        let (size, digest) = crate::downloads::files::file_fingerprint(&extracted.join("part.txt"))
+            .expect("test extracted file should be fingerprintable");
         let published = crate::downloads::published::PublishedOutput::capture(&file).ok();
         let manager = DownloadManager::default();
         manager
@@ -233,6 +235,12 @@ async fn removing_completed_download_can_keep_or_delete_files() {
                     stop_tx: watch::channel(StopKind::Running).0,
                 },
             );
+        let mut owned = crate::downloads::files::OwnedFolder::new(extracted.clone());
+        owned.files.insert(
+            "part.txt".into(),
+            crate::downloads::files::OwnedFile { size, digest },
+        );
+        manager.record_owned_folder("abc", owned);
         manager
     };
 
