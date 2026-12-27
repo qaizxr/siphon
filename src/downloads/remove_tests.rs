@@ -41,6 +41,7 @@ fn insert_task(manager: &DownloadManager, item: DownloadItem, recovery: Option<R
                 worker: Arc::default(),
                 publishing: false,
                 stop_tx: watch::channel(StopKind::Running).0,
+                published: None,
             },
         );
 }

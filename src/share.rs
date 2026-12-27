@@ -14,6 +14,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     sync::{Mutex as AsyncMutex, Semaphore, oneshot, watch},
+    task::{JoinHandle, JoinSet},
 };
 
 const DEFAULT_PORT: u16 = 8787;
@@ -100,6 +101,7 @@ struct ShareInner {
     token: String,
     allow_upload: bool,
     files: Vec<ShareFile>,
+    file_identities: HashMap<String, FileIdentity>,
     received_files: Vec<ReceivedShareFile>,
     pending_uploads: HashMap<String, (PendingShareUpload, oneshot::Sender<bool>)>,
     approved_uploads: HashMap<String, ApprovedUpload>,
@@ -108,6 +110,7 @@ struct ShareInner {
     download_count: u64,
     upload_count: u64,
     shutdown: Option<watch::Sender<bool>>,
+    server_task: Option<JoinHandle<()>>,
 }
 
 impl Default for ShareInner {
@@ -119,6 +122,7 @@ impl Default for ShareInner {
             token: random_token(),
             allow_upload: true,
             files: Vec::new(),
+            file_identities: HashMap::new(),
             received_files: Vec::new(),
             pending_uploads: HashMap::new(),
             approved_uploads: HashMap::new(),
@@ -127,6 +131,7 @@ impl Default for ShareInner {
             download_count: 0,
             upload_count: 0,
             shutdown: None,
+            server_task: None,
         }
     }
 }
@@ -189,6 +194,74 @@ fn encode_rfc5987(name: &str) -> String {
         }
     }
     out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    volume: u64,
+    file_id: [u8; 16],
+}
+
+#[cfg(windows)]
+fn file_identity(
+    file: &impl std::os::windows::io::AsRawHandle,
+    _metadata: &fs::Metadata,
+) -> std::io::Result<FileIdentity> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
+    };
+
+    let handle = file.as_raw_handle();
+    unsafe {
+        let mut info: FILE_ID_INFO = std::mem::zeroed();
+        if GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&mut info as *mut FILE_ID_INFO).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        ) != 0
+        {
+            return Ok(FileIdentity {
+                volume: info.VolumeSerialNumber,
+                file_id: info.FileId.Identifier,
+            });
+        }
+        let mut basic: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        if GetFileInformationByHandle(handle, &mut basic) != 0 {
+            let index = ((basic.nFileIndexHigh as u64) << 32) | basic.nFileIndexLow as u64;
+            let mut file_id = [0u8; 16];
+            file_id[..8].copy_from_slice(&index.to_be_bytes());
+            return Ok(FileIdentity {
+                volume: basic.dwVolumeSerialNumber as u64,
+                file_id,
+            });
+        }
+    }
+    Err(std::io::Error::last_os_error())
+}
+
+#[cfg(unix)]
+fn file_identity(
+    _file: &impl std::os::unix::io::AsRawFd,
+    metadata: &fs::Metadata,
+) -> std::io::Result<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut file_id = [0u8; 16];
+    file_id[..8].copy_from_slice(&metadata.ino().to_be_bytes());
+    Ok(FileIdentity {
+        volume: metadata.dev(),
+        file_id,
+    })
+}
+
+#[cfg(not(any(windows, unix)))]
+fn file_identity<F>(_file: &F, _metadata: &fs::Metadata) -> std::io::Result<FileIdentity> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "file identity is not supported on this platform",
+    ))
 }
 
 struct PartialUpload {
@@ -278,6 +351,95 @@ fn build_urls(port: u16, token: &str) -> Vec<ShareUrl> {
     urls
 }
 
+async fn wait_for_shutdown(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow_and_update() {
+        return;
+    }
+    loop {
+        if rx.changed().await.is_err() {
+            return;
+        }
+        if *rx.borrow_and_update() {
+            return;
+        }
+    }
+}
+
+async fn run_handler(
+    state: ShareState,
+    stream: TcpStream,
+    client_ip: IpAddr,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    mut cancel: watch::Receiver<bool>,
+) {
+    let _permit = permit;
+    tokio::select! {
+        biased;
+        _ = wait_for_shutdown(&mut cancel) => {}
+        result = handle_http(state, stream, client_ip) => {
+            let _ = result;
+        }
+    }
+}
+
+enum AcceptEvent {
+    Shutdown,
+    HandlerFinished,
+    Accepted(std::io::Result<(TcpStream, std::net::SocketAddr)>),
+}
+
+async fn run_accept_loop(
+    state: ShareState,
+    listener: TcpListener,
+    generation: u64,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let sem = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut handlers = JoinSet::new();
+    loop {
+        let handler_cancel = shutdown_rx.clone();
+        let event = tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown_rx) => AcceptEvent::Shutdown,
+            completed = handlers.join_next(), if !handlers.is_empty() => {
+                let _ = completed;
+                AcceptEvent::HandlerFinished
+            }
+            accepted = listener.accept() => AcceptEvent::Accepted(accepted),
+        };
+        match event {
+            AcceptEvent::Shutdown => break,
+            AcceptEvent::HandlerFinished => {}
+            AcceptEvent::Accepted(Ok((stream, addr))) => {
+                let Ok(permit) = sem.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
+                let st = state.clone();
+                handlers.spawn(run_handler(st, stream, addr.ip(), permit, handler_cancel));
+            }
+            AcceptEvent::Accepted(Err(_)) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+    // Abort and await every handler so dropped futures close sockets and clean
+    // partial uploads before this generation is finished.
+    handlers.abort_all();
+    while handlers.join_next().await.is_some() {}
+    drop(listener);
+    let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.generation == generation {
+        guard.running = false;
+        guard.shutdown = None;
+        guard.server_task = None;
+        guard.pending_uploads.clear();
+        guard.approved_uploads.clear();
+    }
+    drop(guard);
+    events::emit("share-updated", ());
+}
+
 impl ShareState {
     pub fn status(&self) -> ShareStatus {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -312,7 +474,10 @@ impl ShareState {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for raw in paths {
             let path = PathBuf::from(&raw);
-            let Ok(meta) = fs::metadata(&path) else {
+            let Ok(file) = fs::File::open(&path) else {
+                continue;
+            };
+            let Ok(meta) = file.metadata() else {
                 continue;
             };
             if !meta.is_file() {
@@ -321,12 +486,17 @@ impl ShareState {
             if guard.files.iter().any(|f| f.path == raw) {
                 continue;
             }
+            let Ok(identity) = file_identity(&file, &meta) else {
+                continue;
+            };
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "file".to_string());
+            let id = random_id();
+            guard.file_identities.insert(id.clone(), identity);
             guard.files.push(ShareFile {
-                id: random_id(),
+                id,
                 name,
                 path: raw,
                 size: meta.len(),
@@ -341,6 +511,7 @@ impl ShareState {
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.files.retain(|f| f.id != id);
+            guard.file_identities.remove(id);
         }
         events::emit("share-updated", ());
         self.status()
@@ -350,6 +521,7 @@ impl ShareState {
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.files.clear();
+            guard.file_identities.clear();
         }
         events::emit("share-updated", ());
         self.status()
@@ -406,7 +578,7 @@ impl ShareState {
 
     pub async fn start(&self, allow_upload: Option<bool>) -> Result<ShareStatus, String> {
         let _start_guard = self.start_lock.lock().await;
-        {
+        let previous_task = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(enabled) = allow_upload {
                 guard.allow_upload = enabled;
@@ -419,6 +591,13 @@ impl ShareState {
                 drop(guard);
                 return Ok(self.status());
             }
+            if let Some(shutdown) = guard.shutdown.take() {
+                let _ = shutdown.send(true);
+            }
+            guard.server_task.take()
+        };
+        if let Some(task) = previous_task {
+            let _ = task.await;
         }
 
         let mut listener = None;
@@ -445,9 +624,9 @@ impl ShareState {
             .map_err(|e| format!("Could not read server port: {e}"))?
             .port();
         let token = random_token();
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-        let generation = {
+        {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(old) = guard.shutdown.replace(shutdown_tx) {
                 let _ = old.send(true);
@@ -459,45 +638,14 @@ impl ShareState {
             guard.pending_uploads.clear();
             guard.approved_uploads.clear();
             guard.bad_tokens.clear();
-            guard.generation
-        };
-
-        let state = self.clone();
-        let sem = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-        crate::async_rt::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = shutdown_rx.changed() => break,
-                    accepted = listener.accept() => {
-                        match accepted {
-                            Ok((stream, addr)) => {
-                                let Ok(permit) = sem.clone().try_acquire_owned() else {
-                                    drop(stream);
-                                    continue;
-                                };
-                                let st = state.clone();
-                                crate::async_rt::spawn(async move {
-                                    let _permit = permit;
-                                    let _ = handle_http(st, stream, addr.ip()).await;
-                                });
-                            }
-                            Err(_) => {
-                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                            }
-                        }
-                    }
-                }
-            }
-            let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.generation == generation {
-                guard.running = false;
-                guard.shutdown = None;
-                guard.pending_uploads.clear();
-                guard.approved_uploads.clear();
-            }
-            drop(guard);
-            events::emit("share-updated", ());
-        });
+            let generation = guard.generation;
+            guard.server_task = Some(crate::async_rt::spawn(run_accept_loop(
+                self.clone(),
+                listener,
+                generation,
+                shutdown_rx,
+            )));
+        }
 
         events::emit("share-updated", ());
         Ok(self.status())
@@ -520,6 +668,8 @@ impl ShareState {
 
 mod http;
 mod page;
+#[cfg(test)]
+mod tests;
 mod upload;
 use http::handle_http;
 use page::render_page;

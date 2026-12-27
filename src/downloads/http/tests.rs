@@ -8,6 +8,10 @@ use crate::downloads::{
     resolve_partial_paths, sanitize_filename,
 };
 use std::io::Write;
+
+#[path = "resume_integrity_tests.rs"]
+mod resume_integrity_tests;
+
 #[tokio::test]
 async fn segmented_resume_fetches_only_missing_ranges() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -150,6 +154,7 @@ async fn manual_extraction_survives_polling_and_duplicate_requests() {
                 recovery: None,
                 worker: Arc::default(),
                 publishing: false,
+                published: None,
                 stop_tx: watch::channel(StopKind::Running).0,
             },
         );
@@ -211,6 +216,7 @@ async fn removing_completed_download_can_keep_or_delete_files() {
         item.status = DownloadStatus::Completed;
         item.dest_path = Some(file.to_string_lossy().into_owned());
         item.extracted_to = Some(extracted.to_string_lossy().into_owned());
+        let published = crate::downloads::published::PublishedOutput::capture(&file).ok();
         let manager = DownloadManager::default();
         manager
             .tasks
@@ -223,6 +229,7 @@ async fn removing_completed_download_can_keep_or_delete_files() {
                     recovery: None,
                     worker: Arc::default(),
                     publishing: false,
+                    published,
                     stop_tx: watch::channel(StopKind::Running).0,
                 },
             );
@@ -270,6 +277,7 @@ async fn skipped_download_clears_dest_path_so_remove_preserves_existing_file() {
                 recovery: None,
                 worker: Arc::default(),
                 publishing: false,
+                published: None,
                 stop_tx: watch::channel(StopKind::Running).0,
             },
         );
@@ -297,6 +305,7 @@ async fn extract_rejects_incomplete_download() {
                 recovery: None,
                 worker: Arc::default(),
                 publishing: false,
+                published: None,
                 stop_tx: watch::channel(StopKind::Running).0,
             },
         );
@@ -606,6 +615,7 @@ fn setup_partial_manager(
                 recovery: Some(recovery),
                 worker: Arc::default(),
                 publishing: false,
+                published: None,
                 item,
                 stop_tx: watch::channel(StopKind::Pause).0,
             },
@@ -707,6 +717,7 @@ fn active_manager(dir: &tempfile::TempDir) -> DownloadManager {
             item: test_download(dir),
             worker: Arc::default(),
             publishing: false,
+            published: None,
             recovery: None,
             stop_tx: watch::channel(StopKind::Running).0,
         },
@@ -758,6 +769,7 @@ async fn remove_waits_for_publication_and_deletes_the_final_file() {
         let mut tasks = manager.tasks.lock().unwrap();
         let task = tasks.get_mut("abc").unwrap();
         task.publishing = false;
+        task.published = crate::downloads::published::PublishedOutput::capture(&path).ok();
         apply_publish_result(&mut task.item, &path, "published", 6, false, None, None);
     }
     drop(guard);

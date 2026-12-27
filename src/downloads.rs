@@ -14,7 +14,7 @@ use crate::prefs;
 use checkpoint::{check_probe_compatibility, has_valid_saved_chunks, verify_and_align_checkpoint};
 use http::{
     active_adapter_ids, build_clients, build_route_clients, download_segmented_live,
-    download_single, probe_download, verify_chunk_sample,
+    download_single, probe_download,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -108,6 +108,11 @@ use recovery::Recovery;
 mod remove_tests;
 mod worker;
 use worker::{StartMode, spawn_worker};
+#[cfg(test)]
+mod output_identity_tests;
+mod published;
+#[cfg(test)]
+mod shutdown_tests;
 mod task;
 struct PreparedUrlUpdate {
     item: DownloadItem,
@@ -120,6 +125,7 @@ struct DownloadTask {
     worker: Arc<tokio::sync::Mutex<()>>,
     item: DownloadItem,
     stop_tx: watch::Sender<StopKind>,
+    published: Option<published::PublishedOutput>,
 }
 
 #[derive(Clone, Default)]
@@ -193,6 +199,7 @@ impl DownloadManager {
                     worker: Arc::default(),
                     publishing: false,
                     stop_tx: watch::channel(StopKind::Pause).0,
+                    published: None,
                     item,
                 },
             );
@@ -267,6 +274,7 @@ impl DownloadManager {
                 recovery: None,
                 worker: Arc::default(),
                 publishing: false,
+                published: None,
                 item: item.clone(),
                 stop_tx,
             },
@@ -444,14 +452,53 @@ impl DownloadManager {
         }
         if delete_file {
             if removed.item.status == DownloadStatus::Completed {
-                let mut paths: Vec<PathBuf> = Vec::new();
-                if let Some(dest) = removed.item.dest_path.as_deref() {
-                    paths.push(PathBuf::from(dest));
+                if let Some(dest) = removed.item.dest_path.clone() {
+                    let path = PathBuf::from(&dest);
+                    if removed.published.is_none() && removed.item.media.is_some() && path.is_dir()
+                    {
+                        // Media playlists publish a directory; keep the existing
+                        // directory cleanup isolated from regular-file handling.
+                        if let Err(err) = fs::remove_dir_all(&path)
+                            && err.kind() != std::io::ErrorKind::NotFound
+                        {
+                            let message = format!("Could not delete {}: {err}", path.display());
+                            removed.item.error = Some(message.clone());
+                            self.tasks
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(id.to_owned(), removed);
+                            return Err(message);
+                        }
+                    } else {
+                        match published::check_published_output(&path, removed.published.as_ref()) {
+                            Ok(false) => {}
+                            Ok(true) => {
+                                if let Err(err) = fs::remove_file(&path)
+                                    && err.kind() != std::io::ErrorKind::NotFound
+                                {
+                                    let message =
+                                        format!("Could not delete {}: {err}", path.display());
+                                    removed.item.error = Some(message.clone());
+                                    self.tasks
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(id.to_owned(), removed);
+                                    return Err(message);
+                                }
+                            }
+                            Err(message) => {
+                                removed.item.error = Some(message.clone());
+                                self.tasks
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(id.to_owned(), removed);
+                                return Err(message);
+                            }
+                        }
+                    }
                 }
                 if let Some(extracted) = removed.item.extracted_to.as_deref() {
-                    paths.push(PathBuf::from(extracted));
-                }
-                for path in paths {
+                    let path = PathBuf::from(extracted);
                     let result = if path.is_dir() {
                         fs::remove_dir_all(&path)
                     } else {
@@ -677,6 +724,7 @@ impl DownloadManager {
     /// Pauses active downloads and waits briefly for workers to flush
     /// checkpoints and close file handles before process exit.
     pub async fn shutdown(&self) {
+        const SHUTDOWN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
         let gates: Vec<Arc<tokio::sync::Mutex<()>>> = {
             let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
             let mut gates = Vec::new();
@@ -688,9 +736,8 @@ impl DownloadManager {
             }
             gates
         };
-        for gate in gates {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), gate.lock()).await;
-        }
+        let wait_for_gates = futures_util::future::join_all(gates.iter().map(|gate| gate.lock()));
+        let _ = tokio::time::timeout(SHUTDOWN_DEADLINE, wait_for_gates).await;
     }
 }
 

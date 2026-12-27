@@ -740,6 +740,18 @@ pub(super) async fn run(
     if let Some(i) = finished {
         let success = i.status == DownloadStatus::Completed;
         finish_staging(item, i.status);
+        if success
+            && !options.playlist
+            && let Some(path) = i.dest_path.as_deref()
+        {
+            let published = published::record_published_output(Path::new(path));
+            let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(task) = tasks.get_mut(&item.id)
+                && task.stop_tx.subscribe().same_channel(&rx)
+            {
+                task.published = published;
+            }
+        }
         prefs::add_history(prefs::HistoryRecord {
             id: i.id,
             kind: "media".into(),
