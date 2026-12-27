@@ -4,7 +4,7 @@
   <p>A native Windows download manager, multi-adapter accelerator, and LAN file transfer app built with Rust and GPUI.</p>
 
   <p>
-    <a href="https://github.com/qaizxr/siphon/releases/download/v2.1.0/Siphon-2.1.0-Setup-x64.exe"><img alt="Download Siphon v2.1.0 for Windows x64" src="https://img.shields.io/badge/Download-Windows_x64_v2.1.0-1C7ED6?style=flat-square&logo=windows11&logoColor=white"></a>
+    <a href="https://github.com/qaizxr/siphon/releases/download/v2.1.1/Siphon-2.1.1-Setup-x64.exe"><img alt="Download Siphon v2.1.1 for Windows x64" src="https://img.shields.io/badge/Download-Windows_x64_v2.1.1-1C7ED6?style=flat-square&logo=windows11&logoColor=white"></a>
     <a href="https://github.com/qaizxr/siphon/releases/latest"><img alt="Release Notes" src="https://img.shields.io/github/v/release/qaizxr/siphon?style=flat-square&logo=github&color=2d333b"></a>
     <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-2d333b?style=flat-square"></a>
   </p>
@@ -56,15 +56,15 @@ Test download speed, upload speed, ping, and jitter per network adapter.
 
 ## Quick Start
 
-1. [Download Siphon 2.1.0 for Windows x64](https://github.com/qaizxr/siphon/releases/download/v2.1.0/Siphon-2.1.0-Setup-x64.exe) (Windows 10 or 11). Setup installs for the current user, adds a Start menu shortcut, and can register `.torrent` files and `magnet:` links.
+1. [Download Siphon 2.1.1 for Windows x64](https://github.com/qaizxr/siphon/releases/download/v2.1.1/Siphon-2.1.1-Setup-x64.exe) (Windows 10 or 11). Setup installs for the current user, adds a Start menu shortcut, and can register `.torrent` files and `magnet:` links.
 2. In **Downloads**, press <kbd>Ctrl</kbd> + <kbd>L</kbd> to paste a file, media, or magnet link — or select **Open torrent** (or open any `.torrent` file / `magnet:` link from Windows).
 3. For media downloads, open **Settings → Advanced** to install or check `yt-dlp`, `FFmpeg`, and `Node.js`.
 
 > [!NOTE]
-> The installer is unsigned, so Windows may display a publisher warning. You can verify the file against the [release SHA-256 checksum](https://github.com/qaizxr/siphon/releases/download/v2.1.0/Siphon-2.1.0-Setup-x64.exe.sha256):
+> The installer is unsigned, so Windows may display a publisher warning. You can verify the file against the [release SHA-256 checksum](https://github.com/qaizxr/siphon/releases/download/v2.1.1/Siphon-2.1.1-Setup-x64.exe.sha256):
 >
 > ```powershell
-> Get-FileHash .\Siphon-2.1.0-Setup-x64.exe -Algorithm SHA256
+> Get-FileHash .\Siphon-2.1.1-Setup-x64.exe -Algorithm SHA256
 > ```
 
 <details>
