@@ -8,6 +8,10 @@ use crate::downloads::{
     resolve_partial_paths, sanitize_filename,
 };
 use std::io::Write;
+
+#[path = "resume_integrity_tests.rs"]
+mod resume_integrity_tests;
+
 #[tokio::test]
 async fn segmented_resume_fetches_only_missing_ranges() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
