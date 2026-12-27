@@ -1112,7 +1112,7 @@ mod caption {
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Dwm::{
-            DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmDefWindowProc,
+            DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
             DwmSetWindowAttribute,
         },
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
@@ -1120,11 +1120,9 @@ mod caption {
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
-                DefWindowProcW, DestroyIcon, EnumThreadWindows, GetWindowTextW, HICON, HTCLOSE,
-                HTMAXBUTTON, HTMINBUTTON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR,
-                LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW,
-                WM_DPICHANGED, WM_NCDESTROY, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCMOUSELEAVE,
-                WM_SETICON,
+                DestroyIcon, EnumThreadWindows, GetWindowTextW, HICON, ICON_BIG, ICON_SMALL,
+                IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON,
+                SM_CYSMICON, SendMessageW, WM_DPICHANGED, WM_NCDESTROY, WM_SETICON,
             },
         },
     };
@@ -1182,19 +1180,7 @@ mod caption {
         _: usize,
     ) -> LRESULT {
         match msg {
-            // GPUI 0.3 consumes caption presses even with a system title bar.
-            // Let Windows track capture, cancellation and the pressed state.
-            // WM_SYSCOMMAND and WM_CLOSE still reach GPUI normally.
-            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK
-                if matches!(wparam as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) =>
-            {
-                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-            }
-            WM_NCMOUSELEAVE => {
-                // GPUI consumes this message too. Clear DWM's button highlight.
-                let mut result = 0;
-                unsafe { DwmDefWindowProc(hwnd, msg, wparam, lparam, &mut result) };
-            }
+            // GPUI owns the integrated caption hit targets and tracks button presses.
             WM_DPICHANGED => set_icons(hwnd),
             WM_NCDESTROY => {
                 unsafe { RemoveWindowSubclass(hwnd, Some(frame_proc), id) };

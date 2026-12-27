@@ -265,7 +265,9 @@ impl Shell {
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let compact = window.viewport_size().width < px(940.);
+        let hover = theme.surface_hover;
+        let controls = cfg!(windows) && !window.is_fullscreen();
+        let compact = window.viewport_size().width < px(if controls { 1080. } else { 940. });
         div()
             .id("navigation")
             .role(gpui::Role::TabList)
@@ -275,8 +277,8 @@ impl Shell {
             .flex()
             .items_center()
             .flex_shrink_0()
-            .h(px(44.))
-            .pr(px(8.))
+            .h(px(46.))
+            .when(!controls, |bar| bar.pr(px(8.)))
             .child(
                 div()
                     .debug_selector(|| "titlebar-brand".to_owned())
@@ -315,6 +317,56 @@ impl Shell {
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(self.tab(Route::Settings, compact, theme, cx))
+            .when(controls, |bar| {
+                // Windows caption glyphs at their native 10-DIP size. GPUI maps
+                // these regions to HTMINBUTTON, HTMAXBUTTON and HTCLOSE.
+                let maximize = if window.is_maximized() {
+                    ("Restore", "\u{e923}", WindowControlArea::Max)
+                } else {
+                    ("Maximize", "\u{e922}", WindowControlArea::Max)
+                };
+                bar.child(
+                    div()
+                        .w(px(8.))
+                        .h_full()
+                        .window_control_area(WindowControlArea::Drag),
+                )
+                .children(
+                    [
+                        ("Minimize", "\u{e921}", WindowControlArea::Min),
+                        maximize,
+                        ("Close", "\u{e8bb}", WindowControlArea::Close),
+                    ]
+                    .into_iter()
+                    .map(|(label, glyph, area)| {
+                        let close = matches!(area, WindowControlArea::Close);
+                        div()
+                            .id(label)
+                            .debug_selector(move || label.to_owned())
+                            .role(gpui::Role::Button)
+                            .aria_label(label)
+                            .window_control_area(area)
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .w(px(46.))
+                            .h_full()
+                            .font_family("Segoe MDL2 Assets")
+                            .text_size(px(10.))
+                            .line_height(px(10.))
+                            .text_color(theme.foreground)
+                            .hover(move |style| {
+                                style.bg(if close {
+                                    gpui::rgb(0xc42b1c).into()
+                                } else {
+                                    hover
+                                })
+                            })
+                            .child(glyph)
+                    }),
+                )
+            })
     }
 
     fn tab(
@@ -589,10 +641,10 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     #[test]
-    fn main_window_keeps_system_caption_and_resize_controls() {
+    fn main_window_integrates_windows_caption_and_keeps_resize_controls() {
         let options = crate::window_options(gpui::Bounds::default());
         let caption = options.titlebar.unwrap();
-        assert!(!caption.appears_transparent);
+        assert_eq!(caption.appears_transparent, cfg!(windows));
         assert_eq!(caption.title.as_deref(), Some("Siphon"));
         assert!(options.is_movable && options.is_minimizable && options.is_resizable);
         assert_eq!(
@@ -638,8 +690,11 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             assert_eq!(shell.read_with(&cx, |shell, _| shell.route), route);
             let workspace = cx.debug_bounds("workspace").unwrap();
-            assert_eq!(workspace.origin, gpui::point(px(8.), px(44.)));
-            assert_eq!(workspace.size, gpui::size(px(744.), px(468.)));
+            // 46 DIPs spans 57.5 device pixels at 125% DPI.
+            assert_eq!(workspace.left(), px(8.));
+            assert!((workspace.top() - px(46.)).abs() <= px(0.41));
+            assert_eq!(workspace.size.width, px(744.));
+            assert_eq!(workspace.bottom(), px(512.));
             // The mask's inner curve is 18 logical pixels at device scale.
             let quads = cx.update(|window, _| window.painted_quads());
             assert!(
@@ -648,7 +703,8 @@ mod tests {
                         && q.border_widths.top.0 > 0.
                         && q.corner_radii.top_left.0 - q.border_widths.top.0 == 18. * 1.25
                         && q.bounds.left().0 + q.border_widths.left.0 == 8. * 1.25
-                        && q.bounds.top().0 + q.border_widths.top.0 == 44. * 1.25
+                        && q.bounds.top().0 + q.border_widths.top.0
+                            == f32::from(workspace.top()) * 1.25
                 }),
                 "missing corner mask on {route:?}"
             );
@@ -952,7 +1008,7 @@ mod tests {
             .filter(|route| *route != Route::Settings)
             .collect();
 
-        for width in [760., 920., 939., 940., 1020., 1180., 1920.] {
+        for width in [760., 920., 939., 940., 1020., 1079., 1080., 1180., 1920.] {
             cx.simulate_resize(gpui::size(px(width), px(640.)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -972,12 +1028,12 @@ mod tests {
                     "{route:?} height at {width}: {rect:?}"
                 );
                 let top_margin = rect.top();
-                let bottom_margin = px(44.) - rect.bottom();
+                let bottom_margin = px(46.) - rect.bottom();
                 assert!(
                     top_margin > px(0.)
                         && bottom_margin > px(0.)
                         && (top_margin - bottom_margin).abs() <= px(1.),
-                    "{route:?} should be vertically centered inside 44px bar at {width}: {rect:?}"
+                    "{route:?} should be vertically centered inside 46px bar at {width}: {rect:?}"
                 );
                 assert_eq!(
                     rect.top(),
@@ -1024,6 +1080,17 @@ mod tests {
                 "settings tab clipped at {width}: {settings_rect:?}"
             );
 
+            #[cfg(windows)]
+            {
+                let buttons =
+                    ["Minimize", "Maximize", "Close"].map(|name| cx.debug_bounds(name).unwrap());
+                assert!(settings_rect.right() <= buttons[0].left());
+                assert_eq!(buttons[2].right(), px(width));
+                for (i, button) in buttons.iter().enumerate() {
+                    assert_eq!(button.size, gpui::size(px(46.), px(46.)));
+                    assert_eq!(button.left(), px(width - (3 - i) as f32 * 46.));
+                }
+            }
             // Switching active tab never shifts floating tab geometry at this width.
             shell.update_in(&mut cx, |shell, window, cx| {
                 shell.navigate(Route::Settings, window, cx);
