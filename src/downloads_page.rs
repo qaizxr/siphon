@@ -1834,7 +1834,8 @@ mod tests {
             cx.simulate_resize(size(px(width), px(460.)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let initial_body = cx.debug_bounds("downloads-body").unwrap();
-            assert!(initial_body.size.width >= px(width - 32.));
+            // The queue sits inside 16px page insets and a 1px border on each side.
+            assert!(initial_body.size.width >= px(width - 2. * (16. + 1.)));
             assert!(initial_body.size.height >= px(80.), "{initial_body:?}");
             assert_eq!(cx.debug_bounds("queue-Upload").is_some(), width == 1180.);
             let filter_track = cx.debug_bounds("downloads-filters").unwrap();
