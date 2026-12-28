@@ -73,13 +73,16 @@ impl DownloadsPage {
         let count = rows.len();
         let total = self.items.len() + self.torrent_items.len();
         let (down, up) = self.live_throughput();
-        let columns = Column::for_width(width);
+        let columns = Column::for_width(width - 2.);
         let has_link = !self.input.read(cx).value().trim().is_empty();
         let header = div()
             .flex()
             .items_center()
             .flex_shrink_0()
-            .h(px(32.))
+            .h(px(36.))
+            .bg(theme.card)
+            .border_b_1()
+            .border_color(theme.control_border)
             .children(columns.iter().copied().map(|column| {
                 let (label, _) = column.spec();
                 let order = self.sort.filter(|(key, _)| *key == column);
@@ -95,7 +98,9 @@ impl DownloadsPage {
                     .debug_selector(move || format!("queue-{label}"))
                     .cursor_pointer()
                     .h_full()
-                    .rounded(px(crate::ui::SEGMENT_RADIUS))
+                    .when(column != Column::Name, |el| {
+                        el.border_l_1().border_color(theme.border)
+                    })
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if order.is_some() {
@@ -345,8 +350,19 @@ impl DownloadsPage {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(header)
-            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .rounded(px(crate::ui::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(theme.control_border)
+                    .child(header)
+                    .child(body),
+            )
             .children(actions)
             .when(total > 0 && self.expand_graph, |el| {
                 el.child(self.live_activity(compact, theme).into_any_element())
@@ -787,7 +803,9 @@ impl<'a> QueueRow<'a> {
             .flex()
             .items_center()
             .h(px(40.))
-            .rounded(px(crate::ui::SEGMENT_RADIUS))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(theme.border)
             .text_size(px(13.))
             .when(!selected, |el| {
                 el.hover(|style| style.bg(theme.surface_hover.opacity(0.55)))
