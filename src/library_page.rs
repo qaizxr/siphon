@@ -377,6 +377,7 @@ pub(crate) fn record_row<T: 'static>(
         .gap(px(16.))
         .flex_shrink_0()
         .py(px(10.))
+        .rounded(px(crate::ui::CONTROL_RADIUS))
         .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
         .child(
             div()

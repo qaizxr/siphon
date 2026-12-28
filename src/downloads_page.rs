@@ -1505,18 +1505,24 @@ impl DownloadsPage {
         let target = fraction.clamp(0.0, 1.0);
         div()
             .h(px(6.))
-            .rounded_full()
+            .rounded(px(crate::ui::PROGRESS_RADIUS))
             .overflow_hidden()
             .bg(theme.muted)
-            .child(div().h_full().rounded_full().bg(color).with_spring(
-                id,
-                SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(target),
-                |el, value| {
-                    el.w(gpui::Length::Definite(gpui::DefiniteLength::Fraction(
-                        value.clamp(0.0, 1.0),
-                    )))
-                },
-            ))
+            .child(
+                div()
+                    .h_full()
+                    .rounded(px(crate::ui::PROGRESS_RADIUS))
+                    .bg(color)
+                    .with_spring(
+                        id,
+                        SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(target),
+                        |el, value| {
+                            el.w(gpui::Length::Definite(gpui::DefiniteLength::Fraction(
+                                value.clamp(0.0, 1.0),
+                            )))
+                        },
+                    ),
+            )
     }
 }
 

@@ -746,7 +746,7 @@ impl SettingsPage {
             .aria_toggled(checked.into())
             .tab_index(0)
             .cursor_pointer()
-            .rounded(px(8.))
+            .rounded(px(crate::ui::CONTROL_RADIUS))
             .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
             .focus_visible(|style| style.border_1().border_color(theme.ring))
             .on_click(cx.listener(move |page, _, _, cx| change(page, cx)))
@@ -766,10 +766,9 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    fn pill(control: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    fn control_focus(control: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
         control
             .h(px(32.))
-            .rounded_full()
             .tab_index(0)
             .focus_visible(|style| style.border_1().border_color(palette().ring))
     }
@@ -792,7 +791,7 @@ impl SettingsPage {
             .children(choices.map(|(id, text, value)| {
                 let selected = value == current;
                 let seg = crate::ui::segment(id, selected, theme)
-                    .map(Self::pill)
+                    .map(Self::control_focus)
                     .role(gpui::Role::RadioButton)
                     .aria_label(text)
                     .aria_toggled(selected.into())
@@ -836,7 +835,7 @@ impl SettingsPage {
                                 active,
                                 theme,
                             )
-                            .map(Self::pill)
+                            .map(Self::control_focus)
                             .debug_selector(move || selector.to_owned())
                             .role(gpui::Role::Tab)
                             .aria_label(label)
@@ -904,7 +903,7 @@ impl SettingsPage {
                         cx,
                         Self::discard,
                     )
-                    .map(Self::pill)
+                    .map(Self::control_focus)
                     .debug_selector(|| "discard-settings".into()),
                 )
                 .child(
@@ -916,7 +915,7 @@ impl SettingsPage {
                         cx,
                         Self::save,
                     )
-                    .map(Self::pill)
+                    .map(Self::control_focus)
                     .debug_selector(|| "save-settings".into()),
                 )
             })

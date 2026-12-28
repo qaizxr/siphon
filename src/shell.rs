@@ -34,7 +34,7 @@ use crate::speedtest_page::SpeedTestPage;
 use crate::theme::{Palette, palette};
 use crate::transfer_page::TransferPage;
 
-const WORKSPACE_RADIUS: f32 = 18.;
+const WORKSPACE_RADIUS: f32 = crate::ui::CARD_RADIUS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Route {
@@ -437,7 +437,7 @@ impl Shell {
             .when(!icon_only, |el| el.px(px(if compact { 10. } else { 12. })))
             .h(px(32.))
             .flex_shrink_0()
-            .rounded_full()
+            .rounded(px(crate::ui::CONTROL_RADIUS))
             .text_size(px(13.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .whitespace_nowrap()
@@ -695,13 +695,14 @@ mod tests {
             assert!((workspace.top() - px(46.)).abs() <= px(0.41));
             assert_eq!(workspace.size.width, px(744.));
             assert_eq!(workspace.bottom(), px(512.));
-            // The mask's inner curve is 18 logical pixels at device scale.
+            // The mask's inner curve matches WORKSPACE_RADIUS at device scale.
             let quads = cx.update(|window, _| window.painted_quads());
             assert!(
                 quads.iter().any(|q| {
                     q.border_color == palette().sidebar
                         && q.border_widths.top.0 > 0.
-                        && q.corner_radii.top_left.0 - q.border_widths.top.0 == 18. * 1.25
+                        && q.corner_radii.top_left.0 - q.border_widths.top.0
+                            == WORKSPACE_RADIUS * 1.25
                         && q.bounds.left().0 + q.border_widths.left.0 == 8. * 1.25
                         && q.bounds.top().0 + q.border_widths.top.0
                             == f32::from(workspace.top()) * 1.25

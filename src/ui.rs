@@ -15,6 +15,21 @@ const CONTROL_HEIGHT: f32 = 32.;
 const CONTROL_GAP: f32 = 8.;
 const INSET: f32 = 16.;
 const GROUP_GAP: f32 = 16.;
+/// Corner radius for standard 32px controls: buttons, icon buttons, inputs,
+/// selects, tabs, inline chips, and alert banners.
+pub const CONTROL_RADIUS: f32 = 8.;
+/// Corner radius for segments inside a recessed [`segment_strip`].
+pub const SEGMENT_RADIUS: f32 = 6.;
+/// Outer corner radius for [`segment_strip`] (`SEGMENT_RADIUS` + 3px padding).
+pub const SEGMENT_TRACK_RADIUS: f32 = 9.;
+/// Corner radius for compact inline badges and status chips.
+pub const BADGE_RADIUS: f32 = 6.;
+/// Corner radius for raised cards, modals, panels, and floating notices.
+pub const CARD_RADIUS: f32 = 12.;
+/// Corner radius for small square checkboxes.
+pub const CHECKBOX_RADIUS: f32 = 4.;
+/// Corner radius for slim horizontal progress bars.
+pub const PROGRESS_RADIUS: f32 = 2.;
 const CLOSE_ICON: &str = "icons/close.svg";
 
 // GPUI only paints an SVG if the SVG itself has a text color.
@@ -37,7 +52,7 @@ fn control(id: impl Into<ElementId>, theme: &Palette) -> gpui::Stateful<gpui::Di
         .justify_center()
         .flex_shrink_0()
         .h(px(CONTROL_HEIGHT))
-        .rounded_full()
+        .rounded(px(CONTROL_RADIUS))
         .focus_visible(|style| {
             style.shadow(vec![
                 gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(3.)),
@@ -187,7 +202,10 @@ pub fn pane() -> gpui::Div {
 
 /// Filled field with the native focus ring.
 pub fn text_input(input: Input, theme: &Palette) -> Input {
-    input.bg(theme.muted).rounded_full().h(px(CONTROL_HEIGHT))
+    input
+        .bg(theme.muted)
+        .rounded(px(CONTROL_RADIUS))
+        .h(px(CONTROL_HEIGHT))
 }
 
 /// Inline state for list rows. Keep the wording legible without relying on color.
@@ -325,7 +343,7 @@ fn styled_action(
         .child(self::label(label.text))
 }
 
-/// A circular action with an accessible name and a full-size pointer target.
+/// A rounded-square icon action with an accessible name and a full-size pointer target.
 pub fn icon_button(
     id: impl Into<ElementId>,
     path: &'static str,
@@ -603,13 +621,15 @@ pub fn toggle<T: 'static>(
                                 track.origin + gpui::point(inset + snap(travel * p), inset),
                                 gpui::size(diameter, diameter),
                             );
+                            let track_radius = snap(px(7.));
+                            let thumb_radius = (track_radius - inset).max(snap(px(2.)));
                             window.paint_quad(
                                 gpui::fill(track, blend_color(track_off, track_on, p))
-                                    .corner_radii(track.size.height / 2.),
+                                    .corner_radii(track_radius),
                             );
                             window.paint_quad(
                                 gpui::fill(thumb, blend_color(thumb_off, thumb_on, p))
-                                    .corner_radii(diameter / 2.),
+                                    .corner_radii(thumb_radius),
                             );
                         },
                     )
@@ -626,6 +646,7 @@ pub fn segment(
     theme: &Palette,
 ) -> gpui::Stateful<gpui::Div> {
     control(id, theme)
+        .rounded(px(SEGMENT_RADIUS))
         .role(gpui::Role::RadioButton)
         .aria_toggled(selected.into())
         .gap(px(6.))
@@ -684,7 +705,7 @@ pub fn choice_button<T: 'static>(
         .child(self::label(label))
 }
 
-/// Borderless darker recessed pill track for mutually exclusive segments or tabs,
+/// Borderless darker recessed track for mutually exclusive segments or tabs,
 /// allowing longer sets to wrap cleanly.
 pub fn segment_strip(theme: &Palette) -> gpui::Div {
     div()
@@ -694,7 +715,7 @@ pub fn segment_strip(theme: &Palette) -> gpui::Div {
         .min_w_0()
         .p(px(3.))
         .gap(px(2.))
-        .rounded_full()
+        .rounded(px(SEGMENT_TRACK_RADIUS))
         .bg(theme.control_track)
 }
 
@@ -752,7 +773,7 @@ pub fn card(theme: &Palette) -> gpui::Div {
         .flex_col()
         .min_w_0()
         .gap(px(GROUP_GAP))
-        .rounded(px(18.))
+        .rounded(px(CARD_RADIUS))
         .bg(theme.card)
         .p(px(INSET))
 }
@@ -838,7 +859,7 @@ pub fn error_line(message: SharedString, theme: &Palette) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(px(8.))
-        .rounded(px(16.))
+        .rounded(px(CONTROL_RADIUS))
         .bg(theme.destructive.opacity(0.12))
         .px(px(12.))
         .py(px(9.))
@@ -1094,22 +1115,26 @@ mod tests {
                     assert_eq!(window.scale_factor(), scale);
                     window.painted_quads()
                 });
-                let track = quads
+                let track_quad = quads
                     .iter()
                     .find(|q| {
                         q.bounds.size.width.0 == (40. * scale).round()
                             && q.bounds.size.height.0 == (24. * scale).round()
+                            && q.corner_radii.top_left.0 > 0.
                     })
-                    .unwrap()
-                    .bounds;
-                let thumb = quads
+                    .unwrap_or_else(|| {
+                        panic!("no rounded track quad at scale={scale}: {quads:#?}")
+                    });
+                let track = track_quad.bounds;
+                let thumb_quad = quads
                     .iter()
                     .find(|q| {
                         q.bounds.size.width == q.bounds.size.height
                             && track.contains(&q.bounds.center())
+                            && q.corner_radii.top_left.0 > 0.
                     })
-                    .unwrap()
-                    .bounds;
+                    .unwrap();
+                let thumb = thumb_quad.bounds;
                 let inset = (4. * scale).round();
                 let horizontal = if checked {
                     track.right() - thumb.right()
@@ -1119,6 +1144,11 @@ mod tests {
                 assert_eq!(horizontal.0, inset, "checked={checked}, scale={scale}");
                 assert_eq!((thumb.top() - track.top()).0, inset);
                 assert_eq!((track.bottom() - thumb.bottom()).0, inset);
+                assert_eq!(track_quad.corner_radii.top_left.0, (7. * scale).round());
+                assert_eq!(
+                    track_quad.corner_radii.top_left.0 - thumb_quad.corner_radii.top_left.0,
+                    inset
+                );
             }
         }
     }
@@ -1158,9 +1188,9 @@ mod tests {
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         for width in [760., 1180.] {
             cx.simulate_resize(size(px(width), px(520.)));
-            let quads = cx.update(|window, cx| {
+            let (scale, quads) = cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
-                window.painted_quads()
+                (window.scale_factor(), window.painted_quads())
             });
             let track = cx.debug_bounds("seg-track").unwrap();
             let a = cx.debug_bounds("seg-a").unwrap();
@@ -1171,10 +1201,18 @@ mod tests {
             assert!(a.right() < b.left());
             assert!(track.right() <= px(width - 16.));
             assert!(
-                quads
-                    .iter()
-                    .any(|q| q.background == crate::theme::palette().control_track.into()),
-                "missing recessed control_track quad at {width}"
+                quads.iter().any(|q| {
+                    q.background == crate::theme::palette().control_track.into()
+                        && q.corner_radii.top_left.0 == SEGMENT_TRACK_RADIUS * scale
+                }),
+                "missing recessed control_track quad with rounded-square corners at {width} (scale={scale})"
+            );
+            assert!(
+                quads.iter().any(|q| {
+                    q.background == crate::theme::palette().control_selected.into()
+                        && q.corner_radii.top_left.0 == SEGMENT_RADIUS * scale
+                }),
+                "missing selected segment quad with concentric corners at {width} (scale={scale})"
             );
         }
     }
