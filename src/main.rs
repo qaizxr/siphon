@@ -27,10 +27,9 @@ use gpui_platform::application;
 fn window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        // Keep the task switcher title but draw navigation in the Windows caption.
         titlebar: Some(TitlebarOptions {
             title: Some("Siphon".into()),
-            appears_transparent: cfg!(windows),
+            appears_transparent: false,
             traffic_light_position: None,
         }),
         window_min_size: Some(size(px(760.), px(520.))),

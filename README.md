@@ -27,7 +27,7 @@
 - **Encrypted LAN Device Transfer** — Discover nearby PCs via mDNS and UDP broadcast, pair with a 6-digit code, and send files, folders, or text over mutual TLS 1.3 with pinned peer certificates.
 - **Browser Sharing** — Share files over LAN with phones or other devices using a QR code and optional uploads, with file identity checks and immediate cancellation when sharing stops.
 - **Per-Adapter Speed Test** — Measure download, upload, ping, and jitter independently for each network interface.
-- **Native Windows UI** — Fast, GPU-accelerated Rust + GPUI desktop app with a single integrated title bar, floating tabs, sidebar-free layouts, and built-in update checks.
+- **Native Windows UI** — Fast, GPU-accelerated Rust + GPUI desktop app with a native Windows title bar, an adaptive navigation sidebar, live network activity, and built-in update checks.
 
 > [!WARNING]
 > Paired LAN transfers and text messages are encrypted with mutual TLS 1.3 using pinned device certificates verified via the 6-digit pairing code. **Browser Share (HTTP)** and **LAN discovery announcements (mDNS and UDP broadcast)** remain unencrypted, and unpaired transfers are not authenticated against active man-in-the-middle attacks. Read the [security and limitations](docs/REFERENCE.md#security-and-limitations) before sharing sensitive files on untrusted networks.
@@ -91,4 +91,4 @@ For pull requests, describe the change, add tests where applicable, and run the 
 
 ## License
 
-Siphon is licensed under the [MIT License](LICENSE). Bundled Inter fonts are distributed under the [SIL Open Font License](assets/fonts/OFL.txt). Third-party crates and optional media tools retain their respective licenses.
+Siphon is licensed under the [MIT License](LICENSE). Bundled DM Sans fonts are distributed under the [SIL Open Font License](assets/fonts/DMSans-OFL.txt). Third-party crates and optional media tools retain their respective licenses.

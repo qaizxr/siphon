@@ -116,7 +116,7 @@ src/                     Application and library sources
   theme.rs               Neutral dark design tokens and GPUI component theme mapping
   ui.rs                  Shared building blocks and formatters
 assets/icons/            Bundled solid Fluent SVG icons and Siphon brand mark
-assets/fonts/            Bundled fonts
+assets/fonts/            Bundled DM Sans font faces and OFL license
 assets/share/            Embedded browser templates and CSS
 tests/                   Windows integration regression suite (recovery, sharing, native frame)
 ```

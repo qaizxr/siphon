@@ -71,9 +71,9 @@
       <path d="${line(d)}" fill="none" stroke="var(--sky)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
       <path d="${line(u)}" fill="none" stroke="var(--soft-blue)" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
       <circle cx="${d[d.length - 1][0]}" cy="${d[d.length - 1][1]}" r="3" fill="var(--sky)"/>
-      <text x="0" y="${h - 6}" font-family="Inter, sans-serif" font-size="9.5" fill="var(--muted)">-60s</text>
-      <text x="${w / 2}" y="${h - 6}" text-anchor="middle" font-family="Inter, sans-serif" font-size="9.5" fill="var(--muted)">-30s</text>
-      <text x="${w}" y="${h - 6}" text-anchor="end" font-family="Inter, sans-serif" font-size="9.5" fill="var(--muted)">Now</text>
+      <text x="0" y="${h - 6}" font-family="DM Sans, sans-serif" font-size="9.5" fill="var(--muted)">-60s</text>
+      <text x="${w / 2}" y="${h - 6}" text-anchor="middle" font-family="DM Sans, sans-serif" font-size="9.5" fill="var(--muted)">-30s</text>
+      <text x="${w}" y="${h - 6}" text-anchor="end" font-family="DM Sans, sans-serif" font-size="9.5" fill="var(--muted)">Now</text>
     </svg>`;
   }
 
@@ -363,7 +363,7 @@
     const labels = ticks
       .map(([f, label]) => {
         const [x, y] = pt(start + f * sweep, 101);
-        return `<text x="${x.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="middle" font-family="Inter, sans-serif" font-size="10.5" font-weight="500" fill="var(--muted)">${label}</text>`;
+        return `<text x="${x.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="middle" font-family="DM Sans, sans-serif" font-size="10.5" font-weight="500" fill="var(--muted)">${label}</text>`;
       })
       .join('');
     const tickMarks = Array.from({ length: 37 }, (_, i) => {
@@ -381,9 +381,9 @@
       <circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="7" fill="var(--sky)" opacity="0.28"/>
       <circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="4" fill="var(--sky)"/>
       ${labels}
-      <text x="${cx}" y="153" text-anchor="middle" font-family="Inter, sans-serif" font-size="58" font-weight="600" letter-spacing="-2.5" fill="var(--text)">286</text>
-      <text x="${cx}" y="176" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" font-weight="500" fill="var(--muted)">Mbps</text>
-      <text x="${cx}" y="195" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" font-weight="500" fill="var(--sky-text)">Download</text>
+      <text x="${cx}" y="153" text-anchor="middle" font-family="DM Sans, sans-serif" font-size="58" font-weight="600" letter-spacing="-2.5" fill="var(--text)">286</text>
+      <text x="${cx}" y="176" text-anchor="middle" font-family="DM Sans, sans-serif" font-size="11.5" font-weight="500" fill="var(--muted)">Mbps</text>
+      <text x="${cx}" y="195" text-anchor="middle" font-family="DM Sans, sans-serif" font-size="11.5" font-weight="500" fill="var(--sky-text)">Download</text>
     </svg>`;
   }
 
@@ -587,10 +587,10 @@
 
     const controlsPane = `<section class="pane" style="flex:1.08">
       <div class="pane-pad" style="padding:16px 18px">
-        <div class="between"><div><div class="micro">Foundations</div><h2 style="margin-top:2px">Controls & tokens</h2></div><span class="micro" style="text-transform:none;letter-spacing:0;font-weight:400">Inter · 7px radius</span></div>
+        <div class="between"><div><div class="micro">Foundations</div><h2 style="margin-top:2px">Controls & tokens</h2></div><span class="micro" style="text-transform:none;letter-spacing:0;font-weight:400">DM Sans · 7px radius</span></div>
         <div class="specimen-section" style="margin-top:11px"><div class="micro">Buttons</div><div class="specimen-row"><span class="btn primary">${icon('download', 12)}<span>Download</span></span><span class="btn">${icon('pause', 12)}<span>Pause</span></span><span class="btn ghost">${icon('copy', 12)}<span>Copy link</span></span><span class="btn danger">${icon('stop-circle', 12)}<span>Stop server</span></span><span class="btn disabled">${icon('folder', 12)}<span>Folder</span></span></div></div>
         <div class="specimen-section"><div class="micro">Icon buttons · 34px, 7px radius</div><div class="specimen-row"><span class="icon-btn bg">${icon('pause', 14)}</span><span class="icon-btn bg">${icon('folder-open', 14)}</span><span class="icon-btn bg">${icon('copy', 14)}</span><span class="icon-btn bg danger">${icon('delete', 14)}</span><span class="icon-btn bg" style="color:var(--text)">${icon('close', 12)}</span></div></div>
-        <div class="specimen-section"><div class="micro">Toggles · flat track, circular thumb</div><div class="specimen-row" style="gap:14px"><span class="row gap6">${sw(true)}<span class="dim" style="font-size:11px">On</span></span><span class="row gap6">${sw(false)}<span class="dim" style="font-size:11px">Off</span></span></div></div>
+        <div class="specimen-section"><div class="micro">Toggles · pill track, circular thumb</div><div class="specimen-row" style="gap:14px"><span class="row gap6">${sw(true)}<span class="dim" style="font-size:11px">On</span></span><span class="row gap6">${sw(false)}<span class="dim" style="font-size:11px">Off</span></span></div></div>
         <div class="specimen-section"><div class="micro">Segmented control</div><div class="specimen-row"><div class="seg"><span class="seg-item active">All <span class="count">7</span></span><span class="seg-item">Active <span class="count">3</span></span><span class="seg-item">Paused <span class="count">1</span></span><span class="seg-item">Completed <span class="count">3</span></span></div></div></div>
         <div class="specimen-section"><div class="micro">Inputs · focus ring</div><div class="specimen-row" style="gap:8px"><div class="input" style="flex:1;min-width:150px">${icon('search', 13)}<span class="placeholder">Search downloads</span><kbd>Ctrl F</kbd></div><div class="input focus" style="flex:1;min-width:150px">${icon('link', 13)}<span class="placeholder">Paste a link…</span></div></div></div>
         <div class="specimen-section"><div class="micro">Palette</div><div class="swatches">${swatches}</div></div>
