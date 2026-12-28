@@ -126,6 +126,13 @@ pub(super) struct Probe {
     pub(super) final_url: String,
 }
 
+impl Probe {
+    pub(super) fn can_segment(&self) -> bool {
+        // Only a strong validator binds independent ranges to one version.
+        self.supports_ranges && self.total >= super::MIN_MULTI_SIZE && self.etag.is_some()
+    }
+}
+
 pub(super) async fn probe_download(
     clients: &[reqwest::Client],
     url: &str,
@@ -1719,6 +1726,23 @@ async fn worker_loop(
     }
 }
 
+async fn finish_single(file: &mut tokio::fs::File, downloaded: u64) -> Result<(), String> {
+    // Tokio can defer the last write error until flush, even if sync_data succeeds.
+    tokio::io::AsyncWriteExt::flush(file)
+        .await
+        .map_err(|e| format!("Disk flush failed: {e}"))?;
+    file.sync_data()
+        .await
+        .map_err(|e| format!("Disk sync failed: {e}"))?;
+    let stored = file.metadata().await.map_err(|e| e.to_string())?.len();
+    if stored != downloaded {
+        return Err(format!(
+            "Incomplete file on disk ({stored} of {downloaded} bytes)"
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn download_single(
     manager: &DownloadManager,
@@ -1804,9 +1828,7 @@ pub(super) async fn download_single(
                         last_error = format!("Incomplete download ({downloaded} of {total} bytes)");
                         break;
                     }
-                    file.sync_data()
-                        .await
-                        .map_err(|e| format!("Disk flush failed: {e}"))?;
+                    finish_single(&mut file, downloaded).await?;
                     update_progress(manager, id, stop_rx, |item| {
                         item.downloaded_bytes = downloaded;
                         if total > 0 {

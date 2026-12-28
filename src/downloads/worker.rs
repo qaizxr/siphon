@@ -175,8 +175,8 @@ async fn run_download(
     } else {
         probe.final_url.as_str()
     };
-    let use_segments = probe.supports_ranges && probe.total >= MIN_MULTI_SIZE;
-    let result = if use_segments {
+    let mut replacement = None;
+    let result = if probe.can_segment() {
         download_segmented_live(
             manager,
             id,
@@ -191,23 +191,33 @@ async fn run_download(
         )
         .await
     } else {
-        if has_valid_saved_chunks(&temp_path, &state_path, CHUNK_SIZE) {
+        let saved = has_valid_saved_chunks(&temp_path, &state_path, CHUNK_SIZE);
+        if saved && !probe.supports_ranges {
             return Err(
                 "The server does not support resuming this download. Existing partial progress was kept."
                     .to_string(),
             );
         }
-        // A single stream overwrites the partial file, invalidating any saved chunks.
-        let (_, new_state) = partial_paths(&dir, id);
-        let (_, old_state) = legacy_partial_paths(&dir, id);
-        let _ = fs::remove_file(&new_state);
-        let _ = fs::remove_file(&old_state);
+        if saved {
+            // Keep the checkpoint intact until the unvalidated source has been
+            // fetched in one response and successfully published.
+            replacement = Some(
+                tempfile::NamedTempFile::new_in(&dir)
+                    .map_err(|e| e.to_string())?
+                    .into_temp_path(),
+            );
+        } else {
+            let (_, new_state) = partial_paths(&dir, id);
+            let (_, old_state) = legacy_partial_paths(&dir, id);
+            let _ = fs::remove_file(&new_state);
+            let _ = fs::remove_file(&old_state);
+        }
         download_single(
             manager,
             id,
             &clients,
             download_url,
-            &temp_path,
+            replacement.as_deref().unwrap_or(&temp_path),
             probe.total,
             &mut stop_rx,
         )
@@ -219,7 +229,9 @@ async fn run_download(
         return Ok(());
     }
 
-    let total = fs::metadata(&temp_path).map_err(|e| e.to_string())?.len();
+    let total = fs::metadata(replacement.as_deref().unwrap_or(&temp_path))
+        .map_err(|e| e.to_string())?
+        .len();
     {
         let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
         if !tasks
@@ -234,9 +246,15 @@ async fn run_download(
     let published_is_legacy = temp_path == old_part;
     // Publish the verified partial file under its final name.
     let policy = prefs::snapshot().conflict_policy;
-    let mut partial = tempfile::TempPath::try_from_path(temp_path).map_err(|e| e.to_string())?;
-    // A failed rename must leave the resumable file intact.
-    partial.disable_cleanup(true);
+    let replacing_saved = replacement.is_some();
+    let partial = if let Some(path) = replacement {
+        path
+    } else {
+        let mut path = tempfile::TempPath::try_from_path(&temp_path).map_err(|e| e.to_string())?;
+        // A failed rename must leave the resumable file intact.
+        path.disable_cleanup(true);
+        path
+    };
     let (final_path, skipped) = publish_file(partial, &dir.join(&filename), policy)
         .map_err(|e| format!("Could not finalize download: {e}"))?;
     let published = if skipped {
@@ -247,6 +265,9 @@ async fn run_download(
     let _ = fs::remove_file(&state_path);
     let _ = fs::remove_file(&new_state);
     let _ = fs::remove_file(&old_state);
+    if replacing_saved && temp_path != final_path {
+        let _ = fs::remove_file(&temp_path);
+    }
     if !published_is_legacy {
         let _ = fs::remove_file(&old_part);
     } else if new_part != old_part {

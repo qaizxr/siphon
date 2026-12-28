@@ -13,6 +13,44 @@ use std::io::Write;
 mod resume_integrity_tests;
 
 #[tokio::test]
+async fn multi_chunk_download_requires_a_strong_validator() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (etag, expected) in [
+        (None, false),
+        (Some(r#"W/"v1""#), false),
+        (Some(r#""v1""#), true),
+    ] {
+        let (url, server) = spawn_range_server(vec![1; CHUNK_SIZE as usize + 1], etag, true).await;
+        let probe = probe_download(std::slice::from_ref(&client), &url)
+            .await
+            .unwrap();
+        assert!(probe.supports_ranges && probe.total > CHUNK_SIZE);
+        assert_eq!(probe.can_segment(), expected, "{etag:?}");
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn single_stream_reports_deferred_final_write_failure() {
+    use tokio::io::AsyncWriteExt;
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    let mut file = tokio::fs::File::open(temp.path()).await.unwrap();
+    // A read-only handle accepts the queued write, then fails on the blocking thread.
+    file.write_all(b"last block").await.unwrap();
+    let err = finish_single(&mut file, 10).await.unwrap_err();
+    assert!(err.contains("Disk flush failed"), "{err}");
+}
+
+#[tokio::test]
+async fn single_stream_checks_actual_length_before_publication() {
+    let mut file = tokio::fs::File::from_std(tempfile::tempfile().unwrap());
+    file.set_len(3).await.unwrap();
+    let err = finish_single(&mut file, 4).await.unwrap_err();
+    assert!(err.contains("3 of 4 bytes"), "{err}");
+    finish_single(&mut file, 3).await.unwrap();
+}
+
+#[tokio::test]
 async fn segmented_resume_fetches_only_missing_ranges() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let dir = tempfile::tempdir().unwrap();

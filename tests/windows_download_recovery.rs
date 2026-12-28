@@ -270,7 +270,7 @@ async fn serve_range_connection(
     if write_half.write_all(head.as_bytes()).await.is_err() || write_half.flush().await.is_err() {
         return;
     }
-    let stalls = range.is_some() && len > 1 && stalled_chunks.contains(&(start / CHUNK_SIZE));
+    let stalls = len > 1 && stalled_chunks.contains(&(start / CHUNK_SIZE));
     if stalls {
         std::future::pending::<()>().await;
     }
@@ -306,6 +306,61 @@ async fn wait_for_range_request(server: &RangeServer, wanted: (u64, u64)) {
         },
     )
     .await;
+}
+
+#[tokio::test]
+async fn weak_etag_uses_one_full_get_and_preserves_checkpoint_on_interruption() {
+    for saved in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let pending = root.path().join("pending");
+        let files = root.path().join("files");
+        fs::create_dir_all(&pending).unwrap();
+        fs::create_dir_all(&files).unwrap();
+        let id = "aabbccdd";
+        let total = CHUNK_SIZE * 2;
+        let partial = files.join(format!(".siphon-{id}.part"));
+        let state = files.join(format!(".siphon-{id}.state.json"));
+        if saved {
+            write_checkpoint(
+                &partial,
+                &state,
+                Some("\"old\""),
+                total,
+                &[0],
+                &vec![1; total as usize],
+            );
+        }
+        let before = (fs::read(&partial).ok(), fs::read(&state).ok());
+        let server =
+            RangeServer::start(vec![2; total as usize], "W/\"new\"", "changed.bin", [0, 1]).await;
+        write_record(&pending, id, &files, &server.url("/changed.bin"), total);
+        let manager = DownloadManager::default();
+        // Recovery requires a partial even when no bytes have been downloaded.
+        if !saved {
+            fs::write(&partial, []).unwrap();
+        }
+        assert!(manager.restore_from(&pending));
+        if !saved {
+            fs::remove_file(&partial).unwrap();
+        }
+        manager.resume(id).unwrap();
+        wait_until(Duration::from_secs(10), "request after probe", || {
+            server.log().len() >= 2
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(10), manager.shutdown())
+            .await
+            .unwrap();
+        assert_eq!(
+            server.log(),
+            vec![("GET".into(), Some((0, 0))), ("GET".into(), None)]
+        );
+        assert!((fs::read(&partial).ok(), fs::read(&state).ok()) == before);
+        assert_eq!(
+            fs::read_dir(&files).unwrap().count(),
+            if saved { 2 } else { 0 }
+        );
+    }
 }
 
 #[tokio::test]
