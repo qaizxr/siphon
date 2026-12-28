@@ -1178,7 +1178,7 @@ impl DownloadsPage {
                 .aria_selected(selected)
                 .tab_index(0)
                 .focus_visible(|style| style.bg(theme.control_selected).text_color(theme.primary))
-                .h(px(32.))
+                .h(px(28.))
                 .when(show_counts, |el| {
                     el.child(
                         crate::ui::label(self.filter_count(filter).to_string())
@@ -1192,16 +1192,8 @@ impl DownloadsPage {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(16.))
+            .gap(px(8.))
             .child(filters)
-            .child(
-                div().flex_1().min_w_0().flex().justify_end().child(
-                    crate::ui::text_input(Input::new(&self.search), theme)
-                        .prefix(crate::ui::input_icon("icons/search.svg", 14., theme))
-                        .w_full()
-                        .max_w(px(280.)),
-                ),
-            )
             .when(active || paused, |el| {
                 el.child(
                     div()
@@ -1218,7 +1210,6 @@ impl DownloadsPage {
                                     cx,
                                     Self::pause_all,
                                 )
-                                .text_color(theme.warning)
                                 .debug_selector(|| "pause-all".into()),
                             )
                         })
@@ -1236,6 +1227,20 @@ impl DownloadsPage {
                         }),
                 )
             })
+            .child(
+                div()
+                    .debug_selector(|| "queue-search-slot".into())
+                    .flex_1()
+                    .max_w(px(280.))
+                    .ml_auto()
+                    .min_w_0()
+                    .flex()
+                    .child(
+                        crate::ui::text_input(Input::new(&self.search), theme)
+                            .prefix(crate::ui::input_icon("icons/search.svg", 14., theme))
+                            .w_full(),
+                    ),
+            )
     }
 }
 
@@ -1249,8 +1254,8 @@ impl Render for DownloadsPage {
         if history_open && self.history.is_empty() && !self.modal_focus.is_focused(window) {
             self.modal_focus.focus(window, cx);
         }
-        // The shell renders the route full-width; only the page's 16px insets apply.
-        let queue_width = f32::from(window.viewport_size().width) - 2. * 16.;
+        // Account for the sidebar and both page insets.
+        let queue_width = f32::from(crate::shell::workspace_width(window)) - 2. * 16.;
         let compact = window.viewport_size().height < px(640.);
         let link_bar = crate::ui::toolbar(theme)
             // The workspace owns the base surface; the toolbar is just an inline row.
@@ -1304,10 +1309,10 @@ impl Render for DownloadsPage {
             .id("downloads-pane")
             .bg(theme.background)
             .text_color(theme.foreground)
-            .pt(px(16.))
+            .pt(px(10.))
             .px(px(16.))
-            .pb(px(8.))
-            .gap(px(8.))
+            .pb(px(6.))
+            .gap(px(6.))
             .child(link_bar)
             .child(self.queue_tools(queue_width, theme, cx))
             .on_drop(cx.listener(|page, paths: &ExternalPaths, window, cx| {
@@ -1834,11 +1839,33 @@ mod tests {
             cx.simulate_resize(size(px(width), px(460.)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let initial_body = cx.debug_bounds("downloads-body").unwrap();
-            // The queue sits inside 16px page insets and a 1px border on each side.
+            // Page inset and queue border.
             assert!(initial_body.size.width >= px(width - 2. * (16. + 1.)));
             assert!(initial_body.size.height >= px(80.), "{initial_body:?}");
-            assert_eq!(cx.debug_bounds("queue-Upload").is_some(), width == 1180.);
+            assert_eq!(cx.debug_bounds("queue-Upload").is_some(), width >= 1020.);
             let filter_track = cx.debug_bounds("downloads-filters").unwrap();
+            let search = cx.debug_bounds("queue-search-slot").unwrap();
+            assert_eq!(search.right(), px(width - 16.));
+            assert!(search.left() >= filter_track.right() + px(8.));
+            assert_eq!(filter_track.size.height, px(32.));
+            let name = cx.debug_bounds("queue-Name").unwrap();
+            let next = cx
+                .debug_bounds("queue-Size")
+                .unwrap_or_else(|| cx.debug_bounds("queue-Progress").unwrap());
+            assert_eq!(name.right(), next.left());
+            let (scale, quads) =
+                cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
+            assert!(
+                quads.iter().any(|q| {
+                    // GPUI paints square borders as masked strips of solid color.
+                    q.background == palette().border.into()
+                        && q.content_mask.bounds.size.width.0 == scale
+                        && q.corner_radii.top_left.0 == 0.
+                        && q.bounds.left().0 == f32::from(next.left()) * scale
+                        && q.bounds.top().0 == f32::from(next.top()) * scale
+                }),
+                "missing square column divider at {width}"
+            );
             let first_filter = cx.debug_bounds("All").unwrap();
             let last_filter = cx.debug_bounds("Completed").unwrap();
             assert!(

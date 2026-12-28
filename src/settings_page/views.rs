@@ -246,6 +246,7 @@ impl SettingsPage {
             vec![
                 div()
                     .py(px(8.))
+                    .px(px(12.))
                     .text_size(px(12.))
                     .text_color(theme.muted_foreground)
                     .child("No paired devices yet.")
@@ -261,7 +262,9 @@ impl SettingsPage {
                         .items_center()
                         .justify_between()
                         .gap(px(16.))
-                        .min_h(px(36.))
+                        .min_h(px(46.))
+                        .px(px(12.))
+                        .py(px(7.))
                         .child(
                             div()
                                 .flex()

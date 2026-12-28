@@ -17,15 +17,15 @@ const INSET: f32 = 16.;
 const GROUP_GAP: f32 = 16.;
 /// Corner radius for standard 32px controls: buttons, icon buttons, inputs,
 /// selects, tabs, inline chips, and alert banners.
-pub const CONTROL_RADIUS: f32 = 8.;
-/// Corner radius for segments inside a recessed [`segment_strip`].
-pub const SEGMENT_RADIUS: f32 = 6.;
-/// Outer corner radius for [`segment_strip`] (`SEGMENT_RADIUS` + 3px padding).
-pub const SEGMENT_TRACK_RADIUS: f32 = 9.;
+pub const CONTROL_RADIUS: f32 = 6.;
+/// Keep hover fills flush with the surrounding group.
+pub const SEGMENT_RADIUS: f32 = 5.;
+/// Outer corners of framed lists, panels and grouped settings.
+pub const GROUP_RADIUS: f32 = 8.;
 /// Corner radius for compact inline badges and status chips.
-pub const BADGE_RADIUS: f32 = 6.;
+pub const BADGE_RADIUS: f32 = 3.;
 /// Corner radius for raised cards, modals, panels, and floating notices.
-pub const CARD_RADIUS: f32 = 12.;
+pub const CARD_RADIUS: f32 = GROUP_RADIUS;
 /// Corner radius for small square checkboxes.
 pub const CHECKBOX_RADIUS: f32 = 4.;
 /// Corner radius for slim horizontal progress bars.
@@ -116,7 +116,7 @@ where
 }
 
 /// Optical vertical correction for single-line text alongside icons.
-/// Inter has balanced ascent/descent metrics, so no vertical shift is needed.
+/// DM Sans's cap-height center sits within 0.1px of the line-box center at 13px.
 pub const TEXT_OPTICAL_OFFSET: f32 = 0.0;
 
 pub fn text_offset() -> gpui::Pixels {
@@ -269,7 +269,6 @@ pub fn icon_label(path: &'static str, text: &'static str) -> ActionLabel {
 pub enum ButtonTone {
     Primary,
     Secondary,
-    Start,
     Stop,
     Destructive,
     GhostDanger,
@@ -291,15 +290,9 @@ fn styled_action(
         ),
         ButtonTone::Secondary => (
             theme.foreground,
-            theme.muted,
+            theme.card,
             theme.surface_hover,
             theme.accent,
-        ),
-        ButtonTone::Start => (
-            theme.success,
-            theme.success.opacity(0.12),
-            theme.success.opacity(0.18),
-            theme.success.opacity(0.22),
         ),
         ButtonTone::Stop => (
             theme.destructive,
@@ -336,8 +329,16 @@ fn styled_action(
         .text_size(px(13.))
         .font_weight(gpui::FontWeight::MEDIUM)
         .bg(fill)
+        .when(tone == ButtonTone::Secondary, |el| {
+            el.border_1().border_color(theme.control_border).px(px(11.))
+        })
         .text_color(fg)
-        .hover(move |style| style.bg(hover).text_color(hover_fg))
+        .hover(move |style| {
+            style
+                .bg(hover)
+                .text_color(hover_fg)
+                .border_color(theme.control_border)
+        })
         .active(|style| style.bg(pressed))
         .when_some(label.icon, |el, path| el.child(glyph(path, 16., fg)))
         .child(self::label(label.text))
@@ -354,8 +355,14 @@ pub fn icon_button(
         .role(gpui::Role::Button)
         .aria_label(name)
         .w(px(CONTROL_HEIGHT))
-        .bg(theme.muted)
-        .hover(|style| style.bg(theme.surface_hover))
+        .bg(theme.card)
+        .border_1()
+        .border_color(theme.control_border)
+        .hover(|style| {
+            style
+                .bg(theme.surface_hover)
+                .border_color(theme.control_border)
+        })
         .active(|style| style.bg(theme.accent))
         .child(glyph(path, 16., theme.foreground))
 }
@@ -381,7 +388,7 @@ pub fn action_button<T: 'static>(
     .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
 }
 
-/// Tinted emerald action button for starting, resuming, or accepting work.
+/// Primary action button for starting, resuming, or accepting work.
 pub fn start_button<T: 'static>(
     id: impl Into<ElementId>,
     label: impl Into<ActionLabel>,
@@ -389,7 +396,7 @@ pub fn start_button<T: 'static>(
     cx: &mut Context<T>,
     action: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    styled_action(id, label, ButtonTone::Start, theme)
+    styled_action(id, label, ButtonTone::Primary, theme)
         .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
 }
 
@@ -621,8 +628,8 @@ pub fn toggle<T: 'static>(
                                 track.origin + gpui::point(inset + snap(travel * p), inset),
                                 gpui::size(diameter, diameter),
                             );
-                            let track_radius = snap(px(7.));
-                            let thumb_radius = (track_radius - inset).max(snap(px(2.)));
+                            let track_radius = track.size.height * 0.5;
+                            let thumb_radius = diameter * 0.5;
                             window.paint_quad(
                                 gpui::fill(track, blend_color(track_off, track_on, p))
                                     .corner_radii(track_radius),
@@ -647,17 +654,14 @@ pub fn segment(
 ) -> gpui::Stateful<gpui::Div> {
     control(id, theme)
         .rounded(px(SEGMENT_RADIUS))
+        .bg(theme.control_track)
         .role(gpui::Role::RadioButton)
         .aria_toggled(selected.into())
         .gap(px(6.))
         .whitespace_nowrap()
         .px(px(12.))
         .text_size(px(12.))
-        .font_weight(if selected {
-            gpui::FontWeight::SEMIBOLD
-        } else {
-            gpui::FontWeight::MEDIUM
-        })
+        .font_weight(gpui::FontWeight::MEDIUM)
         .when(selected, |el| {
             el.bg(theme.control_selected).text_color(theme.accent_text)
         })
@@ -676,6 +680,7 @@ pub fn animated_segment(
     selected: bool,
     theme: &Palette,
 ) -> impl IntoElement {
+    let resting_bg = theme.control_track;
     let selected_bg = theme.control_selected;
     let fg_off = theme.muted_foreground;
     let fg_on = theme.accent_text;
@@ -684,7 +689,7 @@ pub fn animated_segment(
         SpringAnimation::new(SNAPPY_SPRING).to(selected),
         move |el, phase| {
             let p = phase.0.clamp(0.0, 1.0);
-            el.bg(blend_color(selected_bg.opacity(0.0), selected_bg, p))
+            el.bg(blend_color(resting_bg, selected_bg, p))
                 .text_color(blend_color(fg_off, fg_on, p))
         },
     )
@@ -705,17 +710,23 @@ pub fn choice_button<T: 'static>(
         .child(self::label(label))
 }
 
-/// Borderless darker recessed track for mutually exclusive segments or tabs,
-/// allowing longer sets to wrap cleanly.
-pub fn segment_strip(theme: &Palette) -> gpui::Div {
+/// Shared perimeter for tables, settings groups and connected controls.
+pub fn group_frame(theme: &Palette) -> gpui::Div {
     div()
+        .rounded(px(GROUP_RADIUS))
+        .border_1()
+        .border_color(theme.control_border)
+}
+
+/// A narrow inset keeps hover and selected fills inside the perimeter.
+pub fn segment_strip(theme: &Palette) -> gpui::Div {
+    group_frame(theme)
         .flex()
         .flex_wrap()
         .items_center()
         .min_w_0()
-        .p(px(3.))
-        .gap(px(2.))
-        .rounded(px(SEGMENT_TRACK_RADIUS))
+        .gap(px(1.))
+        .p(px(1.))
         .bg(theme.control_track)
 }
 
@@ -737,6 +748,15 @@ pub fn row_icon(path: &'static str, theme: &Palette) -> gpui::Svg {
 }
 
 pub fn empty_state(title: &'static str, hint: &'static str, theme: &Palette) -> gpui::Div {
+    empty_state_with_icon(title, hint, None, theme)
+}
+
+pub fn empty_state_with_icon(
+    title: &'static str,
+    hint: &'static str,
+    icon: Option<&'static str>,
+    theme: &Palette,
+) -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -746,10 +766,13 @@ pub fn empty_state(title: &'static str, hint: &'static str, theme: &Palette) -> 
         .justify_center()
         .gap(px(8.))
         .px(px(24.))
-        .py(px(36.))
+        .py(px(20.))
+        .when_some(icon, |el, path| {
+            el.child(glyph(path, 54., theme.primary).mb(px(5.)))
+        })
         .child(
             div()
-                .text_size(px(15.))
+                .text_size(px(17.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
                 .child(title),
@@ -775,7 +798,9 @@ pub fn card(theme: &Palette) -> gpui::Div {
         .gap(px(GROUP_GAP))
         .rounded(px(CARD_RADIUS))
         .bg(theme.card)
-        .p(px(INSET))
+        .border_1()
+        .border_color(theme.border)
+        .p(px(INSET - 1.))
 }
 
 /// Shared modal scrim for the current page.
@@ -1144,10 +1169,15 @@ mod tests {
                 assert_eq!(horizontal.0, inset, "checked={checked}, scale={scale}");
                 assert_eq!((thumb.top() - track.top()).0, inset);
                 assert_eq!((track.bottom() - thumb.bottom()).0, inset);
-                assert_eq!(track_quad.corner_radii.top_left.0, (7. * scale).round());
                 assert_eq!(
-                    track_quad.corner_radii.top_left.0 - thumb_quad.corner_radii.top_left.0,
-                    inset
+                    track_quad.corner_radii.top_left.0,
+                    track.size.height.0 * 0.5,
+                    "track should be a pill at scale={scale}"
+                );
+                assert_eq!(
+                    thumb_quad.corner_radii.top_left.0,
+                    thumb.size.height.0 * 0.5,
+                    "thumb should be circular at scale={scale}"
                 );
             }
         }
@@ -1183,7 +1213,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn recessed_segmented_group_wraps_children_with_dark_track(cx: &mut TestAppContext) {
+    fn connected_segments_have_inset_cells_and_one_pixel_dividers(cx: &mut TestAppContext) {
         let window = cx.open_window(size(px(760.), px(520.)), |_, _| SegmentedFixture);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         for width in [760., 1180.] {
@@ -1198,22 +1228,15 @@ mod tests {
             assert!(track.left() < a.left() && b.right() < track.right());
             assert!(track.top() < a.top() && a.bottom() < track.bottom());
             assert_eq!(a.top(), b.top());
-            assert!(a.right() < b.left());
-            assert!(track.right() <= px(width - 16.));
-            assert!(
-                quads.iter().any(|q| {
-                    q.background == crate::theme::palette().control_track.into()
-                        && q.corner_radii.top_left.0 == SEGMENT_TRACK_RADIUS * scale
-                }),
-                "missing recessed control_track quad with rounded-square corners at {width} (scale={scale})"
-            );
-            assert!(
-                quads.iter().any(|q| {
-                    q.background == crate::theme::palette().control_selected.into()
-                        && q.corner_radii.top_left.0 == SEGMENT_RADIUS * scale
-                }),
-                "missing selected segment quad with concentric corners at {width} (scale={scale})"
-            );
+            assert_eq!(b.left() - a.right(), px(1.));
+            assert_eq!(a.left() - track.left(), px(2.));
+            assert_eq!(track.right() - b.right(), px(2.));
+            let theme = crate::theme::palette();
+            for (bounds, color) in [(a, theme.control_selected), (b, theme.control_track)] {
+                assert!(quads.iter().any(|q| q.background == color.into()
+                    && q.bounds.left().0 == f32::from(bounds.left()) * scale
+                    && q.corner_radii.top_left.0 == SEGMENT_RADIUS * scale));
+            }
         }
     }
 }

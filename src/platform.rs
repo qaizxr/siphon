@@ -1180,7 +1180,6 @@ mod caption {
         _: usize,
     ) -> LRESULT {
         match msg {
-            // GPUI owns the integrated caption hit targets and tracks button presses.
             WM_DPICHANGED => set_icons(hwnd),
             WM_NCDESTROY => {
                 unsafe { RemoveWindowSubclass(hwnd, Some(frame_proc), id) };

@@ -659,26 +659,39 @@ impl SettingsPage {
         rows: Vec<gpui::AnyElement>,
         theme: &Palette,
     ) -> impl IntoElement {
-        div()
+        let title = title.into();
+        let selector = format!("settings-panel-{title}");
+        crate::ui::group_frame(theme)
+            .debug_selector(move || selector.clone())
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .gap(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
+                    .rounded_t(px(crate::ui::GROUP_RADIUS - 1.))
+                    .bg(theme.card)
+                    .min_h(px(36.))
+                    .px(px(12.))
+                    .py(px(4.))
+                    .border_b_1()
+                    .border_color(theme.control_border)
                     .child(
                         crate::ui::label(title)
-                            .text_size(px(15.))
+                            .text_size(px(14.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.foreground),
                     )
                     .when_some(trailing, |el, right| el.child(right)),
             )
-            .children(rows)
+            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                div()
+                    .when(index > 0, |el| el.border_t_1().border_color(theme.border))
+                    .child(row)
+            }))
     }
 
     fn row(title: &'static str, description: Option<String>, theme: &Palette) -> gpui::Div {
@@ -688,7 +701,9 @@ impl SettingsPage {
             .items_center()
             .justify_between()
             .gap(px(16.))
-            .min_h(px(36.))
+            .min_h(px(46.))
+            .px(px(12.))
+            .py(px(7.))
             .child(
                 div()
                     .flex()
@@ -721,7 +736,16 @@ impl SettingsPage {
         theme: &Palette,
     ) -> gpui::AnyElement {
         Self::row(title, description, theme)
-            .child(div().flex_shrink_0().child(control))
+            .id(SharedString::from(format!("setting-row-{title}")))
+            .role(gpui::Role::Group)
+            .aria_label(title)
+            .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
+            .child(
+                div()
+                    .debug_selector(move || format!("settings-control-{title}"))
+                    .flex_shrink_0()
+                    .child(control),
+            )
             .into_any_element()
     }
 
@@ -746,13 +770,13 @@ impl SettingsPage {
             .aria_toggled(checked.into())
             .tab_index(0)
             .cursor_pointer()
-            .rounded(px(crate::ui::CONTROL_RADIUS))
             .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
             .focus_visible(|style| style.border_1().border_color(theme.ring))
             .on_click(cx.listener(move |page, _, _, cx| change(page, cx)))
             .child(
                 div()
                     .id(SharedString::from(format!("setting-toggle-wrap-{title}")))
+                    .debug_selector(move || format!("settings-control-{title}"))
                     .flex_shrink_0()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(toggle(
@@ -842,7 +866,6 @@ impl SettingsPage {
                             .aria_selected(active)
                             .gap(px(6.))
                             .text_size(px(13.))
-                            .when(active, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
                             .when(show_icons, |el| {
                                 el.child(svg().path(icon).size(px(15.)).flex_shrink_0().text_color(
                                     if active {
@@ -974,11 +997,15 @@ impl Render for SettingsPage {
                     .flex()
                     .flex_col()
                     .w_full()
-                    .max_w(px(880.))
+                    .max_w(px(800.))
                     .min_w_0()
                     .min_h_0()
                     .gap(px(16.))
-                    .child(self.section_tabs(window.viewport_size().width >= px(700.), theme, cx))
+                    .child(self.section_tabs(
+                        crate::shell::workspace_width(window) >= px(700.),
+                        theme,
+                        cx,
+                    ))
                     .child(
                         page_frame("settings-scroll", theme)
                             .role(gpui::Role::TabPanel)
@@ -1059,6 +1086,35 @@ mod tests {
         let bounds = cx.debug_bounds(selector).unwrap();
         cx.simulate_click(bounds.center(), Default::default());
         draw(cx);
+    }
+
+    #[gpui::test]
+    async fn settings_controls_stay_in_their_own_divided_rows(cx: &mut TestAppContext) {
+        let (_page, mut cx) = settings_window(cx).await;
+        for width in [592., 1180.] {
+            cx.simulate_resize(gpui::size(px(width), px(760.)));
+            draw(&mut cx);
+            let panel = cx.debug_bounds("settings-panel-Application").unwrap();
+            let field = cx.debug_bounds("settings-row-Device name").unwrap();
+            let startup = cx.debug_bounds("settings-row-Start with Windows").unwrap();
+            assert_eq!(startup.top() - field.bottom(), px(1.));
+            let (scale, quads) =
+                cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
+            // The section fades in. Verify the visible divider geometry during the fade.
+            assert!(quads.iter().any(|q| q.border_color.a > 0.
+                && q.content_mask.bounds.size.height.0 == scale
+                && (q.content_mask.bounds.top().0 - f32::from(field.bottom()) * scale).abs() < 1.
+                && q.content_mask.bounds.size.width.0 >= f32::from(field.size.width) * scale - 1.));
+            for (row, selector) in [
+                (field, "settings-control-Device name"),
+                (startup, "settings-control-Start with Windows"),
+            ] {
+                let control = cx.debug_bounds(selector).unwrap();
+                assert!(panel.top() < row.top() && row.bottom() < panel.bottom());
+                assert!(row.top() < control.top() && control.bottom() < row.bottom());
+                assert_eq!(row.right() - control.right(), px(12.));
+            }
+        }
     }
 
     #[gpui::test]

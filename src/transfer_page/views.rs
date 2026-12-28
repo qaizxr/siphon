@@ -36,7 +36,8 @@ impl TransferPage {
             .justify_between()
             .gap(px(8.))
             .py(px(8.))
-            .rounded(px(crate::ui::CONTROL_RADIUS))
+            .border_t_1()
+            .border_color(theme.border)
             .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
             .child(
                 div()
@@ -181,7 +182,7 @@ impl TransferPage {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .py(px(8.))
+            .py(px(8.)).border_t_1().border_color(theme.border)
             .child(
                 div()
                     .flex()
@@ -343,6 +344,8 @@ impl TransferPage {
             .flex_col()
             .gap(px(8.))
             .py(px(8.))
+            .border_t_1()
+            .border_color(theme.border)
             .child(
                 div()
                     .flex()
@@ -617,6 +620,8 @@ impl TransferPage {
             .flex_col()
             .gap(px(8.))
             .py(px(8.))
+            .border_t_1()
+            .border_color(theme.border)
             .child(
                 div()
                     .flex()

@@ -205,7 +205,7 @@ impl Render for LibraryPage {
         let theme = palette();
         let filtered = self.filtered(&self.query_text);
         let total = self.records.len();
-        let show_counts = total > 0 && window.viewport_size().width >= px(900.);
+        let show_counts = total > 0 && crate::shell::workspace_width(window) >= px(900.);
         let filters = crate::ui::segment_strip(theme)
             .debug_selector(|| "library-filters".into())
             .flex_shrink_0()
@@ -229,7 +229,7 @@ impl Render for LibraryPage {
                 .aria_selected(selected)
                 .tab_index(0)
                 .focus_visible(|style| style.bg(theme.control_selected).text_color(theme.primary))
-                .h(px(32.))
+                .h(px(28.))
                 .when(show_counts, |el| {
                     el.child(
                         crate::ui::label(
@@ -250,21 +250,28 @@ impl Render for LibraryPage {
             .gap(px(16.))
             .child(
                 crate::ui::toolbar(theme)
-                    // Filters and search share one borderless row on the workspace surface.
+                    // Keep search adjacent to the filters, as on Downloads.
                     .min_h(px(0.))
                     .p(px(0.))
                     .bg(theme.background)
                     .border_b_0()
-                    .gap(px(16.))
+                    .gap(px(8.))
                     .items_center()
                     .child(filters)
                     .child(
-                        div().flex_1().min_w_0().flex().justify_end().child(
-                            crate::ui::text_input(Input::new(&self.query), theme)
-                                .prefix(crate::ui::input_icon("icons/search.svg", 14., theme))
-                                .w_full()
-                                .max_w(px(320.)),
-                        ),
+                        div()
+                            .debug_selector(|| "library-search".into())
+                            .flex_1()
+                            .max_w(px(320.))
+                            .ml_auto()
+                            .min_w_0()
+                            .flex()
+                            .child(
+                                crate::ui::text_input(Input::new(&self.query), theme)
+                                    .prefix(crate::ui::input_icon("icons/search.svg", 14., theme))
+                                    .w_full()
+                                    .max_w(px(320.)),
+                            ),
                     ),
             )
             .when_some(self.error.clone(), |el, error| {
@@ -273,6 +280,9 @@ impl Render for LibraryPage {
             .child(
                 crate::ui::page_frame("library-scroll", theme)
                     .debug_selector(|| "library-results".into())
+                    .rounded(px(crate::ui::GROUP_RADIUS))
+                    .border_1()
+                    .border_color(theme.control_border)
                     .p(px(0.))
                     .gap(px(0.))
                     .child(if self.records.is_empty() {
@@ -377,7 +387,9 @@ pub(crate) fn record_row<T: 'static>(
         .gap(px(16.))
         .flex_shrink_0()
         .py(px(10.))
-        .rounded(px(crate::ui::CONTROL_RADIUS))
+        .px(px(12.))
+        .border_b_1()
+        .border_color(theme.border)
         .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
         .child(
             div()
@@ -503,6 +515,10 @@ async fn inline_filters_combine_with_search_and_clear_requires_confirmation(
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let results = cx.debug_bounds("library-results").unwrap();
         let track = cx.debug_bounds("library-filters").unwrap();
+        assert_eq!(
+            cx.debug_bounds("library-search").unwrap().right(),
+            results.right()
+        );
         let all = cx.debug_bounds("library-All").unwrap();
         let lan = cx.debug_bounds("library-LAN").unwrap();
         assert!(results.size.width >= px(width - 32.));

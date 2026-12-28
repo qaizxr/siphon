@@ -1,10 +1,9 @@
-//! Window tabs, content and global keyboard shortcuts.
+//! Window sidebar, content and global keyboard shortcuts.
 
 use gpui::{
     AnimationExt as _, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
     IntoElement, KeyBinding, ParentElement, Render, SharedString, SpringAnimation,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px,
-    svg,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
 #[cfg(test)]
 use siphon_core::lan::LanState;
@@ -34,7 +33,26 @@ use crate::speedtest_page::SpeedTestPage;
 use crate::theme::{Palette, palette};
 use crate::transfer_page::TransferPage;
 
-const WORKSPACE_RADIUS: f32 = crate::ui::CARD_RADIUS;
+const RAIL_WIDTH: f32 = 48.;
+const SIDEBAR_WIDTH: f32 = 168.;
+
+fn nav_width(window: &Window) -> f32 {
+    if window.viewport_size().width < px(1060.) {
+        RAIL_WIDTH
+    } else {
+        SIDEBAR_WIDTH
+    }
+}
+
+/// Pages also render standalone in the visual test harness.
+pub(crate) fn workspace_width(window: &Window) -> gpui::Pixels {
+    let width = window.viewport_size().width;
+    if window.root::<Shell>().flatten().is_some() {
+        width - px(nav_width(window))
+    } else {
+        width
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Route {
@@ -259,15 +277,13 @@ impl Shell {
         }
     }
 
-    fn navigation(
+    fn sidebar(
         &self,
         window: &Window,
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let hover = theme.surface_hover;
-        let controls = cfg!(windows) && !window.is_fullscreen();
-        let compact = window.viewport_size().width < px(if controls { 1080. } else { 940. });
+        let compact = nav_width(window) == RAIL_WIDTH;
         div()
             .id("navigation")
             .role(gpui::Role::TabList)
@@ -275,98 +291,33 @@ impl Shell {
             .track_focus(&self.navigation_focus)
             .tab_group()
             .flex()
-            .items_center()
+            .flex_col()
             .flex_shrink_0()
-            .h(px(46.))
-            .when(!controls, |bar| bar.pr(px(8.)))
-            .child(
-                div()
-                    .debug_selector(|| "titlebar-brand".to_owned())
-                    .flex()
-                    .items_center()
-                    .px(px(12.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(
-                        div()
-                            .size(px(24.))
-                            .rounded(px(5.5))
-                            .bg(theme.primary)
-                            .child(
-                                svg()
-                                    .path("icons/brand.svg")
-                                    .size_full()
-                                    .text_color(theme.primary_foreground),
-                            ),
-                    ),
-            )
-            .child(
-                div().flex().items_center().gap(px(8.)).children(
-                    Route::ALL
-                        .into_iter()
-                        .filter(|route| *route != Route::Settings)
-                        .map(|route| self.tab(route, compact, theme, cx).into_any_element()),
-                ),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "titlebar-drag".to_owned())
-                    .flex_1()
-                    .h_full()
-                    .window_control_area(WindowControlArea::Drag),
-            )
-            .child(self.tab(Route::Settings, compact, theme, cx))
-            .when(controls, |bar| {
-                // Windows caption glyphs at their native 10-DIP size. GPUI maps
-                // these regions to HTMINBUTTON, HTMAXBUTTON and HTCLOSE.
-                let maximize = if window.is_maximized() {
-                    ("Restore", "\u{e923}", WindowControlArea::Max)
-                } else {
-                    ("Maximize", "\u{e922}", WindowControlArea::Max)
-                };
-                bar.child(
-                    div()
-                        .w(px(8.))
-                        .h_full()
-                        .window_control_area(WindowControlArea::Drag),
-                )
-                .children(
-                    [
-                        ("Minimize", "\u{e921}", WindowControlArea::Min),
-                        maximize,
-                        ("Close", "\u{e8bb}", WindowControlArea::Close),
-                    ]
+            .w(px(nav_width(window)))
+            .px(px(6.))
+            .py(px(8.))
+            .gap(px(4.))
+            .children(
+                Route::ALL
                     .into_iter()
-                    .map(|(label, glyph, area)| {
-                        let close = matches!(area, WindowControlArea::Close);
+                    .filter(|r| *r != Route::Settings)
+                    .map(|r| {
+                        let tab = self.tab(r, compact, theme, cx);
                         div()
-                            .id(label)
-                            .debug_selector(move || label.to_owned())
-                            .role(gpui::Role::Button)
-                            .aria_label(label)
-                            .window_control_area(area)
                             .flex()
+                            .flex_col()
                             .flex_shrink_0()
-                            .items_center()
-                            .justify_center()
-                            .w(px(46.))
-                            .h_full()
-                            .font_family("Segoe MDL2 Assets")
-                            .text_size(px(10.))
-                            .line_height(px(10.))
-                            .text_color(theme.foreground)
-                            .hover(move |style| {
-                                style.bg(if close {
-                                    gpui::rgb(0xc42b1c).into()
-                                } else {
-                                    hover
-                                })
+                            .when(r == Route::Networks, |el| {
+                                el.child(div().h(px(1.)).mx(px(8.)).my(px(8.)).bg(theme.border))
                             })
-                            .child(glyph)
-                    }),
-                )
-            })
+                            .child(tab)
+                            .into_any_element()
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .child(div().flex_1())
+            .child(div().h(px(1.)).mx(px(4.)).bg(theme.control_border))
+            .child(self.tab(Route::Settings, compact, theme, cx))
     }
 
     fn tab(
@@ -384,8 +335,7 @@ impl Shell {
         };
         let live = (route == Route::Share && self.share.read(cx).running())
             || (route == Route::Networks && self.networks.read(cx).enabled_count() >= 2);
-        let active_bg = theme.control_selected;
-        let icon_only = compact && route == Route::Settings;
+        let active_bg = theme.sidebar_accent;
         let fg_off = if live {
             theme.success
         } else if count > 0 {
@@ -393,7 +343,7 @@ impl Shell {
         } else {
             theme.muted_foreground
         };
-        let fg_on = theme.foreground;
+        let fg_on = theme.accent_text;
         let icon_off = fg_off;
         let icon_on = if live {
             theme.success
@@ -416,10 +366,19 @@ impl Shell {
             .tab_index(0)
             .on_key_down(
                 cx.listener(move |shell, event: &gpui::KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.is_held {
-                        shell.navigate(route, window, cx);
-                        cx.stop_propagation();
+                    let index = route as usize;
+                    let last = Route::ALL.len() - 1;
+                    match event.keystroke.key.as_str() {
+                        "up" => {
+                            shell.tab_focus[index.checked_sub(1).unwrap_or(last)].focus(window, cx)
+                        }
+                        "down" => shell.tab_focus[(index + 1) % Route::ALL.len()].focus(window, cx),
+                        "home" => shell.tab_focus[0].focus(window, cx),
+                        "end" => shell.tab_focus[last].focus(window, cx),
+                        "enter" | "space" if !event.is_held => shell.navigate(route, window, cx),
+                        _ => return,
                     }
+                    cx.stop_propagation();
                 }),
             )
             .focus_visible(|style| {
@@ -431,18 +390,22 @@ impl Shell {
             .relative()
             .flex()
             .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .when(icon_only, |el| el.w(px(32.)))
-            .when(!icon_only, |el| el.px(px(if compact { 10. } else { 12. })))
-            .h(px(32.))
+            .gap(px(10.))
+            .w_full()
+            .when(compact, |el| {
+                el.justify_center().tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(route.label()).build(window, cx)
+                })
+            })
+            .when(!compact, |el| el.px(px(11.)))
+            .h(px(36.))
             .flex_shrink_0()
             .rounded(px(crate::ui::CONTROL_RADIUS))
             .text_size(px(13.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .whitespace_nowrap()
             .when(!active, |el| {
-                el.hover(|style| style.bg(theme.surface_hover).text_color(theme.foreground))
+                el.hover(|style| style.bg(theme.card).text_color(theme.foreground))
                     .active(|style| style.bg(theme.muted))
             })
             .on_click(cx.listener(move |shell, _, window, cx| shell.navigate(route, window, cx)));
@@ -454,11 +417,28 @@ impl Shell {
                 let p = phase.0.clamp(0.0, 1.0);
                 el.bg(crate::ui::blend_color(active_bg.opacity(0.0), active_bg, p))
                     .text_color(crate::ui::blend_color(fg_off, fg_on, p))
-                    .when(!compact && count > 0, |el| {
+                    .child(
+                        svg()
+                            .path(route.icon())
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .text_color(crate::ui::blend_color(icon_off, icon_on, p)),
+                    )
+                    .when(!compact, |el| el.child(crate::ui::label(route.label())))
+                    .when(count > 0 && compact, |el| {
                         el.child(
                             div()
-                                .w(px(16.))
-                                .text_center()
+                                .absolute()
+                                .right(px(3.))
+                                .top(px(3.))
+                                .size(px(5.))
+                                .rounded_full()
+                                .bg(icon_on),
+                        )
+                    })
+                    .when(count > 0 && !compact, |el| {
+                        el.child(div().flex_1()).child(
+                            div()
                                 .text_size(px(11.))
                                 .text_color(icon_on)
                                 .child(if count > 99 {
@@ -468,16 +448,6 @@ impl Shell {
                                 }),
                         )
                     })
-                    .when((!compact && count == 0) || route == Route::Settings, |el| {
-                        el.child(
-                            svg()
-                                .path(route.icon())
-                                .size(px(16.))
-                                .flex_shrink_0()
-                                .text_color(crate::ui::blend_color(icon_off, icon_on, p)),
-                        )
-                    })
-                    .when(!icon_only, |el| el.child(crate::ui::label(route.label())))
             },
         )
     }
@@ -491,25 +461,6 @@ fn color_to_rgb(color: gpui::Hsla) -> (u8, u8, u8) {
         (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
         (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
     )
-}
-
-// GPUI's overflow mask is rectangular. Paint the gutter over the four corners
-// after the page and its scrim, using an empty canvas so input passes through.
-// The stroke sits outside the workspace and only its rounded inside edge shows.
-fn workspace_corners(color: gpui::Hsla) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let outset = px(12.);
-            window.paint_quad(
-                gpui::outline(bounds.dilate(outset), color, Default::default())
-                    .border_widths(outset)
-                    .corner_radii(px(WORKSPACE_RADIUS) + outset),
-            );
-        },
-    )
-    .absolute()
-    .inset_0()
 }
 
 impl Render for Shell {
@@ -603,33 +554,35 @@ impl Render for Shell {
                     .downloads
                     .update(cx, |page, cx| page.focus_link(window, cx));
             }))
-            .child(self.navigation(window, theme, cx))
             .child(
                 div()
-                    .debug_selector(|| "workspace".to_owned())
-                    .relative()
-                    .mx(px(8.))
-                    .mb(px(8.))
-                    .rounded(px(WORKSPACE_RADIUS))
+                    .flex()
                     .flex_1()
                     .min_h_0()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .bg(theme.background)
-                    .text_color(theme.foreground)
-                    .child(crate::ui::fade_in_view(
-                        ("route-stage", self.route as usize),
-                        div().size_full().child(match self.route {
-                            Route::Downloads => self.downloads.clone().into_any_element(),
-                            Route::Transfer => self.transfer.clone().into_any_element(),
-                            Route::Share => self.share.clone().into_any_element(),
-                            Route::Networks => self.networks.clone().into_any_element(),
-                            Route::SpeedTest => self.speedtest.clone().into_any_element(),
-                            Route::Library => self.library.clone().into_any_element(),
-                            Route::Settings => self.settings.clone().into_any_element(),
-                        }),
-                    ))
-                    .child(workspace_corners(theme.sidebar)),
+                    .child(self.sidebar(window, theme, cx))
+                    .child(
+                        div()
+                            .debug_selector(|| "workspace".to_owned())
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .bg(theme.background)
+                            .text_color(theme.foreground)
+                            .child(crate::ui::fade_in_view(
+                                ("route-stage", self.route as usize),
+                                div().size_full().child(match self.route {
+                                    Route::Downloads => self.downloads.clone().into_any_element(),
+                                    Route::Transfer => self.transfer.clone().into_any_element(),
+                                    Route::Share => self.share.clone().into_any_element(),
+                                    Route::Networks => self.networks.clone().into_any_element(),
+                                    Route::SpeedTest => self.speedtest.clone().into_any_element(),
+                                    Route::Library => self.library.clone().into_any_element(),
+                                    Route::Settings => self.settings.clone().into_any_element(),
+                                }),
+                            )),
+                    ),
             )
             .child(self.settings.read(cx).updater.clone())
     }
@@ -641,10 +594,10 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     #[test]
-    fn main_window_integrates_windows_caption_and_keeps_resize_controls() {
+    fn main_window_uses_native_caption_and_keeps_resize_controls() {
         let options = crate::window_options(gpui::Bounds::default());
         let caption = options.titlebar.unwrap();
-        assert_eq!(caption.appears_transparent, cfg!(windows));
+        assert!(!caption.appears_transparent);
         assert_eq!(caption.title.as_deref(), Some("Siphon"));
         assert!(options.is_movable && options.is_minimizable && options.is_resizable);
         assert_eq!(
@@ -675,6 +628,8 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("home");
+        cx.simulate_keystrokes("down");
         cx.simulate_keystrokes("enter");
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
@@ -690,25 +645,11 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             assert_eq!(shell.read_with(&cx, |shell, _| shell.route), route);
             let workspace = cx.debug_bounds("workspace").unwrap();
-            // 46 DIPs spans 57.5 device pixels at 125% DPI.
-            assert_eq!(workspace.left(), px(8.));
-            assert!((workspace.top() - px(46.)).abs() <= px(0.41));
-            assert_eq!(workspace.size.width, px(744.));
-            assert_eq!(workspace.bottom(), px(512.));
-            // The mask's inner curve matches WORKSPACE_RADIUS at device scale.
-            let quads = cx.update(|window, _| window.painted_quads());
-            assert!(
-                quads.iter().any(|q| {
-                    q.border_color == palette().sidebar
-                        && q.border_widths.top.0 > 0.
-                        && q.corner_radii.top_left.0 - q.border_widths.top.0
-                            == WORKSPACE_RADIUS * 1.25
-                        && q.bounds.left().0 + q.border_widths.left.0 == 8. * 1.25
-                        && q.bounds.top().0 + q.border_widths.top.0
-                            == f32::from(workspace.top()) * 1.25
-                }),
-                "missing corner mask on {route:?}"
-            );
+            assert_eq!(workspace.left(), px(RAIL_WIDTH));
+            assert_eq!(workspace.top(), px(0.));
+            assert_eq!(workspace.size.width, px(712.));
+            assert_eq!(workspace.bottom(), px(520.));
+            assert_eq!(workspace.right(), px(760.));
         }
     }
 
@@ -726,7 +667,13 @@ mod tests {
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         let shell = window.root(&mut cx).unwrap();
 
-        for (width, height) in [(760., 520.), (920., 520.), (1020., 650.), (1180., 760.)] {
+        for (width, height) in [
+            (760., 520.),
+            (920., 520.),
+            (1020., 650.),
+            (1180., 760.),
+            (1320., 760.),
+        ] {
             cx.simulate_resize(gpui::size(px(width), px(height)));
             shell.update_in(&mut cx, |shell, window, cx| {
                 shell.navigate(Route::Downloads, window, cx);
@@ -738,7 +685,7 @@ mod tests {
                 "name column at {width}: {name:?}"
             );
             assert!(cx.debug_bounds("queue-Download").unwrap().right() <= px(width));
-            assert_eq!(cx.debug_bounds("queue-Upload").is_some(), width == 1180.);
+            assert_eq!(cx.debug_bounds("queue-Upload").is_some(), width >= 1180.);
 
             shell.update_in(&mut cx, |shell, window, cx| {
                 shell.navigate(Route::SpeedTest, window, cx);
@@ -991,7 +938,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn floating_tabs_stay_centered_and_fit_compact_and_full_widths(cx: &mut TestAppContext) {
+    async fn sidebar_keeps_routes_aligned_and_caption_clear(cx: &mut TestAppContext) {
         let window = cx
             .update(|cx| {
                 gpui_component::init(cx);
@@ -1004,95 +951,28 @@ mod tests {
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         let shell = window.root(&mut cx).unwrap();
 
-        let main_routes: Vec<Route> = Route::ALL
-            .into_iter()
-            .filter(|route| *route != Route::Settings)
-            .collect();
-
         for width in [760., 920., 939., 940., 1020., 1079., 1080., 1180., 1920.] {
             cx.simulate_resize(gpui::size(px(width), px(640.)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
 
-            let brand = cx.debug_bounds("titlebar-brand").unwrap();
             let bounds = Route::ALL.map(|route| cx.debug_bounds(route.label()).unwrap());
-            let main_bounds: Vec<_> = main_routes
-                .iter()
-                .map(|route| cx.debug_bounds(route.label()).unwrap())
-                .collect();
+            let workspace = cx.debug_bounds("workspace").unwrap();
             let settings_rect = cx.debug_bounds(Route::Settings.label()).unwrap();
-            let first_top = bounds[0].top();
-            let first_bottom = bounds[0].bottom();
-            for (route, rect) in Route::ALL.into_iter().zip(bounds) {
-                assert_eq!(
-                    rect.size.height,
-                    px(32.),
-                    "{route:?} height at {width}: {rect:?}"
-                );
-                let top_margin = rect.top();
-                let bottom_margin = px(46.) - rect.bottom();
-                assert!(
-                    top_margin > px(0.)
-                        && bottom_margin > px(0.)
-                        && (top_margin - bottom_margin).abs() <= px(1.),
-                    "{route:?} should be vertically centered inside 46px bar at {width}: {rect:?}"
-                );
-                assert_eq!(
-                    rect.top(),
-                    first_top,
-                    "{route:?} top misaligned at {width}: {rect:?}"
-                );
-                assert_eq!(
-                    rect.bottom(),
-                    first_bottom,
-                    "{route:?} bottom misaligned at {width}: {rect:?}"
-                );
+            assert_eq!(workspace.left(), px(if width < 1060. { 48. } else { 168. }));
+            assert_eq!(bounds[0].top(), px(8.));
+            for rect in bounds {
+                assert_eq!(rect.size.height, px(36.));
+                assert_eq!(rect.left(), px(6.));
+                assert!(rect.right() < workspace.left());
             }
-
-            // Brand mark does not overlap the first navigation tab.
-            assert!(
-                brand.right() <= main_bounds[0].left(),
-                "brand overlapped first tab at {width}: brand={brand:?}, first={:?}",
-                main_bounds[0]
-            );
-
-            // Main nav tabs stay strictly ordered without overlap.
-            for pair in main_bounds.windows(2) {
-                assert!(
-                    pair[0].right() < pair[1].left(),
-                    "main tabs overlapped at {width}: {:?} vs {:?}",
-                    pair[0],
-                    pair[1]
-                );
+            for pair in bounds.windows(2) {
+                assert!(pair[0].bottom() < pair[1].top());
             }
-
-            // Drag spacer preserves positive draggable width between main tabs and Settings.
-            let drag = cx.debug_bounds("titlebar-drag").unwrap();
-            let last_main = *main_bounds.last().unwrap();
-            assert!(
-                drag.size.width > px(0.),
-                "drag spacer collapsed at {width}: {drag:?}"
-            );
-            assert!(
-                last_main.right() <= drag.left() && drag.right() <= settings_rect.left(),
-                "drag spacer out of order at {width}: last={last_main:?}, drag={drag:?}, settings={settings_rect:?}"
-            );
-            assert!(
-                settings_rect.right() <= px(width),
-                "settings tab clipped at {width}: {settings_rect:?}"
-            );
-
-            #[cfg(windows)]
-            {
-                let buttons =
-                    ["Minimize", "Maximize", "Close"].map(|name| cx.debug_bounds(name).unwrap());
-                assert!(settings_rect.right() <= buttons[0].left());
-                assert_eq!(buttons[2].right(), px(width));
-                for (i, button) in buttons.iter().enumerate() {
-                    assert_eq!(button.size, gpui::size(px(46.), px(46.)));
-                    assert_eq!(button.left(), px(width - (3 - i) as f32 * 46.));
-                }
+            assert_eq!(settings_rect.bottom(), workspace.bottom() - px(8.));
+            for selector in ["titlebar-drag", "Minimize", "Maximize", "Close"] {
+                assert!(cx.debug_bounds(selector).is_none());
             }
-            // Switching active tab never shifts floating tab geometry at this width.
+            // Switching active tab never shifts sidebar geometry at this width.
             shell.update_in(&mut cx, |shell, window, cx| {
                 shell.navigate(Route::Settings, window, cx);
             });

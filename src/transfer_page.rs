@@ -344,8 +344,13 @@ impl TransferPage {
 }
 mod views;
 
-fn section() -> gpui::Div {
-    div().flex().flex_col().flex_shrink_0().gap(px(8.))
+fn section(theme: &Palette) -> gpui::Div {
+    crate::ui::group_frame(theme)
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .p(px(10.))
+        .gap(px(8.))
 }
 
 impl TransferPage {
@@ -434,7 +439,7 @@ impl TransferPage {
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        section()
+        section(theme)
             .child(section_heading(
                 "Send text",
                 Some(format!("to {}", target.name)),
@@ -497,6 +502,8 @@ impl TransferPage {
             .items_start()
             .gap(px(8.))
             .py(px(4.))
+            .border_t_1()
+            .border_color(theme.border)
             .child(
                 div()
                     .flex()
@@ -597,7 +604,7 @@ impl Render for TransferPage {
             })
             .when(!self.pairs.is_empty(), |el| {
                 el.child(
-                    section()
+                    section(theme)
                         .child(section_heading(
                             "Pairing",
                             Some("Check that the codes match on both devices.".into()),
@@ -612,7 +619,7 @@ impl Render for TransferPage {
             })
             .when(!self.offers.is_empty(), |el| {
                 el.child(
-                    section()
+                    section(theme)
                         .child(section_heading("Incoming offers", None, theme))
                         .children(
                             self.offers
@@ -623,7 +630,7 @@ impl Render for TransferPage {
             })
             .when(!active.is_empty(), |el| {
                 el.child(
-                    section()
+                    section(theme)
                         .child(section_heading(
                             "Active transfers",
                             Some(active.len().to_string()),
@@ -655,7 +662,7 @@ impl Render for TransferPage {
             })
             .when(!peer_elements.is_empty(), |el| {
                 el.child(
-                    section()
+                    section(theme)
                         .child(section_heading(
                             "Nearby devices",
                             Some("Drop files or folders on a device to send.".into()),
@@ -666,7 +673,7 @@ impl Render for TransferPage {
             })
             .when(!recent.is_empty(), |el| {
                 el.child(
-                    section()
+                    section(theme)
                         .child(
                             div()
                                 .flex()
@@ -698,7 +705,7 @@ impl Render for TransferPage {
             })
             .when(!self.snippets.is_empty(), |el| {
                 el.child(
-                    section()
+                    section(theme)
                         .child(
                             div()
                                 .flex()

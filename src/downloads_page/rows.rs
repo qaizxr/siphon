@@ -73,13 +73,15 @@ impl DownloadsPage {
         let count = rows.len();
         let total = self.items.len() + self.torrent_items.len();
         let (down, up) = self.live_throughput();
+        // The frame consumes one pixel on either side.
         let columns = Column::for_width(width - 2.);
         let has_link = !self.input.read(cx).value().trim().is_empty();
         let header = div()
             .flex()
             .items_center()
             .flex_shrink_0()
-            .h(px(36.))
+            .h(px(32.))
+            .rounded_t(px(crate::ui::GROUP_RADIUS - 1.))
             .bg(theme.card)
             .border_b_1()
             .border_color(theme.control_border)
@@ -99,16 +101,18 @@ impl DownloadsPage {
                     .cursor_pointer()
                     .h_full()
                     .when(column != Column::Name, |el| {
-                        el.border_l_1().border_color(theme.border)
+                        el.border_l_1().border_color(theme.border).pl(px(9.))
                     })
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
+                    .when(order.is_some(), |el| el.bg(theme.control_selected))
                     .text_color(if order.is_some() {
-                        theme.foreground
+                        theme.accent_text
                     } else {
                         theme.muted_foreground
                     })
-                    .hover(|style| style.bg(theme.surface_hover).text_color(theme.foreground))
+                    .hover(|style| style.bg(theme.muted).text_color(theme.foreground))
+                    .active(|style| style.bg(theme.control_selected))
                     .child(crate::ui::label(label))
                     .when_some(order, |el, (_, descending)| {
                         el.child(
@@ -160,13 +164,14 @@ impl DownloadsPage {
             .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(palette().sidebar_accent))
             .when(total == 0, |el| {
                 el.child(
-                    empty_state(
+                    crate::ui::empty_state_with_icon(
                         "No downloads yet",
                         if has_link {
                             "Press Enter in the link field to continue."
                         } else {
-                            "Paste a link above or drop a .torrent file here."
+                            "Paste a link or drop a torrent file here."
                         },
+                        (!compact).then_some("icons/download-tray.svg"),
                         theme,
                     )
                     .child(
@@ -351,15 +356,12 @@ impl DownloadsPage {
             .flex_1()
             .min_h_0()
             .child(
-                div()
+                crate::ui::group_frame(theme)
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .rounded(px(crate::ui::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(theme.control_border)
                     .child(header)
                     .child(body),
             )
@@ -563,7 +565,7 @@ impl Column {
     fn for_width(width: f32) -> Vec<Self> {
         // Keep the filename readable when optional columns disappear.
         let mut columns = Self::ALL.to_vec();
-        let mut required = 260. + columns.iter().map(|column| column.spec().1).sum::<f32>();
+        let mut required = 216. + columns.iter().map(|column| column.spec().1).sum::<f32>();
         for optional in [Self::Up, Self::Received, Self::Eta, Self::Size] {
             if required <= width {
                 break;
@@ -583,6 +585,13 @@ impl Column {
             .px(px(10.))
             .min_w_0()
             .whitespace_nowrap()
+            .when(
+                matches!(
+                    self,
+                    Self::Size | Self::Received | Self::Down | Self::Up | Self::Eta
+                ),
+                |el| el.justify_end(),
+            )
             .when(self == Self::Name, |el| el.flex_1())
             .when(self != Self::Name, |el| el.w(px(width)).flex_shrink_0())
     }
@@ -802,13 +811,24 @@ impl<'a> QueueRow<'a> {
             .relative()
             .flex()
             .items_center()
-            .h(px(40.))
+            .h(px(37.))
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(theme.border)
             .text_size(px(13.))
             .when(!selected, |el| {
-                el.hover(|style| style.bg(theme.surface_hover.opacity(0.55)))
+                el.hover(|style| style.bg(theme.muted))
+                    .active(|style| style.bg(theme.surface_hover))
+            })
+            .when(selected, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(2.))
+                        .top(px(9.))
+                        .w(px(3.))
+                        .h(px(19.))
+                        .rounded(px(2.))
+                        .bg(theme.primary),
+                )
             })
             .child(
                 Column::Name
@@ -926,6 +946,9 @@ impl<'a> QueueRow<'a> {
             .flex()
             .flex_col()
             .flex_shrink_0()
+            .py(px(1.))
+            .border_b_1()
+            .border_color(theme.border)
             .child(line)
             .when_some(self.error, |el, err| {
                 el.child(error_line(err.to_owned().into(), theme))
@@ -1044,11 +1067,9 @@ fn row_action(
         Some(icon) => crate::ui::icon_label(icon, label),
         None => label.into(),
     };
-    window_action_button(id, content, false, theme, cx, action)
+    window_action_button(id, content, label == "Resume", theme, cx, action)
         .px(px(8.))
         .text_size(px(12.))
-        .when(label == "Resume", |el| el.text_color(theme.success))
-        .when(label == "Pause", |el| el.text_color(theme.warning))
         .when(matches!(label, "Remove" | "Cancel"), |el| {
             el.text_color(theme.destructive)
         })

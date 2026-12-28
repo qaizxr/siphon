@@ -637,11 +637,7 @@ impl SpeedTestPage {
                     .w(px(44.))
                     .text_align(TextAlign::Center)
                     .text_size(px(11.))
-                    .font_weight(if reached {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(if reached {
                         theme.foreground
                     } else {
@@ -851,6 +847,29 @@ impl SpeedTestPage {
             .flex()
             .flex_col()
             .debug_selector(|| format!("speedtest-{title}"))
+            .when(title == "Download", |el| {
+                el.rounded_l(px(crate::ui::GROUP_RADIUS - 1.))
+            })
+            .when(title == "Jitter", |el| {
+                el.rounded_r(px(crate::ui::GROUP_RADIUS - 1.))
+            })
+            .relative()
+            .when(title != "Download", |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_l_1()
+                        .border_color(theme.control_border),
+                )
+            })
+            .bg(if active {
+                theme.control_selected
+            } else {
+                theme.card
+            })
+            .px(px(8.))
+            .py(px(if compact { 4. } else { 10. }))
             .items_center()
             .gap(px(if compact { 4. } else { 8. }))
             .min_w_0()
@@ -858,11 +877,7 @@ impl SpeedTestPage {
                 div()
                     .text_size(px(13.))
                     .line_height(px(18.))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(if active {
                         color
                     } else {
@@ -950,6 +965,8 @@ impl SpeedTestPage {
                                     .flex_wrap()
                                     .px(px(6.))
                                     .py(px(10.))
+                                    .border_b_1()
+                                    .border_color(theme.border)
                                     .child(
                                         div()
                                             .flex()
@@ -1049,13 +1066,13 @@ impl Render for SpeedTestPage {
         let history_open = self.history_open;
         let phase = self.phase();
 
-        let width = f32::from(window.viewport_size().width);
+        let width = f32::from(crate::shell::workspace_width(window));
         let height = f32::from(window.viewport_size().height);
         let compact = width < 920. || height < 650.;
-        // Reserve the title bar and bottom gutter, page insets, toolbar, two gaps,
+        // Reserve the title bar, page insets, toolbar, two gaps,
         // results and the controls below the dial before sizing its 270° arc.
-        let metrics_height = if compact { 66. } else { 88. };
-        let dial_space = height - 52. - 32. - 32. - 32. - metrics_height - 57.;
+        let metrics_height = if compact { 76. } else { 110. };
+        let dial_space = height - 42. - 32. - 32. - 32. - metrics_height - 57.;
         let radius = ((dial_space - 32.) / 1.72).clamp(108., 174.);
         let controls = div()
             .id("speedtest-sidebar-scroll")
@@ -1091,7 +1108,7 @@ impl Render for SpeedTestPage {
                                     .disabled(self.running())
                                     .menu_width(px(360.))
                                     .bg(theme.muted)
-                                    .border_color(gpui::transparent_black())
+                                    .border_color(theme.control_border)
                                     .rounded(px(crate::ui::CONTROL_RADIUS))
                                     .h(px(32.))
                                     .w_full(),
@@ -1120,7 +1137,7 @@ impl Render for SpeedTestPage {
                                     .accessibility_label("Test server")
                                     .disabled(self.running())
                                     .bg(theme.muted)
-                                    .border_color(gpui::transparent_black())
+                                    .border_color(theme.control_border)
                                     .rounded(px(crate::ui::CONTROL_RADIUS))
                                     .h(px(32.))
                                     .w_full(),
@@ -1149,11 +1166,11 @@ impl Render for SpeedTestPage {
                 .h(px(32.)),
             );
 
-        let metrics_bar = div()
+        let metrics_bar = crate::ui::group_frame(theme)
             .debug_selector(|| "speedtest-metrics".into())
             .grid()
             .grid_cols(4)
-            .gap(px(16.))
+            .gap(px(0.))
             .w_full()
             .flex_shrink_0()
             .child(self.metric_cell(
@@ -1313,6 +1330,8 @@ mod tests {
                 );
                 assert!(action.bottom() < metrics.top(), "{action:?}, {metrics:?}");
                 assert!(metrics.bottom() <= px(height - 23.), "{metrics:?}");
+                let quads = cx.update(|window, _| window.painted_quads());
+                let mut previous_right: Option<Pixels> = None;
                 for selector in [
                     "speedtest-Download",
                     "speedtest-Upload",
@@ -1325,6 +1344,23 @@ mod tests {
                         "{cell:?}"
                     );
                     assert!(cell.left() >= metrics.left() && cell.right() <= metrics.right());
+                    if let Some(right) = previous_right {
+                        assert!((cell.left() - right).abs() < px(0.01));
+                        assert!(
+                            quads
+                                .iter()
+                                .any(|q| q.background == palette().control_border.into()
+                                    && (q.content_mask.bounds.left().0
+                                        - f32::from(cell.left()) * scale)
+                                        .abs()
+                                        < 1.
+                                    && q.content_mask.bounds.size.width.0 == scale.round()
+                                    && q.content_mask.bounds.size.height.0
+                                        >= f32::from(cell.size.height) * scale - 1.),
+                            "missing divider at {selector} at scale {scale}"
+                        );
+                    }
+                    previous_right = Some(cell.right());
                 }
             }
         }

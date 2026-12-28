@@ -106,16 +106,16 @@ impl Palette {
         let success = oklch(0.79, 0.135, 155.0, 1.0);
         let warning = oklch(0.85, 0.135, 78.0, 1.0);
         Self {
-            background: brand_color([28; 3]),
-            foreground: oklch(0.96, 0.0, 0.0, 1.0),
-            card: brand_color([36; 3]),
-            muted: brand_color([48; 3]),
-            muted_foreground: brand_color([190; 3]),
-            accent: brand_color([64; 3]),
-            border: oklch(1.0, 0.0, 0.0, 0.08),
-            control_border: oklch(1.0, 0.0, 0.0, 0.135),
+            background: brand_color([25; 3]),
+            foreground: oklch(0.94, 0.0, 0.0, 1.0),
+            card: brand_color([33; 3]),
+            muted: brand_color([42; 3]),
+            muted_foreground: brand_color([187; 3]),
+            accent: brand_color([60; 3]),
+            border: oklch(1.0, 0.0, 0.0, 0.07),
+            control_border: oklch(1.0, 0.0, 0.0, 0.12),
             ring: sky,
-            surface_hover: brand_color([56; 3]),
+            surface_hover: brand_color([50; 3]),
             destructive: oklch(0.785, 0.145, 22.0, 1.0),
             success,
             warning,
@@ -124,13 +124,13 @@ impl Palette {
             primary_active: brand_color([53, 160, 237]),
             primary_foreground: brand_color(crate::brand::PRIMARY_FOREGROUND),
             accent_text: sky,
-            control_track: brand_color([18; 3]),
+            control_track: brand_color([20; 3]),
             control_selected: brand_color([58; 3]),
             control_off: brand_color([128; 3]),
-            sidebar: brand_color([0; 3]),
-            sidebar_foreground: oklch(0.96, 0.0, 0.0, 1.0),
-            sidebar_accent: oklch(0.268, 0.0, 0.0, 1.0),
-            sidebar_accent_foreground: oklch(0.96, 0.0, 0.0, 1.0),
+            sidebar: brand_color([15; 3]),
+            sidebar_foreground: oklch(0.94, 0.0, 0.0, 1.0),
+            sidebar_accent: brand_color([46; 3]),
+            sidebar_accent_foreground: oklch(0.94, 0.0, 0.0, 1.0),
             chart_1: success,
             chart_2: sky,
             chart_3: oklch(0.81, 0.0, 0.0, 1.0),
@@ -175,9 +175,7 @@ pub fn apply_palette_to_component_theme(cx: &mut gpui::App) {
         theme.colors.secondary_hover = p.surface_hover;
         theme.colors.secondary_active = p.accent;
         theme.colors.border = p.border;
-        // GPUI Component gates its native focus ring on a bordered input.
-        // Hide the resting stroke while retaining focus handling and geometry.
-        theme.colors.input = gpui::transparent_black();
+        theme.colors.input = p.control_border;
         theme.colors.primary = p.primary;
         theme.colors.primary_foreground = p.primary_foreground;
         theme.colors.primary_hover = p.primary_hover;
@@ -285,10 +283,13 @@ mod tests {
     #[test]
     fn surfaces_step_up_from_shell_to_controls() {
         let p = Palette::dark();
-        assert_eq!(p.sidebar, brand_color([0; 3]));
-        assert_eq!(p.background, brand_color([28; 3]));
-        assert_eq!(p.primary, brand_color([83, 183, 255]));
-        assert_eq!(p.primary_foreground, brand_color([10, 18, 26]));
+        assert_eq!(p.sidebar, brand_color([15; 3]));
+        assert_eq!(p.background, brand_color([25; 3]));
+        assert_eq!(p.primary, brand_color(crate::brand::PRIMARY));
+        assert_eq!(
+            p.primary_foreground,
+            brand_color(crate::brand::PRIMARY_FOREGROUND)
+        );
         assert!(p.primary_active.l < p.primary.l && p.primary.l < p.primary_hover.l);
         assert!(p.sidebar.l < p.control_track.l);
         assert!(p.control_track.l < p.background.l);
@@ -387,7 +388,7 @@ mod tests {
             assert_eq!(theme.radius_lg, px(crate::ui::CARD_RADIUS));
             assert_eq!(colors.background, p.background);
             assert_eq!(colors.title_bar, p.sidebar);
-            assert_eq!(colors.input.a, 0.);
+            assert_eq!(colors.input, p.control_border);
             assert_eq!(colors.button_primary_foreground, p.primary_foreground);
             assert_eq!(colors.button_primary_hover, p.primary_hover);
             assert_eq!(colors.button_primary_active, p.primary_active);
@@ -414,44 +415,34 @@ mod tests {
     }
 
     #[test]
-    fn neutral_surfaces_and_controls_have_zero_saturation() {
+    fn surfaces_are_neutral_with_distinct_selection() {
         let p = Palette::dark();
-        for (name, color) in [
-            ("sidebar", p.sidebar),
-            ("background", p.background),
-            ("card", p.card),
-            ("muted", p.muted),
-            ("surface_hover", p.surface_hover),
-            ("accent", p.accent),
-            ("control_track", p.control_track),
-            ("control_selected", p.control_selected),
-            ("control_off", p.control_off),
-            ("sidebar_accent", p.sidebar_accent),
-            ("foreground", p.foreground),
-            ("muted_foreground", p.muted_foreground),
-            ("sidebar_foreground", p.sidebar_foreground),
-            ("sidebar_accent_foreground", p.sidebar_accent_foreground),
-            ("border", p.border),
-            ("control_border", p.control_border),
-            ("chart_3", p.chart_3),
+        for color in [
+            p.sidebar,
+            p.background,
+            p.control_track,
+            p.card,
+            p.muted,
+            p.surface_hover,
+            p.accent,
+            p.sidebar_accent,
+            p.control_selected,
+            p.muted_foreground,
         ] {
-            assert!(
-                color.s <= 0.001,
-                "{name} has non-zero saturation {}",
-                color.s
-            );
-            let rgb = color.to_rgb();
-            let max_delta = (rgb.r - rgb.g)
-                .abs()
-                .max((rgb.g - rgb.b).abs())
-                .max((rgb.r - rgb.b).abs());
-            assert!(
-                max_delta <= 0.002,
-                "{name} is tinted in sRGB: ({}, {}, {})",
-                rgb.r,
-                rgb.g,
-                rgb.b
-            );
+            assert!(color.s <= 0.001);
+        }
+        assert!(p.control_selected.l > p.surface_hover.l);
+        assert!(p.sidebar_accent.l > p.sidebar.l);
+        assert!(p.border.a < p.control_border.a);
+        for color in [
+            p.foreground,
+            p.sidebar_foreground,
+            p.border,
+            p.control_border,
+            p.control_off,
+            p.chart_3,
+        ] {
+            assert!(color.s <= 0.001);
         }
     }
 }

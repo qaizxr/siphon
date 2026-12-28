@@ -19,44 +19,44 @@ The static artboards in [`docs/mockups/desktop/`](mockups/desktop/index.html) re
 
 ## Brand
 
-`src/brand.rs` defines the shared brand constants:
+`src/brand.rs` defines the shared icon and action colors:
 
 | Constant | RGB | Hex | Use |
 | --- | --- | --- | --- |
-| `PRIMARY` | `[83, 183, 255]` | `#53B7FF` | Sky fill for primary actions, focus, progress and live charts |
-| `PRIMARY_FOREGROUND` | `[10, 18, 26]` | `#0A121A` | Ink text and icons on sky fills |
+| `PRIMARY` | `[83, 183, 255]` | `#53B7FF` | Windows icon background |
+| `PRIMARY_FOREGROUND` | `[10, 18, 26]` | `#0A121A` | Windows icon glyph |
 
-The sky fill is paired with `primary_foreground`. Use `accent_text` for sky-toned links, selected labels, caret and progress strokes; never rely on sky text alone to communicate state.
+The sky-blue fill is paired with `primary_foreground`. Use `accent_text` for sky-blue-toned links, selected labels, caret and progress strokes; never rely on sky-blue text alone to communicate state.
 
 ## Palette and surfaces
 
-`Palette::dark()` in `src/theme.rs` is the active theme. Neutral surfaces have zero saturation (no blue tint).
+`Palette::dark()` in `src/theme.rs` is the active theme. Neutral charcoal surfaces separate the navigation, workspace and controls. A lighter gray marks selection.
 
 | Token | Value / role |
 | --- | --- |
-| `sidebar` | `#000000` — shell, title bar and gutter/window-control surface supplied by the window shell |
-| `control_track` | `#121212` — recessed outer track behind segmented controls and section tabs |
-| `background` | `#1C1C1C` — workspace/content background behind panes |
-| `card` | `#242424` — raised card/panel surface |
-| `muted` | `#303030` — filled inputs and quiet secondary controls |
-| `surface_hover` | `#383838` — hover state for neutral surfaces |
+| `sidebar` | `#0F0F0F` — sidebar, title bar and window controls |
+| `control_track` | `#141414` — resting fill for connected controls and section tabs |
+| `background` | `#191919` — workspace/content background behind panes |
+| `card` | `#212121` — panels and secondary buttons |
+| `muted` | `#2A2A2A` — filled inputs |
+| `surface_hover` | `#323232` — hover state for neutral surfaces |
 | `control_selected` | `#3A3A3A` — selected segment/table cell |
-| `accent` | `#404040` — pressed/active neutral surface |
+| `accent` | `#3C3C3C` — pressed/active neutral surface |
 | `control_off` | `#808080` — off switch track and inactive control mark |
 | `foreground` | near-white neutral (OKLCH) — primary text and icons |
-| `muted_foreground` | `#BEBEBE` — secondary text, metadata and placeholder icons |
-| `border` | white at 8% — hairline dividers/section edges |
-| `control_border` | white at 13.5% — neutral control hairline |
+| `muted_foreground` | `#BBBBBB` — secondary text, metadata and placeholder icons |
+| `border` | white at 7% — hairline dividers/section edges |
+| `control_border` | white at 12% — neutral control hairline |
 | `primary` | `#53B7FF` — primary action fill and focus ring |
 | `primary_hover` | `#7AC8FF` — primary hover |
 | `primary_active` | `#35A0ED` — primary pressed |
 | `primary_foreground` | `#0A121A` — text/icons on primary |
-| `accent_text` | sky — links, selected labels, caret, progress |
+| `accent_text` | sky-blue — links, selected labels, caret, progress |
 | `success` | OKLCH emerald — completed/start/positive state |
 | `warning` | OKLCH amber — paused/warning state |
 | `destructive` | OKLCH red — cancel/stop/destructive actions |
 
-Semantic colors also feed the chart tokens: `chart_1` = success, `chart_2` = sky, `chart_3` = neutral light, `chart_4` = warning; `chart_5` maps to `muted_foreground`.
+Semantic colors also feed the chart tokens: `chart_1` = success, `chart_2` = sky-blue, `chart_3` = neutral light, `chart_4` = warning; `chart_5` maps to `muted_foreground`.
 
 ### Component theme mapping
 
@@ -64,11 +64,13 @@ Semantic colors also feed the chart tokens: `chart_1` = success, `chart_2` = sky
 
 Important mappings:
 
-- `theme.radius = 8px` (`CONTROL_RADIUS`), `theme.radius_lg = 12px` (`CARD_RADIUS`). The 12px outer workspace radius is a shell contract: the window shell owns the black shell/titlebar/gutter frame, including 8px side and bottom insets, and applies the rounded corners and clipping. The page helpers here do not draw or duplicate that frame.
-- `background` maps to the workspace background; `title_bar` and `sidebar` map to the black shell.
-- Native inputs use a transparent resting border (`theme.colors.input = transparent_black`) so the filled rounded-square field stays borderless while the native focus ring remains available.
-- `ring`, `primary`, primary button states, links, caret, progress, slider bar and `info` all share the sky token.
-- Native switches map to `control_off` / `foreground` (with sky in the custom `toggle` helper when on).
+- Windows draws the native title bar, application icon and caption controls. The left sidebar is 168px wide and switches to a 48px icon rail below 1060px. Settings stays at the bottom. The workspace extends to the right and bottom window edges. Use `shell::workspace_width` for page breakpoints.
+- Typography uses bundled DM Sans (`src/fonts.rs`) with Regular, Medium, SemiBold and Bold faces. Register the fonts at startup and set `Theme::font_family` so native components match the shell.
+- The workspace is square and raised panels use an 8px radius. Standard controls use 6px. Keep the same shape and font weight on hover, focus and selection. Use a color change or an accent line to identify selection.
+- `background` maps to the workspace background; `title_bar` and `sidebar` map to the charcoal shell.
+- Native inputs use `control_border` at rest and retain their native focus ring.
+- `ring`, `primary`, primary button states, links, caret, progress, slider bar and `info` all share the sky-blue token.
+- Native switches map to `control_off` / `foreground` (with sky-blue in the custom `toggle` helper when on).
 - Semantic `success`, `warning`, and `danger` tokens map to their respective component states.
 
 ## Layout rhythm
@@ -81,11 +83,11 @@ Constants in `src/ui.rs`:
 | `CONTROL_GAP` | 8px | Gaps between controls, toolbar items and list rows |
 | `GROUP_GAP` | 16px | Gaps between page sections/groups |
 | `CONTROL_HEIGHT` | 32px | Standard control height and rounded-square icon target |
-| `CONTROL_RADIUS` | 8px | Standard controls: buttons, icon buttons, inputs, selects, tabs, chips and banners |
-| `SEGMENT_RADIUS` | 6px | Segments inside a recessed `segment_strip` |
-| `SEGMENT_TRACK_RADIUS` | 9px | Recessed `segment_strip` track (`SEGMENT_RADIUS` + 3px padding) |
-| `BADGE_RADIUS` | 6px | Compact inline badges and status chips |
-| `CARD_RADIUS` | 12px | Raised cards, modals, panels, workspace frame and floating notices |
+| `CONTROL_RADIUS` | 6px | Standard controls: buttons, icon buttons, inputs, selects, tabs, chips and banners |
+| `SEGMENT_RADIUS` | 5px | Inset cells and hover fills inside connected controls |
+| `GROUP_RADIUS` | 8px | Outer edge of a connected control, table or settings group |
+| `BADGE_RADIUS` | 3px | Compact inline badges and status chips |
+| `CARD_RADIUS` | 8px | Raised cards, modals, panels and floating notices |
 | `CHECKBOX_RADIUS` | 4px | Small square checkboxes |
 | `PROGRESS_RADIUS` | 2px | Slim horizontal progress bars |
 
@@ -94,8 +96,8 @@ Helpers:
 - `page_frame(id, theme)` — full-size vertically scrolling page with 16px padding and 16px between groups.
 - `pane()` — flush, min-width-safe column for workspace regions.
 - `toolbar(theme)` / `status_bar(theme)` — persistent strips with 16px horizontal inset and 8px gaps; they never scroll with the content.
-- `divider(theme)` — compatibility spacing only. Sections and lists are borderless; do not add separator lines.
-- `card(theme)` — raised neutral panel with 16px padding, 16px internal gap and a 12px (`CARD_RADIUS`) outer radius.
+- `divider(theme)` provides spacing. Use a 1px border for table rows, column headings and connected filters.
+- `card(theme)` uses a 1px outline, 15px padding and 16px gaps.
 - `page_header(title, subtitle, trailing, theme)` — one header per page with an 18px semibold title, optional 12px muted subtitle and trailing actions that wrap.
 - `section_heading(label, extra, theme)` — inline 13px semibold section label with optional muted metadata.
 - `item_list(theme, rows)` — borderless list with 8px row gap and list/list-item roles. Rows own their hover/selected states.
@@ -109,9 +111,9 @@ Do not nest cards inside cards or repeat a page header inside a pane. Panes in t
 
 `control(id, theme)` in `src/ui.rs` provides the shared interactive contract:
 
-- 32px height, rounded-square (`CONTROL_RADIUS`, 8px) geometry.
+- 32px height, rounded-square (`CONTROL_RADIUS`, 6px) geometry.
 - `tab_index(0)`, pointer cursor, centered flex content and `flex_shrink_0`.
-- Visible keyboard focus via a sky ring drawn with a 3px spread shadow plus a 1px background inner ring. Focus styling does not change layout or the pointer target.
+- Visible keyboard focus via a sky-blue ring drawn with a 3px spread shadow plus a 1px background inner ring. Focus styling does not change layout or the pointer target.
 - The base is used by action buttons, icon buttons, segments, toggles and choice buttons.
 
 ### Action buttons
@@ -120,9 +122,9 @@ Do not nest cards inside cards or repeat a page header inside a pane. Panes in t
 
 | Tone / helper | Fill | Foreground | Use |
 | --- | --- | --- | --- |
-| `Primary` (`action_button(..., primary = true)`) | `primary` sky | `primary_foreground` ink | Main action in a view |
-| `Secondary` (`primary = false`) | `muted` | `foreground` | Quiet neutral action |
-| `Start` (`start_button`) | success tint (12% → 18% → 22%) | `success` | Start, resume, accept |
+| `Primary` (`action_button(..., primary = true)`) | `primary` sky-blue | `primary_foreground` ink | Main action in a view |
+| `Secondary` (`primary = false`) | `card` | `foreground` | Quiet neutral action |
+| `start_button` | `primary` | `primary_foreground` | Start, resume, accept |
 | `Stop` (`stop_button`) | destructive tint (11% → 16% → 19%) | `destructive` | Stop, cancel, decline |
 | `Destructive` (`destructive_button`) | solid `destructive` | `primary_foreground` | Irreversible confirmation |
 | `GhostDanger` (`ghost_danger_button`) | transparent, revealing destructive tint on hover | `muted_foreground` → `destructive` on hover | Row-level remove/forget |
@@ -131,7 +133,7 @@ Buttons get `Role::Button`, an `aria_label`, 6px icon/text gap, 12px horizontal 
 
 ### Icon buttons
 
-`icon_button(id, path, name, theme)` creates a 32×32 rounded-square (`CONTROL_RADIUS`, 8px) neutral button (`muted` resting, `surface_hover`, then `accent` active) with a 16px icon, `Role::Button` and an accessible `name`.
+`icon_button(id, path, name, theme)` creates a 32×32 rounded-square (`CONTROL_RADIUS`, 6px) neutral button (`card` resting, `surface_hover`, then `accent` active) with a 16px icon, `Role::Button` and an accessible `name`.
 
 `modal_header` uses `icon_button` for its close action, with the embedded `icons/close.svg` glyph and the `modal-close` debug selector. The close target remains 32×32 at 760×520 and at 125% scaling.
 
@@ -141,25 +143,27 @@ GPUI only paints an SVG when the SVG itself has a color. Do **not** wrap a bare 
 
 ### Text inputs
 
-`text_input(input, theme)` wraps a GPUI `Input` as a filled 32px rounded-square field using `theme.muted` and `CONTROL_RADIUS` (8px). The native component theme removes the resting border while retaining its native focus handling and 32px geometry.
+`text_input(input, theme)` gives native inputs a 32px height, 6px radius, muted fill and subtle outline.
 
 ### Toggles
 
-`toggle(id, checked, theme, cx, action)` paints a 40×24 rounded-rectangle canvas track (7px radius) with a concentric rounded-square thumb (3px radius) inside the 32px control target. The track fills from `control_off` to `primary` as it turns on; the thumb fills from `foreground` to `primary_foreground` on state. Both thumb insets use the same device-pixel-snapped 4px padding so left/right caps and concentric corner radii stay equal at 1×, 1.25×, 1.33×, 1.5×, 1.75× and 2×.
+`toggle(id, checked, theme, cx, action)` draws a fully rounded 40×24 pill track with a circular thumb. Snap the 4px thumb insets to device pixels at every display scale.
 
 It exposes `Role::Switch`, an accessible label derived from the id and `aria_toggled`. Pair it with a visible text label and state wording where needed.
 
 ### Segmented controls and choices
 
-- `segment(id, selected, theme)` — `Role::RadioButton`, 32px rounded-square segment (`SEGMENT_RADIUS`, 6px), 6px internal gap and 12px horizontal padding. Selected uses `control_selected` + `accent_text`; unselected uses `muted_foreground` with `card` hover and `muted` active inside the darker track.
+- `segment(id, selected, theme)` — `Role::RadioButton`, 32px inset segment, 6px internal gap and 12px horizontal padding. Selected uses `control_selected` + `accent_text`; unselected uses `muted_foreground` with `card` hover and `muted` active inside the darker track.
 - `choice_button(...)` — a clickable segment with an accessible label.
 - `animated_segment(...)` — applies the snappy spring color transition to a segment.
-- `segment_strip(theme)` — borderless recessed track (`SEGMENT_TRACK_RADIUS`, 9px) on `control_track` (`#121212`) with 3px inner padding and a 2px gap between child segments.
+- `segment_strip(theme)` joins inset cells with a 1px perimeter and 1px dividers. Downloads and Library align search to the right edge opposite the filters.
+- `group_frame(theme)` outlines a group. Settings uses a tinted heading and one divided row per label and control. Speed Test uses four equal cells with full-height dividers.
+- Networks lists every adapter in a grouped frame with divided rows: icon, name/type, IP, link speed, live receive/send rates and status, and a right-aligned On/Off toggle. Sky-blue marks received traffic and green marks sent traffic.
 
 ### Statuses and rows
 
 - `status_text(text, color)` — inline 12px, no-wrap text with an explicit label. Always keep the words visible; icons may reinforce, but color alone is not enough.
-- `error_line(message, theme)` — destructive-tinted rounded-square banner (`CONTROL_RADIUS`, 8px) with the close glyph in `destructive` and the message text.
+- `error_line(message, theme)` — destructive-tinted rounded-square banner (`CONTROL_RADIUS`, 6px) with the close glyph in `destructive` and the message text.
 - `row_icon(path, theme)` — 20px muted icon for row leading positions.
 
 ## Modals
@@ -184,7 +188,7 @@ Motion is fast, flat and opacity/color based; there is no positional bounce or 3
 - Focus rings are keyboard-visible and do not alter geometry. Tab order follows layout order.
 - Minimum pointer targets are 32px; the modal close button remains 32px at 125% scaling and fits inside a 760×520 window.
 - Text and secondary text contrast is checked in `src/theme.rs` tests against WCAG AA (≥4.5:1 for text pairs; ≥3:1 for non-text controls such as control-off track and focus ring). Semantic tints are verified over both background and card surfaces.
-- Shared tests also cover zero-saturation neutrals, component theme mapping, rasterized embedded close glyph, modal-close keyboard/pointer activation at 760×520 / 125%, and equal toggle thumb insets across device scales. Route-level compact sizing remains covered by the existing shell and page tests rather than by shared helpers alone.
+- Shared tests also cover neutral surface tones, component theme mapping, rasterized embedded close glyph, modal-close keyboard/pointer activation at 760×520 / 125%, and equal toggle thumb insets across device scales. Route-level compact sizing remains covered by the existing shell and page tests rather than by shared helpers alone.
 
 ## Legacy sidebar helpers
 
