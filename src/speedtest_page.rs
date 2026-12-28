@@ -732,7 +732,6 @@ impl SpeedTestPage {
                         )
                         .min_w(px(156.))
                         .h(px(32.))
-                        .rounded_full()
                         .tab_index(0)
                         .focus_visible(|style| style.border_color(theme.ring))
                         .px(px(22.))
@@ -751,7 +750,6 @@ impl SpeedTestPage {
                         )
                         .min_w(px(156.))
                         .h(px(32.))
-                        .rounded_full()
                         .tab_index(0)
                         .focus_visible(|style| style.border_color(theme.ring))
                         .px(px(22.))
@@ -771,18 +769,24 @@ impl SpeedTestPage {
         div()
             .h(px(3.))
             .w(px(180.))
-            .rounded(px(2.))
+            .rounded(px(crate::ui::PROGRESS_RADIUS))
             .overflow_hidden()
             .bg(theme.muted)
-            .child(div().h_full().rounded(px(2.)).bg(color).with_spring(
-                "speedtest-progress-fill",
-                SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(fraction),
-                |el, value| {
-                    el.w(gpui::Length::Definite(gpui::DefiniteLength::Fraction(
-                        value.clamp(0.0, 1.0),
-                    )))
-                },
-            ))
+            .child(
+                div()
+                    .h_full()
+                    .rounded(px(crate::ui::PROGRESS_RADIUS))
+                    .bg(color)
+                    .with_spring(
+                        "speedtest-progress-fill",
+                        SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(fraction),
+                        |el, value| {
+                            el.w(gpui::Length::Definite(gpui::DefiniteLength::Fraction(
+                                value.clamp(0.0, 1.0),
+                            )))
+                        },
+                    ),
+            )
             .with_spring(
                 "speedtest-progress-vis",
                 SpringAnimation::new(crate::ui::SNAPPY_SPRING).to(running),
@@ -900,7 +904,6 @@ impl SpeedTestPage {
         let count = self.history.len();
         crate::ui::card(theme)
             .id("speedtest-history-card")
-            .rounded(px(12.))
             .border_color(theme.control_border)
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -1089,7 +1092,7 @@ impl Render for SpeedTestPage {
                                     .menu_width(px(360.))
                                     .bg(theme.muted)
                                     .border_color(gpui::transparent_black())
-                                    .rounded_full()
+                                    .rounded(px(crate::ui::CONTROL_RADIUS))
                                     .h(px(32.))
                                     .w_full(),
                             ),
@@ -1118,7 +1121,7 @@ impl Render for SpeedTestPage {
                                     .disabled(self.running())
                                     .bg(theme.muted)
                                     .border_color(gpui::transparent_black())
-                                    .rounded_full()
+                                    .rounded(px(crate::ui::CONTROL_RADIUS))
                                     .h(px(32.))
                                     .w_full(),
                             ),
@@ -1143,8 +1146,7 @@ impl Render for SpeedTestPage {
                 .ml_auto()
                 .tab_index(0)
                 .focus_visible(|style| style.border_color(theme.ring))
-                .h(px(32.))
-                .rounded_full(),
+                .h(px(32.)),
             );
 
         let metrics_bar = div()

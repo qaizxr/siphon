@@ -36,7 +36,7 @@ impl TransferPage {
             .justify_between()
             .gap(px(8.))
             .py(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::CONTROL_RADIUS))
             .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
             .child(
                 div()
@@ -711,18 +711,24 @@ impl TransferPage {
             .child(
                 div()
                     .h(px(4.))
-                    .rounded(px(2.))
+                    .rounded(px(crate::ui::PROGRESS_RADIUS))
                     .overflow_hidden()
                     .bg(theme.muted)
-                    .child(div().h_full().rounded(px(2.)).bg(color).with_spring(
-                        SharedString::from(format!("transfer-progress-{}", transfer.id)),
-                        SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(fraction),
-                        |el, value| {
-                            el.w(gpui::Length::Definite(gpui::DefiniteLength::Fraction(
-                                value.clamp(0.0, 1.0),
-                            )))
-                        },
-                    )),
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded(px(crate::ui::PROGRESS_RADIUS))
+                            .bg(color)
+                            .with_spring(
+                                SharedString::from(format!("transfer-progress-{}", transfer.id)),
+                                SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(fraction),
+                                |el, value| {
+                                    el.w(gpui::Length::Definite(gpui::DefiniteLength::Fraction(
+                                        value.clamp(0.0, 1.0),
+                                    )))
+                                },
+                            ),
+                    ),
             )
             .when_some(transfer.error.clone(), |el, err| {
                 el.child(crate::ui::error_line(err.into(), theme))

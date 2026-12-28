@@ -152,8 +152,8 @@ pub fn apply_palette_to_component_theme(cx: &mut gpui::App) {
     gpui_component::Theme::update(cx, |theme| {
         theme.font_family = crate::fonts::FAMILY.into();
         theme.font_size = px(13.);
-        theme.radius = px(16.);
-        theme.radius_lg = px(18.);
+        theme.radius = px(crate::ui::CONTROL_RADIUS);
+        theme.radius_lg = px(crate::ui::CARD_RADIUS);
         theme.shadow = true;
         theme.colors.background = p.background;
         theme.colors.foreground = p.foreground;
@@ -380,8 +380,11 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             sync_component_theme(cx);
-            let colors = gpui_component::Theme::global(cx).colors;
+            let theme = gpui_component::Theme::global(cx);
+            let colors = theme.colors;
             let p = palette();
+            assert_eq!(theme.radius, px(crate::ui::CONTROL_RADIUS));
+            assert_eq!(theme.radius_lg, px(crate::ui::CARD_RADIUS));
             assert_eq!(colors.background, p.background);
             assert_eq!(colors.title_bar, p.sidebar);
             assert_eq!(colors.input.a, 0.);

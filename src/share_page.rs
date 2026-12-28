@@ -11,7 +11,8 @@ use siphon_core::share::{ShareState, ShareStatus, ShareUrl};
 use crate::theme::{Palette, palette};
 use crate::ui::{
     action_button, card, format_bytes, ghost_danger_button, icon_label, label, muted, page_frame,
-    row_icon, section_heading, segment, start_button, stop_button, subscribe_events, toggle,
+    row_icon, section_heading, segment, segment_strip, start_button, stop_button, subscribe_events,
+    toggle,
 };
 
 struct CachedQr {
@@ -48,14 +49,14 @@ fn adapter_icon(kind: &str) -> &'static str {
     }
 }
 
-fn status_pill(text: &'static str, fg: Hsla, bg: Hsla) -> gpui::Div {
+fn status_badge(text: &'static str, fg: Hsla, bg: Hsla) -> gpui::Div {
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .h(px(22.))
-        .px(px(10.))
-        .rounded_full()
+        .px(px(8.))
+        .rounded(px(crate::ui::BADGE_RADIUS))
         .bg(bg)
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -218,7 +219,7 @@ impl SharePage {
         let uploads = self.status.upload_count;
         let local_only = self.active_url().is_some_and(|u| u.ip == "127.0.0.1");
 
-        let (pill_label, pill_fg, pill_bg) = if running && local_only {
+        let (badge_label, badge_fg, badge_bg) = if running && local_only {
             ("Local only", theme.warning, theme.warning.opacity(0.14))
         } else if running {
             ("Running", theme.success, theme.success.opacity(0.14))
@@ -253,7 +254,7 @@ impl SharePage {
                                     .text_color(theme.foreground)
                                     .child("Browser sharing"),
                             )
-                            .child(status_pill(pill_label, pill_fg, pill_bg))
+                            .child(status_badge(badge_label, badge_fg, badge_bg))
                             .when(
                                 (!running || self.status.urls.is_empty())
                                     && (downloads > 0 || uploads > 0),
@@ -344,7 +345,7 @@ impl SharePage {
                 el.child(
                     div()
                         .flex_shrink_0()
-                        .rounded(px(14.))
+                        .rounded(px(crate::ui::CONTROL_RADIUS))
                         .overflow_hidden()
                         .bg(gpui::white())
                         .debug_selector(|| "share-qr".into())
@@ -360,44 +361,42 @@ impl SharePage {
                     .gap(px(12.))
                     .when(multiple_urls, |el| {
                         el.child(
-                            div()
-                                .id("share-adapters")
-                                .debug_selector(|| "share-adapters".into())
-                                .role(gpui::Role::RadioGroup)
-                                .aria_label("Network adapter")
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(4.))
-                                .p(px(2.))
-                                .rounded(px(18.))
-                                .bg(theme.background)
-                                .children(self.status.urls.iter().enumerate().map(|(i, item)| {
-                                    let selected = i == active_idx;
-                                    let icon_color = if selected {
-                                        theme.accent_text
-                                    } else {
-                                        theme.muted_foreground
-                                    };
-                                    segment(
-                                        SharedString::from(format!("share-adapter-{i}")),
-                                        selected,
-                                        theme,
-                                    )
-                                    .debug_selector(move || format!("share-adapter-{i}"))
-                                    .aria_label(item.adapter.clone())
-                                    .on_click(cx.listener(move |page, _, _, cx| {
-                                        page.selected_url = i;
-                                        cx.notify();
-                                    }))
-                                    .child(icon(adapter_icon(&item.kind), 14., icon_color))
-                                    .child(
-                                        div()
-                                            .max_w(px(180.))
-                                            .truncate()
-                                            .child(label(item.adapter.clone())),
-                                    )
-                                })),
+                            div().flex().child(
+                                segment_strip(theme)
+                                    .id("share-adapters")
+                                    .debug_selector(|| "share-adapters".into())
+                                    .role(gpui::Role::RadioGroup)
+                                    .aria_label("Network adapter")
+                                    .max_w_full()
+                                    .children(self.status.urls.iter().enumerate().map(
+                                        |(i, item)| {
+                                            let selected = i == active_idx;
+                                            let icon_color = if selected {
+                                                theme.accent_text
+                                            } else {
+                                                theme.muted_foreground
+                                            };
+                                            segment(
+                                                SharedString::from(format!("share-adapter-{i}")),
+                                                selected,
+                                                theme,
+                                            )
+                                            .debug_selector(move || format!("share-adapter-{i}"))
+                                            .aria_label(item.adapter.clone())
+                                            .on_click(cx.listener(move |page, _, _, cx| {
+                                                page.selected_url = i;
+                                                cx.notify();
+                                            }))
+                                            .child(icon(adapter_icon(&item.kind), 14., icon_color))
+                                            .child(
+                                                div()
+                                                    .max_w(px(180.))
+                                                    .truncate()
+                                                    .child(label(item.adapter.clone())),
+                                            )
+                                        },
+                                    )),
+                            ),
                         )
                     })
                     .when(!multiple_urls, |el| {
@@ -426,9 +425,9 @@ impl SharePage {
                             .items_center()
                             .gap(px(8.))
                             .min_w_0()
-                            .rounded_full()
+                            .rounded(px(crate::ui::CONTROL_RADIUS))
                             .bg(theme.background)
-                            .px(px(14.))
+                            .px(px(12.))
                             .py(px(8.))
                             .child(icon("icons/link.svg", 14., theme.accent_text))
                             .child(
@@ -562,7 +561,7 @@ impl SharePage {
             .items_center()
             .justify_between()
             .gap(px(12.))
-            .rounded(px(18.))
+            .rounded(px(crate::ui::CARD_RADIUS))
             .bg(theme.card)
             .px(px(16.))
             .py(px(12.))
@@ -575,7 +574,7 @@ impl SharePage {
                     .items_center()
                     .gap(px(10.))
                     .min_h(px(32.))
-                    .rounded(px(16.))
+                    .rounded(px(crate::ui::CONTROL_RADIUS))
                     .on_click(cx.listener(|page, _, _, cx| page.toggle_upload(cx)))
                     .child(
                         div()
@@ -635,7 +634,7 @@ impl SharePage {
                                 .max_w(px(280.))
                                 .h(px(32.))
                                 .px(px(12.))
-                                .rounded_full()
+                                .rounded(px(crate::ui::CONTROL_RADIUS))
                                 .bg(theme.background)
                                 .child(icon("icons/folder-open.svg", 14., theme.muted_foreground))
                                 .child(
@@ -673,7 +672,7 @@ impl SharePage {
             .flex_col()
             .flex_shrink_0()
             .min_w_0()
-            .rounded(px(18.))
+            .rounded(px(crate::ui::CARD_RADIUS))
             .bg(theme.card)
             .when(files.is_empty(), |el| {
                 el.debug_selector(|| "share-dropzone".into())
@@ -690,7 +689,7 @@ impl SharePage {
                             .items_center()
                             .justify_center()
                             .size(px(48.))
-                            .rounded_full()
+                            .rounded(px(crate::ui::CARD_RADIUS))
                             .bg(theme.muted)
                             .child(icon("icons/drop-files.svg", 22., theme.accent_text)),
                     )
@@ -801,7 +800,7 @@ impl SharePage {
             .flex_shrink_0()
             .min_w_0()
             .gap(px(10.))
-            .rounded(px(18.))
+            .rounded(px(crate::ui::CARD_RADIUS))
             .bg(theme.warning.opacity(0.08))
             .p(px(16.))
             .child(
@@ -917,7 +916,7 @@ fn file_row(name: &str, size: u64, theme: &Palette) -> gpui::Div {
         .gap(px(10.))
         .px(px(8.))
         .py(px(6.))
-        .rounded(px(10.))
+        .rounded(px(crate::ui::CONTROL_RADIUS))
         .hover(|style| style.bg(theme.surface_hover.opacity(0.45)))
         .child(row_icon("icons/file.svg", theme))
         .child(

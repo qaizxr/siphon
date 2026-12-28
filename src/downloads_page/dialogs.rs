@@ -466,6 +466,7 @@ impl DownloadsPage {
                                 .min_h(px(32.))
                                 .px(px(8.))
                                 .py(px(3.))
+                                .rounded(px(crate::ui::SEGMENT_RADIUS))
                                 .tab_index(0)
                                 .role(gpui::Role::CheckBox)
                                 .aria_label(file.name.clone())
@@ -483,7 +484,7 @@ impl DownloadsPage {
                                         .justify_center()
                                         .size(px(14.))
                                         .flex_shrink_0()
-                                        .rounded_full()
+                                        .rounded(px(crate::ui::CHECKBOX_RADIUS))
                                         .bg(if selected { theme.primary } else { theme.muted })
                                         .when(selected, |el| {
                                             el.child(
@@ -635,6 +636,7 @@ impl DownloadsPage {
                                         .min_h(px(32.))
                                         .px(px(8.))
                                         .py(px(4.))
+                                        .rounded(px(crate::ui::SEGMENT_RADIUS))
                                         .tab_index(0)
                                         .role(gpui::Role::CheckBox)
                                         .aria_label(file.name.clone())
@@ -652,7 +654,7 @@ impl DownloadsPage {
                                                 .justify_center()
                                                 .size(px(14.))
                                                 .flex_shrink_0()
-                                                .rounded_full()
+                                                .rounded(px(crate::ui::CHECKBOX_RADIUS))
                                                 .bg(if selected {
                                                     theme.primary
                                                 } else {

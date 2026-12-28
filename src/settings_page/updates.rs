@@ -115,7 +115,6 @@ fn button<T: 'static>(
     action_button(id, label, primary, theme, cx, action)
         .debug_selector(move || id.to_string())
         .h(px(32.))
-        .rounded_full()
         .tab_index(0)
         .focus_visible(|style| {
             style.border_color(theme.ring).shadow(vec![
@@ -143,7 +142,7 @@ impl Render for Updater {
             .flex_col()
             .gap(px(8.))
             .p(px(16.))
-            .rounded(px(18.))
+            .rounded(px(crate::ui::CARD_RADIUS))
             .shadow_lg()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)

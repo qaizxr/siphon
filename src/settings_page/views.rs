@@ -58,10 +58,7 @@ impl SettingsPage {
     }
 
     fn input(state: &Entity<InputState>, width: f32, theme: &Palette) -> Input {
-        crate::ui::text_input(Input::new(state), theme)
-            .h(px(32.))
-            .rounded_full()
-            .w(px(width))
+        crate::ui::text_input(Input::new(state), theme).w(px(width))
     }
 
     pub(super) fn downloads_section(
@@ -102,7 +99,7 @@ impl SettingsPage {
                                 );
                             },
                         )
-                        .map(Self::pill),
+                        .map(Self::control_focus),
                         theme,
                     ),
                     Self::setting_row(
@@ -151,7 +148,7 @@ impl SettingsPage {
                                     .dispatch_action(Box::new(crate::shell::NavigateNetworks), cx);
                             },
                         )
-                        .map(Self::pill),
+                        .map(Self::control_focus),
                         theme,
                     ),
                     Self::setting_row(
@@ -309,7 +306,7 @@ impl SettingsPage {
                                     cx.notify();
                                 },
                             )
-                            .map(Self::pill),
+                            .map(Self::control_focus),
                         )
                         .into_any_element()
                 })
@@ -396,7 +393,7 @@ impl SettingsPage {
                     }
                 },
             )
-            .map(Self::pill)
+            .map(Self::control_focus)
             .min_w(px(84.)),
             theme,
         )];
@@ -416,7 +413,7 @@ impl SettingsPage {
                     cx,
                     |page, cx| page.install_media_tool("ffmpeg", cx),
                 )
-                .map(Self::pill),
+                .map(Self::control_focus),
                 theme,
             ));
         } else if ffmpeg_ready {
@@ -450,7 +447,7 @@ impl SettingsPage {
                     cx,
                     |page, cx| page.install_media_tool("node", cx),
                 )
-                .map(Self::pill),
+                .map(Self::control_focus),
                 theme,
             ));
         } else if node_ready {
@@ -502,7 +499,7 @@ impl SettingsPage {
                         cx,
                         |page, cx| page.refresh_dependencies(cx),
                     )
-                    .map(Self::pill)
+                    .map(Self::control_focus)
                     .into_any_element(),
                 ),
                 tool_rows,
@@ -528,7 +525,7 @@ impl SettingsPage {
                         cx,
                         |page, cx| page.export_diagnostics(cx),
                     )
-                    .map(Self::pill),
+                    .map(Self::control_focus),
                     theme,
                 )],
                 theme,

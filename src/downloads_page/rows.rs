@@ -95,6 +95,7 @@ impl DownloadsPage {
                     .debug_selector(move || format!("queue-{label}"))
                     .cursor_pointer()
                     .h_full()
+                    .rounded(px(crate::ui::SEGMENT_RADIUS))
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if order.is_some() {
@@ -266,8 +267,8 @@ impl DownloadsPage {
                     .items_center()
                     .gap(px(6.))
                     .h(px(24.))
-                    .px(px(4.))
-                    .rounded_full()
+                    .px(px(6.))
+                    .rounded(px(crate::ui::BADGE_RADIUS))
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_color(merge_color)
@@ -786,6 +787,7 @@ impl<'a> QueueRow<'a> {
             .flex()
             .items_center()
             .h(px(40.))
+            .rounded(px(crate::ui::SEGMENT_RADIUS))
             .text_size(px(13.))
             .when(!selected, |el| {
                 el.hover(|style| style.bg(theme.surface_hover.opacity(0.55)))
