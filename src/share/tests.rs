@@ -1,5 +1,18 @@
 use super::*;
 
+#[test]
+fn normalize_upload_name_caps_length_and_preserves_extension() {
+    let long_ascii = format!("{}.txt", "a".repeat(300));
+    let normalized = normalize_upload_name(&long_ascii);
+    assert_eq!(normalized.len(), 180);
+    assert!(normalized.ends_with(".txt"));
+
+    let long_unicode = format!("{}.zip", "文".repeat(100));
+    let normalized = normalize_upload_name(&long_unicode);
+    assert!(normalized.len() <= 180);
+    assert!(normalized.ends_with(".zip"));
+}
+
 async fn send_request(state: &ShareState, method: &str, target: &str, headers: &str) -> Vec<u8> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await

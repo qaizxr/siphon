@@ -425,6 +425,7 @@ impl DownloadsPage {
             let snap = prefs::snapshot();
             page.download_dir = snap.download_dir;
             page.disabled_adapters = snap.disabled_adapters;
+            page.history = snap.history;
             page.refresh_adapters(cx);
             let torrents = page.torrents.clone();
             run_async(

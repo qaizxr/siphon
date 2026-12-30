@@ -296,6 +296,9 @@ impl SpeedTestPage {
             if let Ok(progress) = serde_json::from_value::<SpeedTestProgress>(payload) {
                 page.apply_progress(progress);
                 cx.notify();
+            } else if let Some(progress) = page.state.latest_progress() {
+                page.apply_progress(progress);
+                cx.notify();
             }
         });
         subscribe_events(cx, &["prefs-updated"], |page, _payload, cx| {

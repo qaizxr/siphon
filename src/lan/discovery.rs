@@ -115,6 +115,12 @@ pub(super) async fn discovery_loop(
                     // back to its source port are received instead of dropped.
                     if let Ok(local_ip) = adapter.ip.parse::<Ipv4Addr>() {
                         active_ips.insert(local_ip);
+                        if adapter_sockets
+                            .get(&local_ip)
+                            .is_some_and(|(_, handle)| handle.is_finished())
+                        {
+                            adapter_sockets.remove(&local_ip);
+                        }
                         if !adapter_sockets.contains_key(&local_ip)
                             && let Ok(raw) = UdpSocket::bind((local_ip, 0)).await
                         {
@@ -583,18 +589,39 @@ pub async fn probe(state: &LanState, ip: &str, port: Option<u16>) -> Result<Peer
                     && remote_discovery(&value)
                 {
                     handle_datagram(state, &socket, &buf[..n], from, prefs_now.port, None).await;
-                    let peer = state
-                        .inner
-                        .discovered
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&ip)
-                        .map(discovered_to_peer);
+                    let peer = {
+                        let discovered = state
+                            .inner
+                            .discovered
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        discovered.get(&ip).map(discovered_to_peer).or_else(|| {
+                            let instance = value
+                                .get("instance")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())?;
+                            discovered
+                                .values()
+                                .find(|peer| peer.instance.as_deref() == Some(instance))
+                                .map(discovered_to_peer)
+                        })
+                    };
                     if let Some(peer) = peer {
                         return Ok(peer);
                     }
                     return Err("Device answered without discovery details".to_string());
                 }
+            }
+            Ok(Err(err))
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
             }
             Err(_) if !retried => {
                 retried = true;

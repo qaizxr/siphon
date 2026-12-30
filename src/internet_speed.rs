@@ -62,9 +62,17 @@ type ActiveRun = (u64, watch::Sender<bool>);
 pub struct InternetSpeedState {
     next_run_id: Arc<AtomicU64>,
     cancel: Arc<Mutex<Option<ActiveRun>>>,
+    latest: Arc<Mutex<Option<SpeedTestProgress>>>,
 }
 
 impl InternetSpeedState {
+    pub fn latest_progress(&self) -> Option<SpeedTestProgress> {
+        self.latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     pub fn cancel(&self) {
         if let Some((_, tx)) = self.cancel.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(true);
@@ -110,16 +118,17 @@ impl InternetSpeedState {
         }
 
         let state = self.clone();
+        let latest = self.latest.clone();
         crate::async_rt::spawn(async move {
-            let result = run_test(run_id, client, &label, server, cancel_rx.clone()).await;
+            let result = run_test(run_id, client, &label, server, cancel_rx.clone(), &latest).await;
             if let Err(err) = result {
                 let phase = if err == "cancelled" {
                     "cancelled"
                 } else {
                     "error"
                 };
-                events::emit(
-                    "speedtest-progress",
+                emit(
+                    &latest,
                     SpeedTestProgress {
                         run_id,
                         phase: phase.to_string(),
@@ -145,7 +154,16 @@ impl InternetSpeedState {
     }
 }
 
-fn emit(progress: SpeedTestProgress) {
+fn emit(latest: &Arc<Mutex<Option<SpeedTestProgress>>>, progress: SpeedTestProgress) {
+    {
+        let mut guard = latest.lock().unwrap_or_else(|e| e.into_inner());
+        if guard
+            .as_ref()
+            .is_none_or(|previous| progress.run_id >= previous.run_id)
+        {
+            *guard = Some(progress.clone());
+        }
+    }
     events::emit("speedtest-progress", progress);
 }
 
@@ -163,10 +181,11 @@ async fn run_test(
     label: &str,
     server: TestServer,
     mut cancel_rx: watch::Receiver<bool>,
+    latest: &Arc<Mutex<Option<SpeedTestProgress>>>,
 ) -> Result<(), String> {
     let (ping_url, down_url, up_url) = server.endpoints();
     // 1. Ping & jitter phase
-    emit(SpeedTestProgress {
+    emit(latest, SpeedTestProgress {
         run_id,
         phase: "ping".to_string(),
         current_mbps: 0.0,
@@ -214,7 +233,7 @@ async fn run_test(
             let diffs: f64 = samples.windows(2).map(|w| (w[1] - w[0]).abs()).sum();
             diffs / (samples.len() - 1) as f64
         });
-        emit(SpeedTestProgress {
+        emit(latest, SpeedTestProgress {
             run_id,
             phase: "ping".to_string(),
             current_mbps: 0.0,
@@ -302,7 +321,7 @@ async fn run_test(
         last_tick = now;
         let pct = (now.duration_since(dl_start).as_secs_f64() / PHASE_DURATION.as_secs_f64())
             .clamp(0.0, 1.0);
-        emit(SpeedTestProgress {
+        emit(latest, SpeedTestProgress {
             run_id,
             phase: "download".to_string(),
             current_mbps: smooth_mbps,
@@ -332,7 +351,7 @@ async fn run_test(
         PHASE_DURATION,
         cancel_rx,
         |ul_smooth, average, pct| {
-            emit(SpeedTestProgress {
+            emit(latest, SpeedTestProgress {
                 run_id,
                 phase: "upload".to_string(),
                 current_mbps: ul_smooth,
@@ -349,7 +368,7 @@ async fn run_test(
     )
     .await?;
 
-    emit(SpeedTestProgress {
+    emit(latest, SpeedTestProgress {
         run_id,
         phase: "done".to_string(),
         current_mbps: 0.0,

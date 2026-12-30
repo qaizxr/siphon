@@ -234,6 +234,40 @@ impl TransferPage {
             .map(|adapter| adapter.ip.clone())
     }
 
+    fn local_ip_for(&self, target_ip: &str) -> Option<String> {
+        let kind = self.connection.kind();
+        let matches_kind = |adapter: &&Adapter| {
+            !adapters::is_disabled(adapter, &self.disabled_adapters)
+                && kind.is_none_or(|kind| adapter.kind == kind)
+        };
+        if let Ok(target) = target_ip.trim().parse::<std::net::Ipv4Addr>() {
+            let target = u32::from(target);
+            if let Some(adapter) = self
+                .adapters
+                .iter()
+                .filter(matches_kind)
+                .filter(|adapter| {
+                    adapter
+                        .ip
+                        .parse::<std::net::Ipv4Addr>()
+                        .ok()
+                        .is_some_and(|local| {
+                            let mask = !u32::MAX.checked_shr(adapter.prefix as u32).unwrap_or(0);
+                            (u32::from(local) & mask) == (target & mask)
+                        })
+                })
+                .max_by_key(|adapter| adapter.speed)
+            {
+                return Some(adapter.ip.clone());
+            }
+        }
+        self.adapters
+            .iter()
+            .filter(matches_kind)
+            .max_by_key(|adapter| adapter.speed)
+            .map(|adapter| adapter.ip.clone())
+    }
+
     fn matching_peers(&self) -> Vec<&Peer> {
         let disabled_names: Vec<&str> = self
             .adapters
@@ -260,13 +294,13 @@ impl TransferPage {
         if text.is_empty() {
             return;
         }
-        if self.connection != Connection::Auto && self.local_ip().is_none() {
+        let local_ip = self.local_ip_for(&ip);
+        if self.connection != Connection::Auto && local_ip.is_none() {
             self.error =
                 Some(format!("No {} network is connected.", self.connection.label()).into());
             cx.notify();
             return;
         }
-        let local_ip = self.local_ip();
         let lan = self.lan.clone();
         let target_ip = ip.clone();
         crate::ui::run_async_in(
@@ -316,13 +350,13 @@ impl TransferPage {
         if paths.is_empty() {
             return;
         }
-        if self.connection != Connection::Auto && self.local_ip().is_none() {
+        let local_ip = self.local_ip_for(&ip);
+        if self.connection != Connection::Auto && local_ip.is_none() {
             self.error =
                 Some(format!("No {} network is connected.", self.connection.label()).into());
             cx.notify();
             return;
         }
-        let local_ip = self.local_ip();
         let lan = self.lan.clone();
         crate::ui::run_async(
             cx,

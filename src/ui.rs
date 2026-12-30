@@ -524,7 +524,8 @@ fn styled_action(
     };
     let icon_color = match tone {
         ButtonTone::Primary => theme.primary_foreground,
-        ButtonTone::Secondary | ButtonTone::Destructive => theme.foreground,
+        ButtonTone::Secondary => theme.foreground,
+        ButtonTone::Destructive => theme.background,
         ButtonTone::Stop | ButtonTone::GhostDanger => theme.destructive,
     };
     el.when_some(label.icon, |el, path| {

@@ -148,8 +148,11 @@ impl SharePage {
                 if let Some(result) = result {
                     match result {
                         Ok(status) => {
+                            let running = status.running;
                             page.status = status;
-                            page.error = None;
+                            if running {
+                                page.error = None;
+                            }
                         }
                         Err(err) => page.error = Some(err.into()),
                     }
@@ -323,16 +326,30 @@ impl SharePage {
     }
 
     fn browser_section(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.active_url();
+        let stopped = !self.status.running || self.status.urls.is_empty();
+        let active = if stopped { None } else { self.active_url() };
         let local_only = active.is_some_and(|u| u.ip == "127.0.0.1");
-        let entry_kind = active.map(|u| u.kind.as_str()).unwrap_or("wifi");
-        let entry_title = active
-            .map(|u| u.adapter.clone())
-            .unwrap_or_else(|| "Home Wi-Fi".to_owned());
-        let description = if local_only {
+        let entry_kind = active.map(|u| u.kind.as_str()).unwrap_or("network");
+        let entry_title = if stopped {
+            "Server stopped".to_owned()
+        } else {
+            active
+                .map(|u| u.adapter.clone())
+                .unwrap_or_else(|| "Browser sharing".to_owned())
+        };
+        let description = if stopped {
+            "Browser sharing is not running."
+        } else if local_only {
             "Only this computer can connect. Join a network to share with other devices."
         } else {
             "Anyone on this network with the link can download shared files."
+        };
+        let warned = stopped || local_only;
+        let retry = stopped && self.error.is_some();
+        let start_label = if retry {
+            icon_label("icons/refresh.svg", "Retry")
+        } else {
+            icon_label("visuals/share.svg", "Start")
         };
 
         div()
@@ -382,7 +399,7 @@ impl SharePage {
                                             .min_w(px(0.))
                                             .text_size(px(13.))
                                             .line_height(px(18.))
-                                            .text_color(if local_only {
+                                            .text_color(if warned {
                                                 theme.warning
                                             } else {
                                                 theme.muted_foreground
@@ -392,7 +409,21 @@ impl SharePage {
                                             })
                                             .child(description),
                                     ),
-                            ),
+                            )
+                            .when(stopped, |el| {
+                                el.child(
+                                    action_button(
+                                        "share-start",
+                                        start_label,
+                                        true,
+                                        theme,
+                                        cx,
+                                        |page, cx| page.start(cx),
+                                    )
+                                    .flex_shrink_0()
+                                    .debug_selector(|| "share-start".into()),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -858,8 +889,11 @@ impl SharePage {
         } else {
             match self.state.add_files(paths) {
                 Ok(status) => {
+                    let running = status.running;
                     self.status = status;
-                    self.error = None;
+                    if running {
+                        self.error = None;
+                    }
                 }
                 Err(err) => self.error = Some(err.into()),
             }
@@ -934,7 +968,7 @@ impl Render for SharePage {
         let theme = palette();
         let tall = window.viewport_size().height >= px(640.);
         let has_files = !self.status.files.is_empty();
-        let show_hero = has_files && !self.status.urls.is_empty();
+        let show_hero = has_files && self.status.running && !self.status.urls.is_empty();
         let show_drop = !has_files;
 
         page_frame("share-scroll", theme)
@@ -1023,7 +1057,7 @@ mod tests {
             cx.simulate_resize(gpui::size(px(width), px(height)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
 
-            assert!(cx.debug_bounds("share-start").is_none());
+            assert!(cx.debug_bounds("share-start").is_some());
             assert!(cx.debug_bounds("share-stop").is_none());
             assert!(cx.debug_bounds("upload-switch").is_none());
             assert!(cx.debug_bounds("upload-path-pill").is_none());
@@ -1082,6 +1116,11 @@ mod tests {
             assert!(
                 folder.right() <= px(width - 16.),
                 "Change button not clipped at {width}x{height}"
+            );
+            let start = cx.debug_bounds("share-start").unwrap();
+            assert!(
+                start.left() >= network.left() && start.right() <= network.right(),
+                "Start button inside network row at {width}x{height}"
             );
             assert!(
                 dropzone.bottom() <= px(height),
