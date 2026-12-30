@@ -1087,7 +1087,7 @@ mod tests {
         fs::write(&replaced, b"new replacement contents").unwrap();
         let outputs = classify_media_outputs(
             &HashSet::from([replaced_string.clone()]),
-            &[replaced_string.clone()],
+            std::slice::from_ref(&replaced_string),
             "mp4",
             &prior,
             true,
@@ -1103,7 +1103,7 @@ mod tests {
         fs::write(&fresh, b"fresh").unwrap();
         let outputs = classify_media_outputs(
             &HashSet::new(),
-            &[fresh_string.clone()],
+            std::slice::from_ref(&fresh_string),
             "mp4",
             &prior,
             true,
