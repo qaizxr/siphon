@@ -152,7 +152,8 @@ impl Source<'_> {
                 .text_size(px(13.))
                 .bg(gpui::transparent_black())
                 .border_color(gpui::transparent_black())
-                .aria_label(command.description())
+                .aria_label(label)
+                .aria_description(command.description())
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(command.description()).build(window, cx)
                 })

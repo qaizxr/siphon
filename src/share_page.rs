@@ -10,8 +10,9 @@ use siphon_core::share::{ShareState, ShareStatus, ShareUrl};
 
 use crate::theme::{Palette, palette};
 use crate::ui::{
-    action_button, card, format_bytes, ghost_danger_button, icon_label, label, muted, page_frame,
-    section_heading, segment, segment_strip, start_button, stop_button, subscribe_events,
+    action_button, card, destructive_button, format_bytes, ghost_danger_button, icon_label, label,
+    muted, page_frame, section_heading, segment, segment_strip, start_button, stop_button,
+    subscribe_events,
 };
 
 struct CachedQr {
@@ -28,6 +29,8 @@ pub struct SharePage {
     busy: bool,
     copied: Option<String>,
     error: Option<SharedString>,
+    confirm_clear_files: bool,
+    confirm_clear_received: bool,
 }
 
 fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
@@ -65,6 +68,12 @@ impl SharePage {
                 if page.selected_url >= page.status.urls.len() {
                     page.selected_url = 0;
                 }
+                if page.status.files.is_empty() {
+                    page.confirm_clear_files = false;
+                }
+                if page.status.received_files.is_empty() {
+                    page.confirm_clear_received = false;
+                }
                 cx.notify();
             },
         );
@@ -76,6 +85,8 @@ impl SharePage {
             busy: false,
             copied: None,
             error: None,
+            confirm_clear_files: false,
+            confirm_clear_received: false,
         };
         // Browser sharing stays available for the whole lifetime of the app.
         // In unit tests no backend runtime is installed, so this is a no-op.
@@ -109,6 +120,8 @@ impl SharePage {
         }
         self.copied = None;
         self.selected_url = 0;
+        self.confirm_clear_files = false;
+        self.confirm_clear_received = false;
         let state = self.state.clone();
         self.busy = true;
         let spawned = crate::ui::run_async(
@@ -150,6 +163,7 @@ impl SharePage {
                         Ok(status) => {
                             let running = status.running;
                             page.status = status;
+                            page.confirm_clear_files = false;
                             if running {
                                 page.error = None;
                             }
@@ -488,13 +502,21 @@ impl SharePage {
                                             } else {
                                                 theme.muted_foreground
                                             };
+                                            let tip = format!(
+                                                "Share link via {} ({})",
+                                                item.adapter, item.ip
+                                            );
                                             segment(
                                                 SharedString::from(format!("share-adapter-{i}")),
                                                 selected,
                                                 theme,
                                             )
                                             .debug_selector(move || format!("share-adapter-{i}"))
-                                            .aria_label(item.adapter.clone())
+                                            .aria_label(tip.clone())
+                                            .tooltip(move |window, cx| {
+                                                gpui_component::tooltip::Tooltip::new(tip.clone())
+                                                    .build(window, cx)
+                                            })
                                             .on_click(cx.listener(move |page, _, _, cx| {
                                                 page.selected_url = i;
                                                 cx.notify();
@@ -608,6 +630,12 @@ impl SharePage {
                                         cx.notify();
                                     },
                                 )
+                                .tooltip(|window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(
+                                        "Open share page in your browser",
+                                    )
+                                    .build(window, cx)
+                                })
                                 .debug_selector(|| "open-url".into()),
                             ),
                     )
@@ -694,16 +722,51 @@ impl SharePage {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(ghost_danger_button(
-                                "share-clear-files",
-                                icon_label("icons/delete.svg", "Clear all"),
-                                theme,
-                                cx,
-                                |page, cx| {
-                                    page.status = page.state.clear_files();
-                                    cx.notify();
-                                },
-                            ))
+                            .when(!self.confirm_clear_files, |el| {
+                                el.child(
+                                    ghost_danger_button(
+                                        "share-clear-files",
+                                        icon_label("icons/delete.svg", "Clear all"),
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.confirm_clear_files = true;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "share-clear-files".into()),
+                                )
+                            })
+                            .when(self.confirm_clear_files, |el| {
+                                el.child(
+                                    action_button(
+                                        "cancel-clear-share-files",
+                                        "Cancel",
+                                        false,
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.confirm_clear_files = false;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "cancel-clear-share-files".into()),
+                                )
+                                .child(
+                                    destructive_button(
+                                        "confirm-clear-share-files",
+                                        icon_label("icons/delete.svg", "Clear all files"),
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.status = page.state.clear_files();
+                                            page.confirm_clear_files = false;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "confirm-clear-share-files".into()),
+                                )
+                            })
                             .child(
                                 action_button(
                                     "share-add-files",
@@ -719,16 +782,23 @@ impl SharePage {
             )
             .children(files.iter().map(|file| {
                 let id = file.id.clone();
-                file_row(&file.name, file.size, theme).child(ghost_danger_button(
-                    SharedString::from(format!("remove-{id}")),
-                    icon_label("icons/delete.svg", "Remove"),
-                    theme,
-                    cx,
-                    move |page, cx| {
-                        page.status = page.state.remove_file(&id);
-                        cx.notify();
-                    },
-                ))
+                let debug_id = format!("remove-{id}");
+                file_row(&file.name, file.size, theme).child(
+                    ghost_danger_button(
+                        SharedString::from(format!("remove-{id}")),
+                        icon_label("icons/delete.svg", "Remove"),
+                        theme,
+                        cx,
+                        move |page, cx| {
+                            page.status = page.state.remove_file(&id);
+                            if page.status.files.is_empty() {
+                                page.confirm_clear_files = false;
+                            }
+                            cx.notify();
+                        },
+                    )
+                    .debug_selector(move || debug_id),
+                )
             }))
     }
 
@@ -847,16 +917,57 @@ impl SharePage {
                         Some(files.len().to_string()),
                         theme,
                     ))
-                    .child(ghost_danger_button(
-                        "share-clear-received",
-                        icon_label("icons/delete.svg", "Clear"),
-                        theme,
-                        cx,
-                        |page, cx| {
-                            page.status = page.state.clear_received();
-                            cx.notify();
-                        },
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .when(!self.confirm_clear_received, |el| {
+                                el.child(
+                                    ghost_danger_button(
+                                        "share-clear-received",
+                                        icon_label("icons/delete.svg", "Clear"),
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.confirm_clear_received = true;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "share-clear-received".into()),
+                                )
+                            })
+                            .when(self.confirm_clear_received, |el| {
+                                el.child(
+                                    action_button(
+                                        "cancel-clear-share-received",
+                                        "Cancel",
+                                        false,
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.confirm_clear_received = false;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "cancel-clear-share-received".into()),
+                                )
+                                .child(
+                                    destructive_button(
+                                        "confirm-clear-share-received",
+                                        icon_label("icons/delete.svg", "Clear received"),
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.status = page.state.clear_received();
+                                            page.confirm_clear_received = false;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "confirm-clear-share-received".into()),
+                                )
+                            }),
+                    ),
             )
             .children(files.iter().map(|file| {
                 let path = file.path.clone();
@@ -872,6 +983,9 @@ impl SharePage {
                             cx.notify();
                         },
                     )
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new("Open file").build(window, cx)
+                    })
                     .debug_selector(|| "received-open".into()),
                 )
             }))
@@ -891,6 +1005,7 @@ impl SharePage {
                 Ok(status) => {
                     let running = status.running;
                     self.status = status;
+                    self.confirm_clear_files = false;
                     if running {
                         self.error = None;
                     }
@@ -1354,5 +1469,119 @@ mod tests {
         assert!(cx.debug_bounds("share-qr").is_none());
         assert!(cx.debug_bounds("local-only").is_some());
         assert!(page.read_with(&cx, |page, _| page.qr_cache.is_none()));
+    }
+
+    #[gpui::test]
+    async fn destructive_clear_actions_require_confirmation(cx: &mut TestAppContext) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| SharePage::new(window, cx))
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let page = window.root(&mut cx).unwrap();
+        cx.simulate_resize(gpui::size(px(1100.), px(1000.)));
+        let file = || ShareFile {
+            id: "share-a".into(),
+            name: "archive.zip".into(),
+            path: "archive.zip".into(),
+            size: 4096,
+        };
+        let received = || ReceivedShareFile {
+            id: "received-a".into(),
+            name: "received.zip".into(),
+            path: "received.zip".into(),
+            size: 8192,
+            received_at: 0,
+        };
+        page.update(&mut cx, |page, cx| {
+            page.status.files = vec![file()];
+            page.status.received_files = vec![received()];
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Clearing shared files arms an inline confirmation; Cancel keeps the files.
+        let clear = cx.debug_bounds("share-clear-files").unwrap();
+        cx.simulate_click(clear.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("share-clear-files").is_none());
+        assert!(cx.debug_bounds("confirm-clear-share-files").is_some());
+        assert!(page.read_with(&cx, |page, _| {
+            page.confirm_clear_files && page.status.files.len() == 1
+        }));
+        let cancel = cx.debug_bounds("cancel-clear-share-files").unwrap();
+        cx.simulate_click(cancel.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("confirm-clear-share-files").is_none());
+        assert!(cx.debug_bounds("share-clear-files").is_some());
+        assert!(page.read_with(&cx, |page, _| {
+            !page.confirm_clear_files && page.status.files.len() == 1
+        }));
+
+        // Removing a file while confirmation is armed resets the pending action.
+        let clear = cx.debug_bounds("share-clear-files").unwrap();
+        cx.simulate_click(clear.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let remove = cx.debug_bounds("remove-share-a").unwrap();
+        cx.simulate_click(remove.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(page.read_with(&cx, |page, _| {
+            !page.confirm_clear_files && page.status.files.is_empty()
+        }));
+        assert!(cx.debug_bounds("confirm-clear-share-files").is_none());
+
+        // Confirming clears shared files; received files keep their own confirmation.
+        page.update(&mut cx, |page, cx| {
+            page.status.files = vec![file()];
+            page.status.received_files = vec![received()];
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let clear = cx.debug_bounds("share-clear-files").unwrap();
+        cx.simulate_click(clear.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let confirm = cx.debug_bounds("confirm-clear-share-files").unwrap();
+        cx.simulate_click(confirm.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(page.read_with(&cx, |page, _| {
+            !page.confirm_clear_files && page.status.files.is_empty()
+        }));
+        assert!(cx.debug_bounds("confirm-clear-share-files").is_none());
+
+        page.update(&mut cx, |page, cx| {
+            page.status.received_files = vec![received()];
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let clear = cx.debug_bounds("share-clear-received").unwrap();
+        cx.simulate_click(clear.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("confirm-clear-share-received").is_some());
+        assert!(page.read_with(&cx, |page, _| {
+            page.confirm_clear_received && page.status.received_files.len() == 1
+        }));
+        let cancel = cx.debug_bounds("cancel-clear-share-received").unwrap();
+        cx.simulate_click(cancel.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(page.read_with(&cx, |page, _| {
+            !page.confirm_clear_received && page.status.received_files.len() == 1
+        }));
+        assert!(cx.debug_bounds("share-clear-received").is_some());
+
+        let clear = cx.debug_bounds("share-clear-received").unwrap();
+        cx.simulate_click(clear.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let confirm = cx.debug_bounds("confirm-clear-share-received").unwrap();
+        cx.simulate_click(confirm.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(page.read_with(&cx, |page, _| {
+            !page.confirm_clear_received && page.status.received_files.is_empty()
+        }));
+        assert!(cx.debug_bounds("confirm-clear-share-received").is_none());
     }
 }

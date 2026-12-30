@@ -30,14 +30,30 @@ enum Connection {
     Thunderbolt,
 }
 
-const CONNECTIONS: [(Connection, &str, &str); 4] = [
-    (Connection::Auto, "Auto", "icons/networks.svg"),
-    (Connection::Wifi, "Wi-Fi", "icons/wifi.svg"),
-    (Connection::Ethernet, "Ethernet", "icons/ethernet.svg"),
+const CONNECTIONS: [(Connection, &str, &str, &str); 4] = [
+    (
+        Connection::Auto,
+        "Auto",
+        "icons/networks.svg",
+        "Auto — Show nearby devices and send transfers over any available network",
+    ),
+    (
+        Connection::Wifi,
+        "Wi-Fi",
+        "icons/wifi.svg",
+        "Wi-Fi — Only show nearby devices and send transfers over Wi-Fi",
+    ),
+    (
+        Connection::Ethernet,
+        "Ethernet",
+        "icons/ethernet.svg",
+        "Ethernet — Only show nearby devices and send transfers over Ethernet",
+    ),
     (
         Connection::Thunderbolt,
         "Thunderbolt",
         "icons/thunderbolt.svg",
+        "Thunderbolt — Only show nearby devices and send transfers over Thunderbolt",
     ),
 ];
 
@@ -54,8 +70,8 @@ impl Connection {
     fn label(self) -> &'static str {
         CONNECTIONS
             .iter()
-            .find(|(connection, _, _)| *connection == self)
-            .map(|(_, label, _)| *label)
+            .find(|(connection, _, _, _)| *connection == self)
+            .map(|(_, label, _, _)| *label)
             .unwrap_or("Auto")
     }
 }
@@ -440,7 +456,13 @@ impl TransferPage {
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.foreground)
             .hover(|style| style.bg(theme.muted))
-            .focus_visible(|style| style.border_color(theme.ring))
+            .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new(
+                    "Open Settings to rename this device or configure transfers",
+                )
+                .build(window, cx)
+            })
             .on_click(cx.listener(|_, _, window, cx| {
                 window.dispatch_action(Box::new(crate::shell::NavigateSettings), cx);
             }))
@@ -450,7 +472,6 @@ impl TransferPage {
 
     fn connection_strip(
         &self,
-        compact: bool,
         narrow: bool,
         theme: &Palette,
         cx: &mut Context<Self>,
@@ -458,37 +479,35 @@ impl TransferPage {
         crate::ui::segment_strip(theme)
             .id("transfer-connections")
             .debug_selector(|| "transfer-connections".into())
-            .role(gpui::Role::TabList)
-            .aria_label("Connection")
-            .children(CONNECTIONS.into_iter().map(|(option, label, icon)| {
-                let selected = self.connection == option;
-                crate::ui::segment(
-                    SharedString::from(format!("connection-{label}")),
-                    selected,
-                    theme,
-                )
-                .debug_selector(move || label.to_owned())
-                .role(gpui::Role::Tab)
-                .aria_label(label)
-                .aria_selected(selected)
-                .px(px(if compact {
-                    8.
-                } else if narrow {
-                    6.
-                } else {
-                    13.
-                }))
-                .tab_index(0)
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    page.select_connection(option, cx);
-                }))
-                .child(
-                    row_icon(icon, theme)
-                        .size(px(14.))
-                        .when(selected, |el| el.text_color(theme.accent_text)),
-                )
-                .when(!compact, |el| el.child(crate::ui::label(label)))
-            }))
+            .role(gpui::Role::RadioGroup)
+            .aria_label("Transfer network")
+            .children(
+                CONNECTIONS
+                    .into_iter()
+                    .map(|(option, label, icon, description)| {
+                        let selected = self.connection == option;
+                        crate::ui::segment(
+                            SharedString::from(format!("connection-{label}")),
+                            selected,
+                            theme,
+                        )
+                        .debug_selector(move || label.to_owned())
+                        .aria_label(description)
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(description).build(window, cx)
+                        })
+                        .px(px(if narrow { 6. } else { 13. }))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.select_connection(option, cx);
+                        }))
+                        .child(
+                            row_icon(icon, theme)
+                                .size(px(14.))
+                                .when(selected, |el| el.text_color(theme.accent_text)),
+                        )
+                        .child(crate::ui::label(label))
+                    }),
+            )
     }
 
     fn connection_bar(
@@ -507,22 +526,29 @@ impl TransferPage {
             .gap(px(12.))
             .child(
                 div()
+                    .id("transfer-network-label")
                     .debug_selector(|| "local-device".into())
                     .flex()
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(7.))
                     .h(px(35.))
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new(
+                            "Filter nearby devices and route outgoing transfers over this network",
+                        )
+                        .build(window, cx)
+                    })
                     .child(row_icon("visuals/networks.svg", theme).size(px(15.)))
                     .child(
                         div()
                             .text_size(px(12.5))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.muted_foreground)
-                            .child("Connection"),
+                            .child("Transfer network"),
                     ),
             )
-            .child(self.connection_strip(false, narrow, theme, cx))
+            .child(self.connection_strip(narrow, theme, cx))
     }
 
     fn select_connection(&mut self, option: Connection, cx: &mut Context<Self>) {
@@ -697,13 +723,6 @@ impl Render for TransferPage {
         };
 
         let tall = window.viewport_size().height >= px(640.);
-        let workspace = crate::shell::workspace_width(window, cx);
-        let inline_connections = tall && workspace >= px(860.);
-        let status_color = if scanning {
-            theme.success
-        } else {
-            theme.warning
-        };
         page_frame("transfer-scroll", theme)
             .size_full()
             .bg(theme.background)
@@ -719,31 +738,11 @@ impl Render for TransferPage {
                 el.child(crate::ui::page_header_row(
                     "Transfer",
                     "",
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_shrink_0()
-                        .gap(px(10.))
-                        .when(inline_connections, |el| {
-                            el.debug_selector(|| "local-device".into())
-                                .child(self.connection_strip(true, false, theme, cx))
-                        })
-                        .child(crate::ui::connected_status(
-                            if scanning {
-                                "Visible on LAN"
-                            } else {
-                                "Offline"
-                            },
-                            status_color,
-                            theme,
-                        ))
-                        .child(self.device_button(theme, cx)),
+                    self.device_button(theme, cx),
                     theme,
                 ))
             })
-            .when(!inline_connections, |el| {
-                el.child(self.connection_bar(window, theme, cx))
-            })
+            .child(self.connection_bar(window, theme, cx))
             .when_some(self.error.clone(), |el, error| {
                 el.child(crate::ui::error_line(error, theme))
             })
@@ -1023,7 +1022,7 @@ mod tests {
                 "connection track at {width}: {track:?}"
             );
             let mut prev_right = track.left();
-            for (_, label, _) in CONNECTIONS {
+            for (_, label, _, _) in CONNECTIONS {
                 let filter = cx.debug_bounds(label).unwrap();
                 assert!(
                     filter.left() > prev_right
@@ -1038,7 +1037,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(744.), px(460.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let device = cx.debug_bounds("local-device").unwrap();
-        for (option, label, _) in CONNECTIONS.into_iter().cycle().skip(1).take(4) {
+        for (option, label, _, _) in CONNECTIONS.into_iter().cycle().skip(1).take(4) {
             let filter = cx.debug_bounds(label).unwrap();
             assert!(filter.left() >= device.right() && filter.right() <= px(728.));
             cx.simulate_click(filter.center(), Default::default());
@@ -1200,5 +1199,74 @@ mod tests {
             accept.top() >= px(0.) && accept.bottom() <= px(360.),
             "{accept:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn header_and_labeled_connection_buttons_never_shift(cx: &mut TestAppContext) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| TransferPage::new(window, cx, LanState::default()))
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let page = window.root(&mut cx).unwrap();
+        page.update(&mut cx, |page, cx| {
+            page.adapters.clear();
+            page.connection = Connection::Auto;
+            cx.notify();
+        });
+
+        for (width, height) in [(960., 720.), (1180., 760.), (1280., 780.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let initial_device = cx.debug_bounds("transfer-device").unwrap();
+            let initial_track = cx.debug_bounds("transfer-connections").unwrap();
+            let initial_label = cx.debug_bounds("local-device").unwrap();
+            let initial_buttons = CONNECTIONS.map(|(_, label, _, _)| {
+                let bounds = cx.debug_bounds(label).unwrap();
+                // Visible text labels make each segment wider than an icon-only button.
+                assert!(
+                    bounds.size.width >= px(52.),
+                    "{label} appears collapsed to icon-only at {width}x{height}: {bounds:?}"
+                );
+                bounds
+            });
+
+            // Switching the active network must not shift the device button or
+            // any labeled connection button.
+            for (option, label, _, _) in CONNECTIONS.into_iter().cycle().skip(1).take(4) {
+                let target = cx.debug_bounds(label).unwrap();
+                cx.simulate_click(target.center(), Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert!(page.read_with(&cx, |page, _| page.connection == option));
+                assert_eq!(
+                    cx.debug_bounds("transfer-device").unwrap(),
+                    initial_device,
+                    "device button shifted when selecting {label} at {width}x{height}"
+                );
+                assert_eq!(
+                    cx.debug_bounds("transfer-connections").unwrap(),
+                    initial_track,
+                    "connection strip shifted when selecting {label} at {width}x{height}"
+                );
+                assert_eq!(
+                    cx.debug_bounds("local-device").unwrap(),
+                    initial_label,
+                    "network label shifted when selecting {label} at {width}x{height}"
+                );
+                for (index, (_, name, _, _)) in CONNECTIONS.iter().enumerate() {
+                    assert_eq!(
+                        cx.debug_bounds(name).unwrap(),
+                        initial_buttons[index],
+                        "{name} button shifted when selecting {label} at {width}x{height}"
+                    );
+                }
+            }
+        }
     }
 }

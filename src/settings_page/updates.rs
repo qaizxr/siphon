@@ -192,15 +192,12 @@ impl SettingsPage {
                 .items_center()
                 .gap(px(8.))
                 .when(!checking, |row| {
-                    row.child(button(
-                        "siphon-check",
-                        check_label,
-                        false,
-                        cx,
-                        |page, cx| {
+                    row.child(
+                        button("siphon-check", check_label, false, cx, |page, cx| {
                             page.updater.update(cx, Updater::check);
-                        },
-                    ))
+                        })
+                        .min_w(px(96.)),
+                    )
                 })
                 .when_some(link, |row, label| {
                     row.child(button("siphon-open", label, true, cx, |page, cx| {

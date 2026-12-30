@@ -202,7 +202,7 @@ impl Palette {
             selection,
             overlay,
             progress_track: tone(0xe9eef5, 0x343a45),
-            switch_off: tone(0xa7b3c2, 0xa7b3c2),
+            switch_off: tone(0xa7b3c2, 0x434a57),
             paused_bar: tone(0x9daabc, 0x9daabc),
             footer: mix_opaque(soft, paper, 0.44),
             caption_foreground: tone(0x1a1a1a, 0xffffff),
@@ -454,6 +454,8 @@ mod tests {
         assert!(p.muted.l < p.card.l);
         assert_ne!(p.muted, p.surface_hover);
         assert!(p.surface_hover.a < 1.0);
+        assert!(p.switch_off.l > p.card.l && p.switch_off.l < 0.35);
+        assert!(p.switch_off.l < Palette::light().switch_off.l);
     }
 
     #[test]

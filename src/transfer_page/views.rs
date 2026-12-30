@@ -468,10 +468,14 @@ impl TransferPage {
                     ))
                     .child(
                         crate::ui::segment_strip(theme)
+                            .id(SharedString::from(format!("offer-policy-group-{id}")))
                             .debug_selector(|| "offer-policy-group".into())
+                            .role(gpui::Role::RadioGroup)
+                            .aria_label("Duplicate file handling")
                             .child(self.policy_option(
                                 &id,
                                 "Keep both",
+                                "Rename incoming files if a file with the same name already exists",
                                 ConflictPolicy::KeepBoth,
                                 policy,
                                 theme,
@@ -480,6 +484,7 @@ impl TransferPage {
                             .child(self.policy_option(
                                 &id,
                                 "Replace",
+                                "Overwrite existing files with the same name",
                                 ConflictPolicy::Replace,
                                 policy,
                                 theme,
@@ -488,6 +493,7 @@ impl TransferPage {
                             .child(self.policy_option(
                                 &id,
                                 "Skip",
+                                "Skip incoming files that already exist in the destination folder",
                                 ConflictPolicy::Skip,
                                 policy,
                                 theme,
@@ -565,10 +571,12 @@ impl TransferPage {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn policy_option(
         &self,
         offer_id: &str,
         label: &'static str,
+        tooltip: &'static str,
         value: ConflictPolicy,
         selected: ConflictPolicy,
         theme: &Palette,
@@ -586,6 +594,7 @@ impl TransferPage {
                 cx.notify();
             },
         )
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip).build(window, cx))
     }
 
     pub(super) fn transfer_row(
@@ -630,6 +639,7 @@ impl TransferPage {
         } else {
             transfer.current_file.clone()
         };
+        let progress_label = format!("{title} progress");
         let detail = format!("{direction} {} · {peer_kind}", transfer.peer_name);
         let remaining = transfer
             .total_bytes
@@ -781,6 +791,12 @@ impl TransferPage {
             .when(!finished, |el| {
                 el.child(
                     div()
+                        .id(SharedString::from(format!("transfer-bar-{}", transfer.id)))
+                        .role(gpui::Role::ProgressIndicator)
+                        .aria_label(progress_label)
+                        .aria_min_numeric_value(0.)
+                        .aria_max_numeric_value(1.)
+                        .aria_numeric_value(fraction as f64)
                         .mt(px(13.))
                         .h(px(6.))
                         .rounded(px(crate::ui::PROGRESS_RADIUS))

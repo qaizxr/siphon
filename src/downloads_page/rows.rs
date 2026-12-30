@@ -192,6 +192,10 @@ impl DownloadsPage {
                     .role(gpui::Role::Button)
                     .aria_label(format!("Sort by {label}"))
                     .debug_selector(move || format!("queue-{label}"))
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(format!("Sort by {label}"))
+                            .build(window, cx)
+                    })
                     .cursor_pointer()
                     .h_full()
                     .text_size(px(13.))
@@ -278,6 +282,11 @@ impl DownloadsPage {
         let download_dir = self.download_dir.clone();
         let download_dir_open = download_dir.clone();
         let (merge_icon, merge_label, merge_color) = self.network_merge_status(theme);
+        let narrow = width < 820.;
+        let merge_tip = format!("{merge_label} — open Networks to manage active adapters");
+        let sleep_label = crate::ui::label("Sleep when done")
+            .when(self.sleep_when_done, |el| el.text_color(theme.warning))
+            .into_any_element();
         let status = crate::ui::status_bar(theme)
             .border_t_1()
             .border_color(theme.border)
@@ -285,7 +294,7 @@ impl DownloadsPage {
             .mx(px(-gutter))
             .px(px(gutter))
             .h(px(if compact { 40. } else { 50. }))
-            .gap(px(if width < 820. { 8. } else { 14. }))
+            .gap(px(if narrow { 8. } else { 14. }))
             .when(count != total, |el| {
                 el.child(crate::ui::label(format!("{count} of {total}")))
             })
@@ -295,7 +304,11 @@ impl DownloadsPage {
                     .tab_index(0)
                     .role(gpui::Role::Button)
                     .aria_label("Open downloads folder")
-                    .focus_visible(|style| style.text_color(theme.accent_text))
+                    .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new("Open downloads folder")
+                            .build(window, cx)
+                    })
                     .debug_selector(|| "open-download-folder".into())
                     .cursor_pointer()
                     .flex()
@@ -303,15 +316,18 @@ impl DownloadsPage {
                     .gap(px(6.))
                     .min_w_0()
                     .flex_1()
+                    .rounded(px(6.))
                     .hover(|style| style.text_color(theme.foreground))
                     .child(crate::ui::row_icon("visuals/folder.svg", theme).size(px(16.)))
-                    .child(
-                        div()
-                            .relative()
-                            .top(crate::ui::text_offset())
-                            .truncate()
-                            .child(download_dir),
-                    )
+                    .when(!narrow, |el| {
+                        el.child(
+                            div()
+                                .relative()
+                                .top(crate::ui::text_offset())
+                                .truncate()
+                                .child(download_dir),
+                        )
+                    })
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.open_folder(download_dir_open.clone(), cx)
                     })),
@@ -322,8 +338,13 @@ impl DownloadsPage {
                         .id("downloads-network-merge")
                         .tab_index(0)
                         .role(gpui::Role::Button)
-                        .aria_label("Open networks")
-                        .focus_visible(|style| style.text_color(theme.accent_text))
+                        .aria_label(format!("{merge_label} — open Networks"))
+                        .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(merge_tip.clone())
+                                .build(window, cx)
+                        })
+                        .debug_selector(|| "downloads-network-merge".into())
                         .cursor_pointer()
                         .flex()
                         .items_center()
@@ -346,40 +367,42 @@ impl DownloadsPage {
                                 .flex_shrink_0()
                                 .text_color(merge_color),
                         )
-                        .child(crate::ui::label(merge_label)),
+                        .when(!narrow, |el| el.child(crate::ui::label(merge_label))),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .gap(px(8.))
-                    .child(
-                        crate::ui::label("Sleep when done")
-                            .when(self.sleep_when_done, |el| el.text_color(theme.warning)),
+            .when(total > 0, |el| {
+                el.child(
+                    crate::ui::toggle_row(
+                        "toggle-sleep-when-done",
+                        "Sleep when done",
+                        (!narrow).then_some(sleep_label),
+                        Some("Put this computer to sleep once active downloads finish".into()),
+                        self.sleep_when_done,
+                        theme,
+                        cx,
+                        Self::toggle_sleep,
                     )
-                    .child(
-                        div()
-                            .debug_selector(|| "sleep-when-done".into())
-                            .child(toggle(
-                                "toggle-sleep-when-done".into(),
-                                self.sleep_when_done,
-                                theme,
-                                cx,
-                                Self::toggle_sleep,
-                            )),
-                    ),
-            )
+                    .debug_selector(|| "sleep-when-done".into()),
+                )
+            })
             .when(total > 0 && (table || !sidebar_activity), |el| {
+                let rate_width = if narrow { 88. } else { 112. };
                 el.child(rate(
                     "icons/down.svg",
                     "Download",
                     down,
                     theme.chart_2,
+                    rate_width,
                     theme,
                 ))
-                .child(rate("icons/up.svg", "Upload", up, theme.chart_3, theme))
+                .child(rate(
+                    "icons/up.svg",
+                    "Upload",
+                    up,
+                    theme.chart_3,
+                    rate_width,
+                    theme,
+                ))
                 .child(
                     action_button(
                         "toggle-graph",
@@ -399,7 +422,12 @@ impl DownloadsPage {
                             cx.notify();
                         },
                     )
+                    .min_w(px(140.))
                     .aria_expanded(self.expand_graph)
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new("Show or hide live speed graph")
+                            .build(window, cx)
+                    })
                     .debug_selector(|| "toggle-graph".into()),
                 )
             });
@@ -563,20 +591,29 @@ impl DownloadsPage {
 
 fn rate(
     icon: &'static str,
-    label: &str,
+    label: &'static str,
     speed: u64,
     color: Hsla,
+    min_width: f32,
     theme: &Palette,
 ) -> impl IntoElement + use<> {
     let text = format_speed(speed);
+    let tip = format!("Current {} speed", label.to_ascii_lowercase());
     div()
         .id(format!("rate-{label}"))
         .role(gpui::Role::Label)
         .aria_label(format!("{label} {text}"))
+        .debug_selector(move || format!("rate-{label}"))
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
         .flex()
         .items_center()
+        .justify_end()
         .gap(px(4.))
+        .min_w(px(min_width))
         .flex_shrink_0()
+        .whitespace_nowrap()
         .child(svg().path(icon).size(px(14.)).text_color(if speed > 0 {
             color
         } else {
@@ -980,6 +1017,7 @@ impl<'a> QueueRow<'a> {
                 .min_w_0()
                 .child(div().flex_1().child(DownloadsPage::progress_bar(
                     progress_id,
+                    SharedString::from(format!("{} progress", self.title)),
                     self.fraction,
                     if paused { theme.paused_bar } else { self.color },
                     theme,
@@ -1132,6 +1170,7 @@ impl<'a> QueueRow<'a> {
                 )
                 .child(DownloadsPage::progress_bar(
                     progress_id,
+                    SharedString::from(format!("{} progress", self.title)),
                     self.fraction,
                     color,
                     theme,

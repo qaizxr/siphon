@@ -13,8 +13,8 @@ use siphon_core::ytdlp::{self, YtDlpStatus};
 
 use crate::theme::{Palette, palette};
 use crate::ui::{
-    action_button, error_line, format_when, muted, page_frame, run_async, subscribe_events, toggle,
-    window_action_button,
+    action_button, error_line, format_when, muted, page_frame, run_async, subscribe_events,
+    toggle_visual, window_action_button,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -834,21 +834,13 @@ impl SettingsPage {
             .tab_index(0)
             .cursor_pointer()
             .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
-            .focus_visible(|style| style.border_1().border_color(theme.ring))
+            .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
             .on_click(cx.listener(move |page, _, _, cx| change(page, cx)))
             .child(
                 div()
-                    .id(SharedString::from(format!("setting-toggle-wrap-{title}")))
                     .debug_selector(move || format!("settings-control-{title}"))
                     .flex_shrink_0()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(toggle(
-                        format!("setting-{title}"),
-                        checked,
-                        theme,
-                        cx,
-                        change,
-                    )),
+                    .child(toggle_visual(format!("setting-{title}"), checked, theme)),
             )
             .into_any_element()
     }
@@ -877,33 +869,25 @@ impl SettingsPage {
         .tab_index(0)
         .cursor_pointer()
         .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
-        .focus_visible(|style| style.border_1().border_color(theme.ring))
+        .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
         .on_click(cx.listener(move |page, _, _, cx| change(page, cx)))
         .child(
             div()
-                .id("setting-toggle-wrap-Dark mode")
                 .debug_selector(|| "settings-control-Dark mode".into())
                 .flex_shrink_0()
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(toggle(
+                .child(toggle_visual(
                     "setting-Dark mode".to_string(),
                     checked,
                     theme,
-                    cx,
-                    change,
                 )),
         )
         .into_any_element()
     }
 
     fn control_focus(control: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
-        control.tab_index(0).focus_visible(|style| {
-            style.shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(0.), palette().ring.opacity(0.35))
-                    .spread_radius(px(2.)),
-                gpui::BoxShadow::new(px(0.), px(0.), palette().ring).spread_radius(px(1.)),
-            ])
-        })
+        control
+            .tab_index(0)
+            .focus_visible(|style| style.shadow(crate::ui::focus_ring(palette())))
     }
 
     fn options<T: Copy + PartialEq + 'static>(

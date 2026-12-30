@@ -84,7 +84,10 @@ impl DownloadsPage {
                 .child(
                     div().flex().child(
                         segment_strip(theme)
+                            .id("media-format-group")
                             .debug_selector(|| "media-format-group".into())
+                            .role(gpui::Role::RadioGroup)
+                            .aria_label("Format")
                             .max_w_full()
                             .children(MEDIA_FORMATS.into_iter().map(|(value, label)| {
                                 choice_button(
@@ -114,7 +117,10 @@ impl DownloadsPage {
                 .child(
                     div().flex().child(
                         segment_strip(theme)
+                            .id("media-quality-group")
                             .debug_selector(|| "media-quality-group".into())
+                            .role(gpui::Role::RadioGroup)
+                            .aria_label("Quality")
                             .max_w_full()
                             .children(media_qualities(pending.format).iter().map(
                                 |(value, label)| {
@@ -141,7 +147,10 @@ impl DownloadsPage {
                 .child(
                     div().flex().child(
                         segment_strip(theme)
+                            .id("media-subtitles-group")
                             .debug_selector(|| "media-subtitles-group".into())
+                            .role(gpui::Role::RadioGroup)
+                            .aria_label("Subtitles")
                             .max_w_full()
                             .children(MEDIA_SUBTITLES.into_iter().map(|(value, label)| {
                                 choice_button(
@@ -161,87 +170,75 @@ impl DownloadsPage {
                             })),
                     ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .min_h(px(28.))
-                        .child(
-                            div()
-                                .relative()
-                                .top(crate::ui::text_offset())
-                                .text_size(px(12.))
-                                .child("Download full playlist"),
-                        )
-                        .child(toggle(
-                            "media-playlist".into(),
-                            pending.playlist,
-                            theme,
-                            cx,
-                            |page, cx| {
-                                if let Some(pending) = page.dialog.media_mut() {
-                                    pending.playlist = !pending.playlist;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                )
+                .child(crate::ui::toggle_row(
+                    "media-playlist",
+                    "Download full playlist",
+                    Some(
+                        div()
+                            .relative()
+                            .top(crate::ui::text_offset())
+                            .text_size(px(12.))
+                            .child("Download full playlist")
+                            .into_any_element(),
+                    ),
+                    Some("Download every item in a playlist URL".into()),
+                    pending.playlist,
+                    theme,
+                    cx,
+                    |page, cx| {
+                        if let Some(pending) = page.dialog.media_mut() {
+                            pending.playlist = !pending.playlist;
+                        }
+                        cx.notify();
+                    },
+                ))
                 .when(pending.playlist, |el| {
                     el.child(crate::ui::text_input(Input::new(&self.media_items), theme).w_full())
                 })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .min_h(px(28.))
-                        .child(
-                            div()
-                                .relative()
-                                .top(crate::ui::text_offset())
-                                .text_size(px(12.))
-                                .child("Embed metadata"),
-                        )
-                        .child(toggle(
-                            "media-metadata".into(),
-                            pending.metadata,
-                            theme,
-                            cx,
-                            |page, cx| {
-                                if let Some(pending) = page.dialog.media_mut() {
-                                    pending.metadata = !pending.metadata;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .min_h(px(28.))
-                        .child(
-                            div()
-                                .relative()
-                                .top(crate::ui::text_offset())
-                                .text_size(px(12.))
-                                .child("Save thumbnail"),
-                        )
-                        .child(toggle(
-                            "media-thumbnail".into(),
-                            pending.thumbnail,
-                            theme,
-                            cx,
-                            |page, cx| {
-                                if let Some(pending) = page.dialog.media_mut() {
-                                    pending.thumbnail = !pending.thumbnail;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                ),
+                .child(crate::ui::toggle_row(
+                    "media-metadata",
+                    "Embed metadata",
+                    Some(
+                        div()
+                            .relative()
+                            .top(crate::ui::text_offset())
+                            .text_size(px(12.))
+                            .child("Embed metadata")
+                            .into_any_element(),
+                    ),
+                    Some("Write title, artist, and chapter metadata into the file".into()),
+                    pending.metadata,
+                    theme,
+                    cx,
+                    |page, cx| {
+                        if let Some(pending) = page.dialog.media_mut() {
+                            pending.metadata = !pending.metadata;
+                        }
+                        cx.notify();
+                    },
+                ))
+                .child(crate::ui::toggle_row(
+                    "media-thumbnail",
+                    "Save thumbnail",
+                    Some(
+                        div()
+                            .relative()
+                            .top(crate::ui::text_offset())
+                            .text_size(px(12.))
+                            .child("Save thumbnail")
+                            .into_any_element(),
+                    ),
+                    Some("Save the video thumbnail image alongside the download".into()),
+                    pending.thumbnail,
+                    theme,
+                    cx,
+                    |page, cx| {
+                        if let Some(pending) = page.dialog.media_mut() {
+                            pending.thumbnail = !pending.thumbnail;
+                        }
+                        cx.notify();
+                    },
+                )),
         )
     }
 
@@ -367,32 +364,28 @@ impl DownloadsPage {
                         },
                     )),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .min_h(px(28.))
-                    .child(
-                        div()
-                            .relative()
-                            .top(crate::ui::text_offset())
-                            .text_size(px(12.))
-                            .child("Start paused"),
-                    )
-                    .child(toggle(
-                        "torrent-paused".into(),
-                        pending.paused,
-                        theme,
-                        cx,
-                        |page, cx| {
-                            if let Some(pending) = page.dialog.torrent_mut() {
-                                pending.paused = !pending.paused;
-                            }
-                            cx.notify();
-                        },
-                    )),
-            )
+            .child(crate::ui::toggle_row(
+                "torrent-paused",
+                "Start paused",
+                Some(
+                    div()
+                        .relative()
+                        .top(crate::ui::text_offset())
+                        .text_size(px(12.))
+                        .child("Start paused")
+                        .into_any_element(),
+                ),
+                Some("Add the torrent in a paused state".into()),
+                pending.paused,
+                theme,
+                cx,
+                |page, cx| {
+                    if let Some(pending) = page.dialog.torrent_mut() {
+                        pending.paused = !pending.paused;
+                    }
+                    cx.notify();
+                },
+            ))
             .child(
                 div()
                     .flex()
@@ -517,32 +510,28 @@ impl DownloadsPage {
                         })),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .min_h(px(28.))
-                    .child(
-                        div()
-                            .relative()
-                            .top(crate::ui::text_offset())
-                            .text_size(px(12.))
-                            .child("Sequential download"),
-                    )
-                    .child(toggle(
-                        "torrent-sequential".into(),
-                        pending.sequential,
-                        theme,
-                        cx,
-                        |page, cx| {
-                            if let Some(pending) = page.dialog.torrent_mut() {
-                                pending.sequential = !pending.sequential;
-                            }
-                            cx.notify();
-                        },
-                    )),
-            )
+            .child(crate::ui::toggle_row(
+                "torrent-sequential",
+                "Sequential download",
+                Some(
+                    div()
+                        .relative()
+                        .top(crate::ui::text_offset())
+                        .text_size(px(12.))
+                        .child("Sequential download")
+                        .into_any_element(),
+                ),
+                Some("Download pieces in order so media can be previewed sooner".into()),
+                pending.sequential,
+                theme,
+                cx,
+                |page, cx| {
+                    if let Some(pending) = page.dialog.torrent_mut() {
+                        pending.sequential = !pending.sequential;
+                    }
+                    cx.notify();
+                },
+            ))
     }
 
     pub(super) fn edit_controls(

@@ -221,11 +221,15 @@ impl Render for LibraryPage {
                     .w_full(),
             );
         let filters = crate::ui::segment_strip(theme)
+            .id("library-filters")
             .debug_selector(|| "library-filters".into())
+            .role(gpui::Role::TabList)
+            .aria_label("Filter library")
             .flex_shrink_0()
             .children(KindFilter::ALL.into_iter().map(|filter| {
                 let label = filter.label();
                 let selected = self.filter == filter;
+                let count = self.records.iter().filter(|r| filter.matches(r)).count();
                 let button = crate::ui::choice_button(
                     SharedString::from(format!("filter-{label}")),
                     label,
@@ -238,27 +242,14 @@ impl Render for LibraryPage {
                     },
                 )
                 .debug_selector(move || format!("library-{label}"))
-                .role(gpui::Role::Button)
-                .aria_label(label)
+                .role(gpui::Role::Tab)
+                .aria_label(format!("{label}, {count}"))
                 .aria_selected(selected)
                 .tab_index(0)
-                .focus_visible(|style| {
-                    style
-                        .bg(theme.control_selected)
-                        .text_color(theme.accent_text)
-                })
+                .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
                 .h(px(28.))
                 .when(show_counts, |el| {
-                    el.child(
-                        crate::ui::label(
-                            self.records
-                                .iter()
-                                .filter(|r| filter.matches(r))
-                                .count()
-                                .to_string(),
-                        )
-                        .text_color(theme.muted_foreground),
-                    )
+                    el.child(crate::ui::label(count.to_string()).text_color(theme.muted_foreground))
                 });
                 crate::ui::animated_segment(
                     button,
@@ -520,7 +511,7 @@ pub(crate) fn record_row<T: 'static>(
                         crate::ui::icon_tool_button(
                             SharedString::from(format!("open-{}", record.id)),
                             "icons/folder-open.svg",
-                            "Open",
+                            "Open folder",
                             theme,
                             cx,
                             move |page, cx| {

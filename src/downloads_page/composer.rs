@@ -20,55 +20,60 @@ impl DownloadsPage {
         self.paste_link(&text, window, cx);
     }
 
-    pub(super) fn view_switch(&self, theme: &Palette, cx: &mut Context<Self>) -> gpui::Div {
-        segment_strip(theme).flex_shrink_0().children(
-            [
-                (
-                    DownloadView::List,
-                    "list-view",
-                    "List view",
-                    "visuals/list.svg",
-                ),
-                (
-                    DownloadView::Table,
-                    "table-view",
-                    "Table view",
-                    "visuals/table.svg",
-                ),
-            ]
-            .map(|(view, id, name, path)| {
-                let selected = self.view == view;
-                crate::ui::segment(id, selected, theme)
-                    .debug_selector(move || id.into())
-                    .aria_label(name)
-                    .w(px(38.))
-                    .justify_center()
-                    .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
-                    .child(svg().path(path).size(px(22.)).text_color(if selected {
-                        theme.accent_text
-                    } else {
-                        theme.muted_foreground
-                    }))
-                    .on_click(cx.listener(move |page, _, window, cx| {
-                        if page.view == view {
-                            return;
-                        }
-                        page.view = view;
-                        page.expand_graph = page.is_table();
-                        page.composer_open = false;
-                        page.queue_scroll.set_offset(Default::default());
-                        if !page.queue_is_empty() {
-                            page.queue_focus.focus(window, cx);
-                        }
-                        #[cfg(not(test))]
-                        if let Err(err) = prefs::update(|p| p.download_view = view) {
-                            page.error =
-                                Some(format!("Could not save the download view. {err}").into());
-                        }
-                        cx.notify();
-                    }))
-            }),
-        )
+    pub(super) fn view_switch(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        segment_strip(theme)
+            .id("download-view-switch")
+            .role(gpui::Role::RadioGroup)
+            .aria_label("Download view")
+            .flex_shrink_0()
+            .children(
+                [
+                    (
+                        DownloadView::List,
+                        "list-view",
+                        "List view",
+                        "visuals/list.svg",
+                    ),
+                    (
+                        DownloadView::Table,
+                        "table-view",
+                        "Table view",
+                        "visuals/table.svg",
+                    ),
+                ]
+                .map(|(view, id, name, path)| {
+                    let selected = self.view == view;
+                    crate::ui::segment(id, selected, theme)
+                        .debug_selector(move || id.into())
+                        .aria_label(name)
+                        .w(px(38.))
+                        .justify_center()
+                        .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                        .child(svg().path(path).size(px(22.)).text_color(if selected {
+                            theme.accent_text
+                        } else {
+                            theme.muted_foreground
+                        }))
+                        .on_click(cx.listener(move |page, _, window, cx| {
+                            if page.view == view {
+                                return;
+                            }
+                            page.view = view;
+                            page.expand_graph = page.is_table();
+                            page.composer_open = false;
+                            page.queue_scroll.set_offset(Default::default());
+                            if !page.queue_is_empty() {
+                                page.queue_focus.focus(window, cx);
+                            }
+                            #[cfg(not(test))]
+                            if let Err(err) = prefs::update(|p| p.download_view = view) {
+                                page.error =
+                                    Some(format!("Could not save the download view. {err}").into());
+                            }
+                            cx.notify();
+                        }))
+                }),
+            )
     }
 
     pub(super) fn search_field(&self, theme: &Palette) -> gpui::Div {
@@ -143,7 +148,7 @@ impl DownloadsPage {
             .border_color(theme.control_border)
             .cursor_pointer()
             .hover(|s| s.bg(theme.muted))
-            .focus_visible(|s| s.border_color(theme.ring))
+            .focus_visible(|s| s.shadow(crate::ui::focus_ring(theme)))
             .tooltip(|window, cx| Tooltip::new("Download history   Ctrl+H").build(window, cx))
             .child(
                 svg()
@@ -241,7 +246,7 @@ impl DownloadsPage {
             .flex_shrink_0()
             .rounded(px(4.))
             .hover(|s| s.bg(theme.surface_hover).text_color(theme.foreground))
-            .focus_visible(|s| s.border_1().border_color(theme.ring))
+            .focus_visible(|s| s.shadow(crate::ui::focus_ring(theme)))
             .tooltip(|window, cx| Tooltip::new("Paste link   Ctrl+V").build(window, cx))
             .on_click(cx.listener(|page, _, window, cx| {
                 cx.stop_propagation();

@@ -18,7 +18,7 @@ impl SettingsPage {
                     Self::setting_row(
                         "Device name",
                         Some("Shown to nearby devices during transfers.".into()),
-                        Self::input(&self.device_name, 230., theme),
+                        Self::input(&self.device_name, "Device name", 230., theme),
                         theme,
                     ),
                     self.toggle_setting_row(
@@ -58,8 +58,13 @@ impl SettingsPage {
             ))
     }
 
-    fn input(state: &Entity<InputState>, width: f32, theme: &Palette) -> Input {
-        crate::ui::text_input(Input::new(state), theme).w(px(width))
+    fn input(
+        state: &Entity<InputState>,
+        label: &'static str,
+        width: f32,
+        theme: &Palette,
+    ) -> Input {
+        crate::ui::text_input(Input::new(state).aria_label(label), theme).w(px(width))
     }
 
     pub(super) fn downloads_section(
@@ -155,7 +160,12 @@ impl SettingsPage {
                     Self::setting_row(
                         "Max simultaneous downloads",
                         Some("0 = unlimited".into()),
-                        Self::input(&self.max_concurrent, 88., theme),
+                        Self::input(
+                            &self.max_concurrent,
+                            "Max simultaneous downloads",
+                            88.,
+                            theme,
+                        ),
                         theme,
                     ),
                     Self::setting_row(
@@ -165,7 +175,12 @@ impl SettingsPage {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(Self::input(&self.speed_limit, 88., theme))
+                            .child(Self::input(
+                                &self.speed_limit,
+                                "Download speed limit",
+                                88.,
+                                theme,
+                            ))
                             .child(self.options(
                                 "Download speed unit",
                                 [
@@ -201,7 +216,12 @@ impl SettingsPage {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(Self::input(&self.upload_limit, 88., theme))
+                        .child(Self::input(
+                            &self.upload_limit,
+                            "Upload speed limit",
+                            88.,
+                            theme,
+                        ))
                         .child(self.options(
                             "Upload speed unit",
                             [
@@ -422,7 +442,8 @@ impl SettingsPage {
                     cx,
                     |page, cx| page.install_media_tool("ffmpeg", cx),
                 )
-                .map(Self::control_focus),
+                .map(Self::control_focus)
+                .min_w(px(96.)),
                 theme,
             ));
         } else if ffmpeg_ready {
@@ -456,7 +477,8 @@ impl SettingsPage {
                     cx,
                     |page, cx| page.install_media_tool("node", cx),
                 )
-                .map(Self::control_focus),
+                .map(Self::control_focus)
+                .min_w(px(96.)),
                 theme,
             ));
         } else if node_ready {
@@ -485,7 +507,7 @@ impl SettingsPage {
                 vec![Self::setting_row(
                     "Transfer port",
                     Some("1024–65535".into()),
-                    Self::input(&self.port, 110., theme),
+                    Self::input(&self.port, "Transfer port", 110., theme),
                     theme,
                 )],
                 theme,
@@ -509,6 +531,7 @@ impl SettingsPage {
                         |page, cx| page.refresh_dependencies(cx),
                     )
                     .map(Self::control_focus)
+                    .min_w(px(108.))
                     .into_any_element(),
                 ),
                 tool_rows,

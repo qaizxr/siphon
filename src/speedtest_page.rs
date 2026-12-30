@@ -20,8 +20,8 @@ use siphon_core::prefs;
 
 use crate::theme::{Palette, palette};
 use crate::ui::{
-    format_when, icon_label, muted, page_frame, start_button, stop_button, subscribe_events,
-    window_action_button,
+    action_button, destructive_button, format_when, icon_label, muted, page_frame, start_button,
+    stop_button, subscribe_events, window_action_button,
 };
 
 const SERVERS: [(TestServer, &str); 4] = [
@@ -259,6 +259,7 @@ pub struct SpeedTestPage {
     upload_series: Vec<f64>,
     history: Vec<HistoryRow>,
     history_open: bool,
+    confirm_clear_history: bool,
     history_focus: FocusHandle,
     error: Option<SharedString>,
 }
@@ -318,6 +319,7 @@ impl SpeedTestPage {
             upload_series: Vec::new(),
             history: load_history(),
             history_open: false,
+            confirm_clear_history: false,
             history_focus,
             error: None,
         };
@@ -544,6 +546,7 @@ impl SpeedTestPage {
 
     fn connection_line(
         &self,
+        adapter_icon: &'static str,
         adapter: &str,
         server: &str,
         theme: &Palette,
@@ -562,7 +565,7 @@ impl SpeedTestPage {
             .text_color(theme.muted_foreground)
             .child(
                 gpui::svg()
-                    .path("icons/wifi.svg")
+                    .path(adapter_icon)
                     .size(px(17.))
                     .flex_shrink_0()
                     .text_color(theme.muted_foreground),
@@ -856,6 +859,7 @@ impl SpeedTestPage {
                 cx,
                 |page, _, cx| {
                     page.history_open = false;
+                    page.confirm_clear_history = false;
                     cx.notify();
                 },
             ))
@@ -942,17 +946,60 @@ impl SpeedTestPage {
                             }),
                         )),
                 )
-                .child(crate::ui::modal_footer(theme).child(stop_button(
-                    "clear-speed-history",
-                    icon_label("icons/delete.svg", "Clear history"),
-                    theme,
-                    cx,
-                    |page, cx| {
-                        page.history.clear();
-                        save_history(&page.history);
-                        cx.notify();
-                    },
-                )))
+                .child(
+                    crate::ui::modal_footer(theme).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .when(!self.confirm_clear_history, |el| {
+                                el.child(
+                                    stop_button(
+                                        "clear-speed-history",
+                                        icon_label("icons/delete.svg", "Clear history"),
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.confirm_clear_history = true;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "clear-speed-history".into()),
+                                )
+                            })
+                            .when(self.confirm_clear_history, |el| {
+                                el.child(
+                                    action_button(
+                                        "cancel-clear-speed-history",
+                                        "Cancel",
+                                        false,
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.confirm_clear_history = false;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "cancel-clear-speed-history".into()),
+                                )
+                                .child(
+                                    destructive_button(
+                                        "confirm-clear-speed-history",
+                                        icon_label("icons/delete.svg", "Clear history"),
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.history.clear();
+                                            save_history(&page.history);
+                                            page.confirm_clear_history = false;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "confirm-clear-speed-history".into()),
+                                )
+                            }),
+                    ),
+                )
             })
     }
 }
@@ -1092,11 +1139,19 @@ impl Render for SpeedTestPage {
             + bottom_pad;
         let radius = ((height - 52. - non_dial - 48.) / 2.).clamp(84., 126.);
 
-        let adapter_name = self
+        let selected_adapter = self
             .adapter_picker
             .read(cx)
             .selected_value()
-            .and_then(|choice| choice.0.as_ref())
+            .and_then(|choice| choice.0.as_ref());
+        let adapter_icon = match selected_adapter.map(|a| a.kind.as_str()) {
+            Some("wifi") => "icons/wifi.svg",
+            Some("ethernet") => "icons/ethernet.svg",
+            Some("thunderbolt") => "icons/thunderbolt.svg",
+            Some("mobile") => "icons/mobile.svg",
+            _ => "icons/networks.svg",
+        };
+        let adapter_name = selected_adapter
             .map(adapter_label)
             .unwrap_or_else(|| "Auto".into());
         let server_name = self
@@ -1189,6 +1244,7 @@ impl Render for SpeedTestPage {
                     cx,
                     |page, window, cx| {
                         page.history_open = !page.history_open;
+                        page.confirm_clear_history = false;
                         if page.history_open {
                             page.history_focus.focus(window, cx);
                         }
@@ -1196,6 +1252,10 @@ impl Render for SpeedTestPage {
                     },
                 )
                 .debug_selector(|| "speedtest-history".into())
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new("View past speed test results")
+                        .build(window, cx)
+                })
                 .ml_auto()
                 .h(px(field_height))
                 .tab_index(0),
@@ -1214,6 +1274,10 @@ impl Render for SpeedTestPage {
                     window.dispatch_action(Box::new(crate::shell::NavigateNetworks), cx);
                 },
             )
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Open Networks to manage active adapters")
+                    .build(window, cx)
+            })
             .debug_selector(|| "speedtest-networks".into()),
             theme,
         );
@@ -1231,7 +1295,13 @@ impl Render for SpeedTestPage {
             .child(self.metric_cell("Jitter", fmt_ms(jitter), "ms", metrics_value, theme));
 
         let gauge = self.gauge(radius, action_gap, action_height, theme, cx);
-        let connection = self.connection_line(&adapter_name, server_name, theme, connection_height);
+        let connection = self.connection_line(
+            adapter_icon,
+            &adapter_name,
+            server_name,
+            theme,
+            connection_height,
+        );
 
         let frame = page_frame("speedtest-scroll", theme)
             .size_full()
@@ -1273,11 +1343,13 @@ impl Render for SpeedTestPage {
                         .on_key_down(cx.listener(|page, event: &KeyDownEvent, _, cx| {
                             if event.keystroke.key == "escape" {
                                 page.history_open = false;
+                                page.confirm_clear_history = false;
                                 cx.notify();
                             }
                         }))
                         .on_click(cx.listener(|page, _, _, cx| {
                             page.history_open = false;
+                            page.confirm_clear_history = false;
                             cx.notify();
                         }))
                         .child(self.history_card(theme, cx)),
@@ -1471,6 +1543,91 @@ mod tests {
                 "10.0.0.3"
             );
         });
+    }
+
+    #[gpui::test]
+    async fn clear_history_requires_confirmation(cx: &mut TestAppContext) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| SpeedTestPage::new(window, cx))
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let page = window.root(&mut cx).unwrap();
+        cx.simulate_resize(gpui::size(px(920.), px(650.)));
+        let row = || HistoryRow {
+            timestamp: 1_700_000_000,
+            server: "Cloudflare Edge".into(),
+            adapter_label: "Ethernet".into(),
+            download_mbps: Some(120.),
+            upload_mbps: Some(24.),
+            ping_ms: Some(11.),
+            jitter_ms: Some(2.),
+        };
+        page.update_in(&mut cx, |page, window, cx| {
+            page.history = vec![row()];
+            page.history_open = true;
+            page.confirm_clear_history = false;
+            page.history_focus.focus(window, cx);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let clear = cx.debug_bounds("clear-speed-history").unwrap();
+        cx.simulate_click(clear.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("clear-speed-history").is_none());
+        assert!(cx.debug_bounds("confirm-clear-speed-history").is_some());
+        assert!(page.read_with(&cx, |page, _| {
+            page.confirm_clear_history && page.history.len() == 1
+        }));
+        let cancel = cx.debug_bounds("cancel-clear-speed-history").unwrap();
+        cx.simulate_click(cancel.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(page.read_with(&cx, |page, _| {
+            !page.confirm_clear_history && page.history.len() == 1
+        }));
+        assert!(cx.debug_bounds("clear-speed-history").is_some());
+        assert!(cx.debug_bounds("confirm-clear-speed-history").is_none());
+
+        // Closing the modal while armed discards the pending confirmation.
+        let clear = cx.debug_bounds("clear-speed-history").unwrap();
+        cx.simulate_click(clear.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let close = cx.debug_bounds("modal-close").unwrap();
+        cx.simulate_click(close.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            page.read_with(&cx, |page, _| (
+                page.history_open,
+                page.confirm_clear_history,
+                page.history.len()
+            )),
+            (false, false, 1)
+        );
+
+        // Reopen and confirm: history clears and the confirmation resets.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let open = cx.debug_bounds("speedtest-history").unwrap();
+        cx.simulate_click(open.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(page.read_with(&cx, |page, _| page.history_open));
+        let clear = cx.debug_bounds("clear-speed-history").unwrap();
+        cx.simulate_click(clear.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let confirm = cx.debug_bounds("confirm-clear-speed-history").unwrap();
+        cx.simulate_click(confirm.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(page.read_with(&cx, |page, _| {
+            page.history_open && !page.confirm_clear_history && page.history.is_empty()
+        }));
+        // The footer actions disappear once the history is empty.
+        assert!(cx.debug_bounds("clear-speed-history").is_none());
+        assert!(cx.debug_bounds("confirm-clear-speed-history").is_none());
     }
 
     #[gpui::test]

@@ -10,7 +10,7 @@ use siphon_core::adapters::{self, Adapter, AdapterThroughput};
 use siphon_core::prefs::{self, Prefs};
 
 use crate::theme::{Palette, palette};
-use crate::ui::{action_button, format_speed, icon_label, page_frame, toggle};
+use crate::ui::{action_button, format_speed, icon_label, page_frame};
 
 fn adapter_kind(kind: &str) -> (&'static str, &'static str) {
     match kind {
@@ -291,15 +291,12 @@ fn traffic_card(
         )
 }
 
-fn traffic_label(bps: u64, combined: Option<u64>) -> String {
+fn traffic_share(bps: u64, combined: Option<u64>) -> Option<String> {
     if bps == 0 {
-        return "Idle".into();
+        return None;
     }
-    let speed = format_speed(bps);
-    match combined.filter(|&total| total > 0) {
-        Some(total) => format!("{speed} ({:.0}%)", bps as f64 * 100. / total as f64),
-        None => speed,
-    }
+    let total = combined.filter(|&total| total > 0)?;
+    Some(format!("{:.0}% of total", bps as f64 * 100. / total as f64))
 }
 
 fn adapter_icon_glyph(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
@@ -364,21 +361,20 @@ fn adapter_row(
     } else {
         theme.muted_foreground
     };
-    let rate_text = if active {
+    let rx_text_color = if active && rx > 0 {
         theme.foreground
     } else {
         theme.muted_foreground
     };
-    let state_label = if active {
-        traffic_label(bps, combined)
-    } else {
-        "Disabled".into()
-    };
-    let state_color = if active && bps > 0 {
-        theme.accent_text
+    let tx_text_color = if active && tx > 0 {
+        theme.foreground
     } else {
         theme.muted_foreground
     };
+    let share_label = active.then(|| traffic_share(bps, combined)).flatten();
+    let rx_id = SharedString::from(format!("adapter-rx-{row_key}"));
+    let tx_id = SharedString::from(format!("adapter-tx-{row_key}"));
+    let disabled_id = throughput_id.clone();
     let action = adapter_action(active, saving, theme, adapter, cx);
 
     div()
@@ -444,53 +440,79 @@ fn adapter_row(
                 .debug_selector(move || traffic_id)
                 .flex()
                 .flex_col()
+                .items_end()
+                .justify_center()
                 .flex_shrink_0()
-                .gap(px(3.))
-                .w(px(152.))
-                .text_size(px(12.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .min_w_0()
-                        .child(
+                .gap(px(2.))
+                .w(px(212.))
+                .text_size(px(12.5))
+                .when(active, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(12.))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id(rx_id)
+                                    .tooltip(|window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(
+                                            "Download speed on this adapter",
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .w(px(100.))
+                                    .gap(px(4.))
+                                    .text_color(rx_text_color)
+                                    .whitespace_nowrap()
+                                    .child(adapter_icon_glyph("icons/down.svg", 13., rx_color))
+                                    .child(format_speed(rx)),
+                            )
+                            .child(
+                                div()
+                                    .id(tx_id)
+                                    .tooltip(|window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(
+                                            "Upload speed on this adapter",
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .w(px(100.))
+                                    .gap(px(4.))
+                                    .text_color(tx_text_color)
+                                    .whitespace_nowrap()
+                                    .child(adapter_icon_glyph("icons/up.svg", 13., tx_color))
+                                    .child(format_speed(tx)),
+                            ),
+                    )
+                    .when_some(share_label, |el, share| {
+                        el.child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_color(rate_text)
-                                .whitespace_nowrap()
-                                .child(adapter_icon_glyph("icons/down.svg", 13., rx_color))
-                                .child(if active {
-                                    format_speed(rx)
-                                } else {
-                                    "—".into()
-                                }),
+                                .debug_selector(move || throughput_id)
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(theme.muted_foreground)
+                                .child(share),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_color(rate_text)
-                                .whitespace_nowrap()
-                                .child(adapter_icon_glyph("icons/up.svg", 13., tx_color))
-                                .child(if active {
-                                    format_speed(tx)
-                                } else {
-                                    "—".into()
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .debug_selector(move || throughput_id)
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(state_color)
-                        .child(state_label),
-                ),
+                    })
+                })
+                .when(!active, |el| {
+                    el.child(
+                        div()
+                            .debug_selector(move || disabled_id)
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child("Disabled"),
+                    )
+                }),
         )
         .child(action)
 }
@@ -503,30 +525,33 @@ fn adapter_action(
     cx: &mut Context<NetworksPage>,
 ) -> impl IntoElement {
     let id = format!("switch-{}-{}", adapter.id, adapter.ip);
-    div()
-        .id(SharedString::from(format!("action-{id}")))
-        .debug_selector(|| id.clone())
-        .role(gpui::Role::Group)
-        .aria_label(format!("{} {}", adapter.name, adapter.ip))
-        .flex()
-        .items_center()
-        .justify_end()
-        .flex_shrink_0()
-        .gap(px(8.))
-        .child(
-            crate::ui::label(if active { "On" } else { "Off" })
-                .text_size(px(12.))
-                .text_color(if active {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                }),
-        )
-        .child(toggle(id, active, theme, cx, move |page, cx| {
+    let accessible_name = format!("Use {} ({})", adapter.name, adapter.ip);
+    let state_label = crate::ui::label(if active { "On" } else { "Off" })
+        .w(px(22.))
+        .text_right()
+        .text_size(px(12.))
+        .text_color(if active {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        })
+        .into_any_element();
+    crate::ui::toggle_row(
+        SharedString::from(format!("action-{id}")),
+        accessible_name,
+        Some(state_label),
+        Some("Use this adapter for downloads, torrents, and LAN transfers".into()),
+        active,
+        theme,
+        cx,
+        move |page, cx| {
             if !disabled {
                 page.toggle(&adapter, cx);
             }
-        }))
+        },
+    )
+    .flex_shrink_0()
+    .debug_selector(move || id)
 }
 
 impl Render for NetworksPage {
@@ -867,9 +892,12 @@ mod tests {
         assert!(cx.debug_bounds("adapter-row-a-192.168.100.101").is_some());
         assert!(cx.debug_bounds("switch-a-192.168.100.101").is_some());
 
-        assert_eq!(traffic_label(256, Some(1024)), "256 B/s (25%)");
-        assert_eq!(traffic_label(256, None), "256 B/s");
-        assert_eq!(traffic_label(0, Some(0)), "Idle");
+        assert_eq!(
+            traffic_share(256, Some(1024)).as_deref(),
+            Some("25% of total")
+        );
+        assert_eq!(traffic_share(256, None), None);
+        assert_eq!(traffic_share(0, Some(0)), None);
     }
 
     #[gpui::test]

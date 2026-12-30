@@ -541,31 +541,43 @@ impl ShareState {
     }
 
     pub fn remove_file(&self, id: &str) -> ShareStatus {
-        {
+        let changed = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let before = guard.files.len();
             guard.files.retain(|f| f.id != id);
-            guard.file_identities.remove(id);
+            let identity_removed = guard.file_identities.remove(id).is_some();
+            before != guard.files.len() || identity_removed
+        };
+        if changed {
+            events::emit("share-updated", ());
         }
-        events::emit("share-updated", ());
         self.status()
     }
 
     pub fn clear_files(&self) -> ShareStatus {
-        {
+        let changed = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = !guard.files.is_empty() || !guard.file_identities.is_empty();
             guard.files.clear();
             guard.file_identities.clear();
+            changed
+        };
+        if changed {
+            events::emit("share-updated", ());
         }
-        events::emit("share-updated", ());
         self.status()
     }
 
     pub fn clear_received(&self) -> ShareStatus {
-        {
+        let changed = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = !guard.received_files.is_empty();
             guard.received_files.clear();
+            changed
+        };
+        if changed {
+            events::emit("share-updated", ());
         }
-        events::emit("share-updated", ());
         self.status()
     }
 

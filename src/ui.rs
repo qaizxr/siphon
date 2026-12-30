@@ -80,6 +80,14 @@ fn glyph(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
         .text_color(color)
 }
 
+/// Non-shifting focus ring shared by custom interactive controls.
+pub fn focus_ring(theme: &Palette) -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow::new(px(0.), px(0.), theme.ring.opacity(0.35)).spread_radius(px(2.)),
+        gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)),
+    ]
+}
+
 // The shadow leaves both layout and the pointer target unchanged.
 fn control(id: impl Into<ElementId>, theme: &Palette) -> gpui::Stateful<gpui::Div> {
     div()
@@ -92,13 +100,7 @@ fn control(id: impl Into<ElementId>, theme: &Palette) -> gpui::Stateful<gpui::Di
         .flex_shrink_0()
         .h(px(CONTROL_HEIGHT))
         .rounded(px(CONTROL_RADIUS))
-        .focus_visible(|style| {
-            style.shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(0.), theme.ring.opacity(0.35))
-                    .spread_radius(px(2.)),
-                gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)),
-            ])
-        })
+        .focus_visible(|style| style.shadow(focus_ring(theme)))
 }
 
 /// Critically-damped snappy spring (~130ms settle, zero bounce) for tabs,
@@ -363,30 +365,6 @@ pub fn page_header_row(
         .child(actions)
 }
 
-/// Connection status dot with a soft halo, used in page headers.
-pub fn connected_status(text: impl Into<SharedString>, color: Hsla, theme: &Palette) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .flex_shrink_0()
-        .gap(px(8.))
-        .text_size(px(13.))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(theme.muted_foreground)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .size(px(15.))
-                .rounded_full()
-                .bg(color.opacity(0.14))
-                .child(div().size(px(7.)).rounded_full().bg(color)),
-        )
-        .child(label(text))
-}
-
 /// Tinted rounded square behind a row or section icon.
 pub fn icon_badge(path: &'static str, side: f32, theme: &Palette) -> gpui::Div {
     div()
@@ -601,6 +579,7 @@ fn small_ghost_icon_button(
                 .text_color(theme.foreground)
         })
         .active(|style| style.bg(theme.muted))
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(name).build(window, cx))
         .child(glyph(path, 12., theme.muted_foreground))
 }
 
@@ -689,6 +668,7 @@ fn icon_tool(
         .shadow(emboss_shadow(theme))
         .hover(|style| style.bg(theme.muted))
         .active(|style| style.bg(theme.surface_hover))
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(name).build(window, cx))
         .child(glyph(path, 16., theme.foreground))
 }
 
@@ -738,6 +718,7 @@ pub fn ghost_icon_button<T: 'static>(
                 .text_color(theme.destructive)
         })
         .active(|style| style.bg(theme.destructive.opacity(0.19)))
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(name).build(window, cx))
         .child(glyph(path, 15., theme.muted_foreground))
         .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
 }
@@ -765,77 +746,104 @@ pub fn window_action_button<T: 'static>(
     .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
 }
 
-/// Boolean switch with a moving thumb.
-pub fn toggle<T: 'static>(
-    id: String,
+fn switch_canvas(track_off: Hsla, track_on: Hsla, phase: f32) -> impl IntoElement {
+    let thumb_color: Hsla = gpui::white();
+    let p = phase.clamp(0.0, 1.0);
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            // Work in whole device pixels so both caps keep identical
+            // padding and the thumb stays circular at fractional scales.
+            let scale = window.scale_factor();
+            let left = (f32::from(bounds.origin.x) * scale).round();
+            let top = (f32::from(bounds.origin.y) * scale).round();
+            let width = (SWITCH_WIDTH * scale).round();
+            let height = (SWITCH_HEIGHT * scale).round();
+            let diameter = (SWITCH_THUMB * scale).round();
+            let inset_x = (2. * scale).round();
+            let travel = (width - diameter - inset_x * 2.).max(0.);
+            let x = left + inset_x + (travel * p).round();
+            let y = top + ((height - diameter) * 0.5).floor();
+            let logical = |value: f32| px(value / scale);
+            let track = gpui::Bounds::new(
+                gpui::point(logical(left), logical(top)),
+                gpui::size(logical(width), logical(height)),
+            );
+            let thumb = gpui::Bounds::new(
+                gpui::point(logical(x), logical(y)),
+                gpui::size(logical(diameter), logical(diameter)),
+            );
+            window.paint_quad(
+                gpui::fill(track, blend_color(track_off, track_on, p))
+                    .corner_radii(logical(height * 0.5)),
+            );
+            window.paint_quad(gpui::fill(thumb, thumb_color).corner_radii(logical(diameter * 0.5)));
+        },
+    )
+    .w_full()
+    .h(px(SWITCH_HEIGHT))
+}
+
+/// Non-focusable visual switch for rows that already own `Role::Switch` and
+/// keyboard focus, avoiding duplicate tab stops and nested ARIA switches.
+pub fn toggle_visual(id: String, checked: bool, theme: &Palette) -> impl IntoElement {
+    let spring_id = SharedString::from(format!("spring-{id}"));
+    let track_off = theme.switch_off;
+    let track_on = theme.primary;
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .w(px(SWITCH_WIDTH))
+        .h(px(SWITCH_HEIGHT))
+        .rounded_full()
+        .with_spring(
+            spring_id,
+            SpringAnimation::new(SNAPPY_SPRING).to(checked),
+            move |el, phase| el.child(switch_canvas(track_off, track_on, phase.0)),
+        )
+}
+
+/// Boolean switch row: the label and switch are one accessible, focusable
+/// `Role::Switch` click target with a single tab stop.
+#[allow(clippy::too_many_arguments)]
+pub fn toggle_row<T: 'static>(
+    id: impl Into<SharedString>,
+    name: impl Into<SharedString>,
+    label: Option<gpui::AnyElement>,
+    tooltip: Option<SharedString>,
     checked: bool,
     theme: &Palette,
     cx: &mut Context<T>,
     action: impl Fn(&mut T, &mut Context<T>) + 'static,
-) -> impl IntoElement {
-    let spring_id = SharedString::from(format!("spring-{id}"));
-    let track_off = theme.switch_off;
-    let track_on: Hsla = gpui::rgb(0x197bfa).into();
-    let thumb_color: Hsla = gpui::white();
-    let name = id
-        .strip_prefix("setting-")
-        .or_else(|| id.strip_prefix("toggle-"))
-        .unwrap_or(&id)
-        .replace('-', " ");
-
-    control(SharedString::from(id), theme)
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let name: SharedString = name.into();
+    let spring_id = format!("{id}-visual");
+    div()
+        .id(id)
         .role(gpui::Role::Switch)
         .aria_label(name)
         .aria_toggled(checked.into())
-        .w(px(SWITCH_WIDTH))
-        .h(px(SWITCH_HEIGHT))
-        .rounded_full()
+        .tab_index(0)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .min_h(px(28.))
+        .gap(px(8.))
+        .rounded(px(SEGMENT_RADIUS))
+        .focus_visible(|style| style.shadow(focus_ring(theme)))
+        .when_some(tooltip, |el, tip| {
+            el.tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+        })
+        .when_some(label, |el, label| {
+            el.child(div().flex_1().min_w_0().child(label))
+        })
+        .child(toggle_visual(spring_id, checked, theme))
         .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
-        .with_spring(
-            spring_id,
-            SpringAnimation::new(SNAPPY_SPRING).to(checked),
-            move |el, phase| {
-                let p = phase.0.clamp(0.0, 1.0);
-                el.child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            // Work in whole device pixels so both caps keep identical
-                            // padding and the thumb stays circular at fractional scales.
-                            let scale = window.scale_factor();
-                            let left = (f32::from(bounds.origin.x) * scale).round();
-                            let top = (f32::from(bounds.origin.y) * scale).round();
-                            let width = (SWITCH_WIDTH * scale).round();
-                            let height = (SWITCH_HEIGHT * scale).round();
-                            let diameter = (SWITCH_THUMB * scale).round();
-                            let inset_x = (2. * scale).round();
-                            let travel = (width - diameter - inset_x * 2.).max(0.);
-                            let x = left + inset_x + (travel * p).round();
-                            let y = top + ((height - diameter) * 0.5).floor();
-                            let logical = |value: f32| px(value / scale);
-                            let track = gpui::Bounds::new(
-                                gpui::point(logical(left), logical(top)),
-                                gpui::size(logical(width), logical(height)),
-                            );
-                            let thumb = gpui::Bounds::new(
-                                gpui::point(logical(x), logical(y)),
-                                gpui::size(logical(diameter), logical(diameter)),
-                            );
-                            window.paint_quad(
-                                gpui::fill(track, blend_color(track_off, track_on, p))
-                                    .corner_radii(logical(height * 0.5)),
-                            );
-                            window.paint_quad(
-                                gpui::fill(thumb, thumb_color)
-                                    .corner_radii(logical(diameter * 0.5)),
-                            );
-                        },
-                    )
-                    .w_full()
-                    .h(px(SWITCH_HEIGHT)),
-                )
-            },
-        )
 }
 
 pub fn segment(
@@ -855,6 +863,9 @@ pub fn segment(
         .text_size(px(13.5))
         .font_weight(gpui::FontWeight::MEDIUM)
         .when(selected, |el| {
+            // Selection is conveyed by the fill, shadow and color only; the
+            // label keeps the same weight so activating a button never shifts
+            // its text width or makes the label heavier.
             el.bg(theme.control_selected)
                 .shadow(vec![
                     gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0x0d21421f).into())
@@ -862,7 +873,6 @@ pub fn segment(
                     gpui::BoxShadow::new(px(0.), px(0.), gpui::rgba(0x1426480d).into())
                         .spread_radius(px(1.)),
                 ])
-                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
         })
         .when(!selected, |el| {
@@ -1188,6 +1198,9 @@ pub fn modal_footer(_theme: &Palette) -> gpui::Div {
 
 pub fn error_line(message: SharedString, theme: &Palette) -> impl IntoElement {
     div()
+        .id("error-line")
+        .role(gpui::Role::Alert)
+        .aria_label(message.clone())
         .flex()
         .items_center()
         .gap(px(6.))
@@ -1197,7 +1210,7 @@ pub fn error_line(message: SharedString, theme: &Palette) -> impl IntoElement {
         .py(px(6.))
         .text_size(px(12.))
         .text_color(theme.destructive)
-        .child(glyph(CLOSE_ICON, 14., theme.destructive))
+        .child(glyph("icons/alert.svg", 14., theme.destructive))
         .child(label(message))
 }
 
@@ -1434,8 +1447,11 @@ mod tests {
 
     impl Render for Switch {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().flex().p(px(11.)).child(toggle(
-                "test-toggle".into(),
+            div().flex().p(px(11.)).child(toggle_row(
+                "test-toggle",
+                "Test toggle",
+                Some(label("Test toggle").into_any_element()),
+                None,
                 self.0,
                 crate::theme::palette(),
                 cx,
@@ -1513,6 +1529,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    struct ToggleRowFixture(bool);
+
+    impl Render for ToggleRowFixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().flex().p(px(11.)).child(
+                toggle_row(
+                    "test-toggle-row",
+                    "Enable feature",
+                    Some(label("Enable feature").into_any_element()),
+                    None,
+                    self.0,
+                    crate::theme::palette(),
+                    cx,
+                    |this, cx| {
+                        this.0 = !this.0;
+                        cx.notify();
+                    },
+                )
+                .debug_selector(|| "test-toggle-row".into()),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn toggle_row_label_is_part_of_the_click_target(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(760.), px(520.)), |_, _| ToggleRowFixture(false));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let row = window.root(&mut cx).unwrap();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = cx.debug_bounds("test-toggle-row").unwrap();
+        assert!(
+            bounds.size.width > px(SWITCH_WIDTH + 8. + 20.),
+            "label collapsed so only the switch fit: {bounds:?}"
+        );
+        cx.simulate_click(
+            gpui::point(bounds.left() + px(10.), bounds.center().y),
+            Default::default(),
+        );
+        row.read_with(&cx, |row, _| assert!(row.0));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(
+            gpui::point(bounds.left() + px(10.), bounds.center().y),
+            Default::default(),
+        );
+        row.read_with(&cx, |row, _| assert!(!row.0));
     }
 
     struct SegmentedFixture;

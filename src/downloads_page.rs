@@ -32,7 +32,7 @@ use crate::theme::{Palette, palette};
 use crate::ui::{
     action_button, choice_button, empty_state, error_line, format_bytes, format_speed, muted,
     plain_action_button, run_async, run_async_in, section_heading, segment_strip, subscribe_events,
-    toggle, window_action_button,
+    window_action_button,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -702,6 +702,8 @@ impl DownloadsPage {
         let speed = format_speed(down);
         let (value, unit) = speed.split_once(' ').unwrap_or((&speed, ""));
         let (icon, network, _) = self.network_merge_status(theme);
+        let activity_label =
+            format!("Network activity on {network} — {speed} down — open Networks");
         let samples: Vec<f64> = self.speed_samples.iter().map(|(d, _)| *d as f64).collect();
         let ceiling = samples.iter().copied().fold(0., f64::max).max(1024.) * 1.15;
         div()
@@ -709,7 +711,7 @@ impl DownloadsPage {
             .debug_selector(|| "sidebar-activity".into())
             .track_focus(focus)
             .role(gpui::Role::Button)
-            .aria_label("Network activity")
+            .aria_label(activity_label)
             .tab_index(0)
             .cursor_pointer()
             .flex()
@@ -719,7 +721,13 @@ impl DownloadsPage {
             .mb(px(6.))
             .rounded(px(12.))
             .hover(|s| s.bg(theme.sidebar_accent.opacity(0.55)))
-            .focus_visible(|s| s.border_1().border_color(theme.ring))
+            .focus_visible(|s| s.shadow(crate::ui::focus_ring(theme)))
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new(
+                    "Open Networks to view active adapters and live traffic",
+                )
+                .build(window, cx)
+            })
             .text_color(theme.muted_foreground)
             .text_size(px(12.))
             .child(
@@ -1245,10 +1253,14 @@ impl DownloadsPage {
     ) -> impl IntoElement {
         let show_counts = !(self.is_table() && compact && width < 900.);
         let filters = segment_strip(theme)
+            .id("downloads-filters")
             .debug_selector(|| "downloads-filters".into())
+            .role(gpui::Role::TabList)
+            .aria_label("Filter downloads")
             .flex_shrink_0()
             .children(FILTERS.map(|(filter, label)| {
                 let selected = self.filter == filter;
+                let count = self.filter_count(filter);
                 let button = choice_button(
                     SharedString::from(format!("filter-{label}")),
                     label,
@@ -1262,8 +1274,8 @@ impl DownloadsPage {
                     },
                 )
                 .debug_selector(move || label.into())
-                .role(gpui::Role::Button)
-                .aria_label(label)
+                .role(gpui::Role::Tab)
+                .aria_label(format!("{label}, {count}"))
                 .aria_selected(selected)
                 .tab_index(0)
                 .when(show_counts, |el| {
@@ -1302,6 +1314,7 @@ impl DownloadsPage {
                                 cx,
                                 Self::pause_all,
                             )
+                            .min_w(px(108.))
                             .debug_selector(|| "pause-all".into())
                             .into_any_element()
                         } else {
@@ -1312,6 +1325,7 @@ impl DownloadsPage {
                                 cx,
                                 Self::resume_all,
                             )
+                            .min_w(px(108.))
                             .debug_selector(|| "resume-all".into())
                             .into_any_element()
                         }),
@@ -1570,12 +1584,20 @@ impl DownloadsPage {
 
     fn progress_bar(
         id: SharedString,
+        label: SharedString,
         fraction: f32,
         color: Hsla,
         theme: &Palette,
     ) -> impl IntoElement {
         let target = fraction.clamp(0.0, 1.0);
+        let bar_id = SharedString::from(format!("bar-{id}"));
         div()
+            .id(bar_id)
+            .role(gpui::Role::ProgressIndicator)
+            .aria_label(label)
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(1.)
+            .aria_numeric_value(target as f64)
             .h(px(6.))
             .rounded(px(crate::ui::PROGRESS_RADIUS))
             .overflow_hidden()
@@ -2136,5 +2158,174 @@ mod tests {
             assert_eq!(page.dialog.torrent().unwrap().source, "local file.torrent");
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    async fn footer_controls_stay_stationary_when_rates_and_graph_toggle_change(
+        cx: &mut TestAppContext,
+    ) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        DownloadsPage::new(
+                            window,
+                            cx,
+                            crate::backend::Backend::new(siphon_core::lan::LanState::default()),
+                        )
+                    })
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let page = window.root(&mut cx).unwrap();
+        cx.simulate_resize(size(px(1180.), px(760.)));
+        page.update_in(&mut cx, |page, _window, cx| {
+            page.view = DownloadView::Table;
+            page.expand_graph = false;
+            page.items.push(DownloadItem {
+                id: "rate-shift-test".into(),
+                url: "https://example.com/archive.zip".into(),
+                filename: "archive.zip".into(),
+                directory: ".".into(),
+                dest_path: None,
+                total_bytes: 1_000_000_000,
+                downloaded_bytes: 100_000_000,
+                speed_bps: 0,
+                status: DownloadStatus::Downloading,
+                error: None,
+                extracted_to: None,
+                created_at: 1,
+                merge: false,
+                extract_zip: false,
+                media: None,
+            });
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let initial_sleep = cx.debug_bounds("sleep-when-done").unwrap();
+        let initial_graph = cx.debug_bounds("toggle-graph").unwrap();
+
+        // Changing live speed from 0 B/s to 125 MB/s must not shift Sleep or Graph.
+        page.update_in(&mut cx, |page, _window, cx| {
+            page.items[0].speed_bps = 125_000_000;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("sleep-when-done").unwrap(), initial_sleep);
+        assert_eq!(cx.debug_bounds("toggle-graph").unwrap(), initial_graph);
+
+        // Toggling between "Graph" and "Hide graph" must not shift Sleep or Graph.
+        cx.simulate_click(initial_graph.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("sleep-when-done").unwrap(), initial_sleep);
+        assert_eq!(cx.debug_bounds("toggle-graph").unwrap(), initial_graph);
+    }
+
+    #[gpui::test]
+    async fn compact_footer_fits_with_active_item_and_merged_networks(cx: &mut TestAppContext) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        DownloadsPage::new(
+                            window,
+                            cx,
+                            crate::backend::Backend::new(siphon_core::lan::LanState::default()),
+                        )
+                    })
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let page = window.root(&mut cx).unwrap();
+        cx.simulate_resize(size(px(682.), px(520.)));
+        page.update_in(&mut cx, |page, _window, cx| {
+            page.adapters = ["Ethernet", "Wi-Fi", "Thunderbolt"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, kind)| Adapter {
+                    id: format!("adapter-{index}"),
+                    name: format!("Network {index}"),
+                    ip: format!("10.0.0.{}", index + 2),
+                    prefix: 24,
+                    speed: 0,
+                    speed_label: "Unknown".into(),
+                    kind: match kind {
+                        "Ethernet" => "ethernet",
+                        "Wi-Fi" => "wifi",
+                        _ => "thunderbolt",
+                    }
+                    .into(),
+                    broadcast: format!("10.0.0.{}", 255 + index),
+                })
+                .collect();
+            page.disabled_adapters.clear();
+            page.items.push(DownloadItem {
+                id: "narrow-footer-test".into(),
+                url: "https://example.com/archive.zip".into(),
+                filename:
+                    "very_long_filename_that_must_not_overflow_the_compact_footer_archive.zip"
+                        .into(),
+                directory: r"C:\Users\Example\Downloads\A very long downloads folder path".into(),
+                dest_path: None,
+                total_bytes: 1_000_000_000,
+                downloaded_bytes: 250_000_000,
+                speed_bps: 125_000_000,
+                status: DownloadStatus::Downloading,
+                error: None,
+                extracted_to: None,
+                created_at: 1,
+                merge: false,
+                extract_zip: false,
+                media: None,
+            });
+            cx.notify();
+        });
+        for (view, name) in [(DownloadView::List, "list"), (DownloadView::Table, "table")] {
+            page.update_in(&mut cx, |page, _window, cx| {
+                page.view = view;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let selectors = [
+                "open-download-folder",
+                "downloads-network-merge",
+                "sleep-when-done",
+                "rate-Download",
+                "rate-Upload",
+                "toggle-graph",
+            ];
+            let mut previous_right: Option<gpui::Pixels> = None;
+            for selector in selectors {
+                let bounds = cx
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("missing {selector} in {name} view"));
+                assert!(
+                    bounds.left() >= px(16.) && bounds.right() <= px(666.),
+                    "{selector} escaped compact footer in {name} view: {bounds:?}"
+                );
+                assert!(
+                    bounds.top() >= px(440.) && bounds.bottom() <= px(520.),
+                    "{selector} outside footer row in {name} view: {bounds:?}"
+                );
+                if let Some(right) = previous_right {
+                    assert!(
+                        bounds.left() >= right,
+                        "{selector} overlapped previous footer control in {name} view: {bounds:?}"
+                    );
+                }
+                previous_right = Some(bounds.right());
+            }
+            let folder = cx.debug_bounds("open-download-folder").unwrap();
+            assert!(
+                folder.size.width >= px(16.),
+                "folder control collapsed in {name} view: {folder:?}"
+            );
+        }
     }
 }

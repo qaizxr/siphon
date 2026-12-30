@@ -347,7 +347,7 @@ impl Shell {
         let toggle_ink = theme.sidebar_icon;
         let toggle_accent = theme.sidebar_accent_foreground;
         let toggle_wash = theme.sidebar_accent;
-        let ring = theme.ring;
+        let focus_shadow = crate::ui::focus_ring(theme);
         let sidebar_toggle = div()
             .id("toggle-sidebar")
             .debug_selector(|| "toggle-sidebar".into())
@@ -365,12 +365,7 @@ impl Shell {
             .rounded(px(9.))
             .hover(move |style| style.bg(toggle_wash))
             .active(move |style| style.bg(toggle_wash))
-            .focus_visible(move |style| {
-                style.shadow(vec![
-                    gpui::BoxShadow::new(px(0.), px(0.), ring.opacity(0.35)).spread_radius(px(2.)),
-                    gpui::BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)),
-                ])
-            })
+            .focus_visible(move |style| style.shadow(focus_shadow.clone()))
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(format!("{toggle_label}   Ctrl+B"))
                     .build(window, cx)
@@ -554,13 +549,7 @@ impl Shell {
                     cx.stop_propagation();
                 }),
             )
-            .focus_visible(|style| {
-                style.shadow(vec![
-                    gpui::BoxShadow::new(px(0.), px(0.), theme.ring.opacity(0.35))
-                        .spread_radius(px(2.)),
-                    gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)),
-                ])
-            })
+            .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
             .cursor_pointer()
             .relative()
             .flex()
@@ -581,11 +570,10 @@ impl Shell {
             .flex_shrink_0()
             .rounded(px(crate::ui::CONTROL_RADIUS))
             .text_size(px(15.))
-            .font_weight(if active {
-                gpui::FontWeight::SEMIBOLD
-            } else {
-                gpui::FontWeight::NORMAL
-            })
+            // Active navigation is shown with the pill fill and color only;
+            // the label weight stays constant so selecting a route never
+            // bolds or re-flows the sidebar text.
+            .font_weight(gpui::FontWeight::NORMAL)
             .whitespace_nowrap()
             .when(!active, |el| {
                 el.hover(|style| {
