@@ -26,7 +26,6 @@ pub(super) struct UploadRequest {
     pub(super) state: ShareState,
     pub(super) client_ip: IpAddr,
     pub(super) token: String,
-    pub(super) allow_upload: bool,
     pub(super) content_length: Option<u64>,
     pub(super) expect_continue: bool,
     pub(super) reader: BufReader<tokio::net::tcp::OwnedReadHalf>,
@@ -38,21 +37,11 @@ impl UploadRequest {
             state,
             client_ip,
             token,
-            allow_upload,
             content_length,
             expect_continue,
             mut reader,
             mut write_half,
         } = self;
-        if !allow_upload {
-            return send_simple(
-                &mut write_half,
-                "403 Forbidden",
-                "application/json",
-                br#"{"approved":false}"#,
-            )
-            .await;
-        }
         let Some(body_len_u64) = content_length else {
             return send_simple(
                 &mut write_half,
@@ -183,7 +172,7 @@ impl UploadRequest {
                     guard
                         .approved_uploads
                         .retain(|_, a| now.duration_since(a.created_at) < APPROVED_UPLOAD_TTL);
-                    if guard.allow_upload && lan::ct_eq(&guard.token, &token) {
+                    if lan::ct_eq(&guard.token, &token) {
                         guard.approved_uploads.insert(
                             id.clone(),
                             ApprovedUpload {
@@ -258,21 +247,11 @@ impl UploadRequest {
             state,
             client_ip,
             token,
-            allow_upload,
             content_length,
             expect_continue,
             mut reader,
             mut write_half,
         } = self;
-        if !allow_upload {
-            return send_simple(
-                &mut write_half,
-                "403 Forbidden",
-                "text/plain",
-                b"Uploads are disabled",
-            )
-            .await;
-        }
         let Some(upload_size) = content_length else {
             return send_simple(
                 &mut write_half,

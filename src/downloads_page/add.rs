@@ -34,6 +34,7 @@ impl DownloadsPage {
         }
         self.dialog = AddDialog::Closed;
         self.open_next_incoming_torrent(window, cx);
+        self.return_to_queue(window, cx);
         cx.notify();
     }
 
@@ -58,6 +59,7 @@ impl DownloadsPage {
             cx.notify();
             return;
         }
+        self.composer_open = false;
         self.dialog = AddDialog::Torrent(PendingTorrent::new(source));
         self.torrent_trackers
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -82,14 +84,34 @@ impl DownloadsPage {
         );
     }
 
+    fn download_added(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        self.composer_open = false;
+        self.clear_queue_filters(window, cx);
+        // A torrent can also arrive from Explorer while a different URL is being edited.
+        if self.input.read(cx).value().trim() == source.trim() {
+            self.input
+                .update(cx, |state, cx| state.set_value("", window, cx));
+        }
+    }
+
     pub(super) fn add_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.input.read(cx).value().to_string();
         let lines: Vec<String> = raw.split_whitespace().map(str::to_string).collect();
         if lines.is_empty() {
+            self.link_error = Some("Enter a URL or magnet link to start a download.");
+            self.focus_link(window, cx);
+            cx.notify();
             return;
         }
         if lines.len() > 1 {
-            self.add_batch(lines, window, cx);
+            if lines.iter().all(|line| link_kind(line).is_none()) {
+                self.link_error = Some("Paste a file link, video link, or magnet link.");
+                self.focus_link(window, cx);
+                cx.notify();
+            } else {
+                self.add_batch(raw, lines, window, cx);
+            }
             return;
         }
 
@@ -98,6 +120,7 @@ impl DownloadsPage {
         match link_kind(&line) {
             Some(LinkKind::Torrent) => self.open_torrent(line, window, cx),
             Some(LinkKind::Media) => {
+                self.composer_open = false;
                 self.dialog = AddDialog::Media(PendingMedia {
                     url: line,
                     format: "mp4",
@@ -118,25 +141,26 @@ impl DownloadsPage {
             }
             Some(LinkKind::File) => {
                 match self.downloads.add(&line, None, extract_zip, true, None) {
-                    Ok(_) => {
-                        self.error = None;
-                        self.input
-                            .update(cx, |state, cx| state.set_value("", window, cx));
-                    }
+                    Ok(_) => self.download_added(&line, window, cx),
                     Err(message) => self.error = Some(message.into()),
                 }
                 self.items = self.downloads.list();
+                if self.error.is_none() {
+                    self.return_to_queue(window, cx);
+                }
                 cx.notify();
             }
             None => {
-                self.error = Some("Paste a file link, video link, or magnet link.".into());
+                self.link_error = Some("Paste a file link, video link, or magnet link.");
+                self.focus_link(window, cx);
                 cx.notify();
             }
         }
     }
 
-    pub(super) fn add_batch(
+    fn add_batch(
         &mut self,
+        submitted: String,
         lines: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -156,13 +180,13 @@ impl DownloadsPage {
                             .add(&line, None, false, None, None, false)
                             .await
                             .map(|_| ()),
-                        Some(LinkKind::Media) => Err(format!(
-                            "Skipped media link (add it on its own to choose options): {line}"
-                        )),
+                        Some(LinkKind::Media) => {
+                            Err("Add media links one at a time to choose a format.".into())
+                        }
                         Some(LinkKind::File) => downloads
                             .add(&line, None, extract_zip, true, None)
                             .map(|_| ()),
-                        None => Err(format!("Invalid link: {line}")),
+                        None => Err("Check the remaining links and try again.".into()),
                     };
                     match result {
                         Ok(()) => added += 1,
@@ -171,34 +195,44 @@ impl DownloadsPage {
                 }
                 (added, failed)
             },
-            |page, window, (added, failed), cx| {
-                page.items = page.downloads.list();
-                if failed.is_empty() {
-                    page.error = None;
-                    page.input
-                        .update(cx, |state, cx| state.set_value("", window, cx));
-                } else {
-                    let remaining: String = failed
-                        .iter()
-                        .map(|(line, _)| line.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    page.input
-                        .update(cx, |state, cx| state.set_value(remaining, window, cx));
-                    page.error = Some(
-                        format!(
-                            "Added {added}. {}",
-                            failed
-                                .first()
-                                .map(|(_, msg)| msg.as_str())
-                                .unwrap_or_default()
-                        )
-                        .into(),
-                    );
-                }
-                cx.notify();
+            move |page, window, (added, failed), cx| {
+                page.finish_batch(&submitted, added, failed, window, cx);
             },
         );
+    }
+
+    fn finish_batch(
+        &mut self,
+        submitted: &str,
+        added: usize,
+        failed: Vec<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.items = self.downloads.list();
+        if added > 0 {
+            self.clear_queue_filters(window, cx);
+        }
+        // An asynchronous request must never replace a newer draft.
+        if self.input.read(cx).value().as_ref() == submitted {
+            if failed.is_empty() {
+                self.composer_open = false;
+                self.return_to_queue(window, cx);
+            } else if added > 0 && self.can_add() {
+                self.focus_link(window, cx);
+            }
+            let remaining = failed
+                .iter()
+                .map(|(line, _)| line.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            self.input
+                .update(cx, |state, cx| state.set_value(remaining, window, cx));
+        }
+        self.error = failed.first().map(|(_, message)| {
+            format!("Added {added} of {}. {message}", added + failed.len()).into()
+        });
+        cx.notify();
     }
 
     pub(super) fn inspect_pending_torrent(&mut self, cx: &mut Context<Self>) {
@@ -303,9 +337,8 @@ impl DownloadsPage {
                 draft.adding = false;
                 match result {
                     Ok(()) => {
-                        page.error = None;
-                        page.input
-                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        let source = draft.source.clone();
+                        page.download_added(&source, window, cx);
                         page.close_add_dialog(window, cx);
                     }
                     Err(message) => page.error = Some(message.into()),
@@ -331,14 +364,83 @@ impl DownloadsPage {
             .add(&pending.url, None, false, false, Some(options))
         {
             Ok(_) => {
-                self.error = None;
-                self.input
-                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.download_added(&pending.url, window, cx);
                 self.close_add_dialog(window, cx);
             }
             Err(message) => self.error = Some(message.into()),
         }
         self.items = self.downloads.list();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    async fn submitting_downloads_reveals_the_queue_and_protects_newer_input(
+        cx: &mut TestAppContext,
+    ) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        DownloadsPage::new(
+                            window,
+                            cx,
+                            crate::backend::Backend::new(siphon_core::lan::LanState::default()),
+                        )
+                    })
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let page = window.root(&mut cx).unwrap();
+        let draft = "https://example.test/next.zip";
+        let original = "https://example.test/a.zip https://example.test/b.zip";
+        page.update_in(&mut cx, |page, window, cx| {
+            page.filter = StatusFilter::Completed;
+            page.search
+                .update(cx, |input, cx| input.set_value("existing", window, cx));
+            page.input
+                .update(cx, |input, cx| input.set_value("plain text", window, cx));
+        });
+        page.update_in(&mut cx, |page, window, cx| {
+            page.add_source(window, cx);
+            assert!(page.link_error.is_some());
+            assert!(page.filter == StatusFilter::Completed);
+            assert_eq!(page.search.read(cx).value().as_ref(), "existing");
+            page.input
+                .update(cx, |input, cx| input.set_value(draft, window, cx));
+        });
+        page.update_in(&mut cx, |page, window, cx| {
+            page.finish_batch(original, 2, Vec::new(), window, cx);
+            assert!(page.filter == StatusFilter::All);
+            assert!(page.search.read(cx).value().is_empty());
+            assert_eq!(page.input.read(cx).value().as_ref(), draft);
+            page.filter = StatusFilter::Paused;
+            page.download_added("local.torrent", window, cx);
+            assert!(page.filter == StatusFilter::All);
+            assert_eq!(page.input.read(cx).value().as_ref(), draft);
+            page.input
+                .update(cx, |input, cx| input.set_value(original, window, cx));
+            let failed = "https://example.test/b.zip";
+            page.finish_batch(
+                original,
+                1,
+                vec![(failed.into(), "Unavailable".into())],
+                window,
+                cx,
+            );
+            assert_eq!(page.input.read(cx).value().as_ref(), failed);
+            assert!(page.error.is_some());
+            page.download_added(failed, window, cx);
+            assert!(page.input.read(cx).value().is_empty());
+            assert!(page.error.is_none());
+        });
     }
 }

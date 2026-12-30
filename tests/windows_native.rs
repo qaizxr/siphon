@@ -1,123 +1,24 @@
-//! Native Windows regressions for the single-instance IPC bridge, titlebar
-//! styling and shell integration.
+//! Native Windows regressions for the single-instance IPC bridge and shell
+//! integration.
 //!
 //! Only tests marked `#[ignore]` perform interactive shell actions. Run those
 //! explicitly on an attended desktop with `cargo test --locked --test
 //! windows_native -- --ignored --test-threads=1` (see `tests/README.md`).
 #![cfg(windows)]
 
-use std::{
-    ffi::c_void,
-    fs,
-    mem::size_of,
-    ptr::{null, null_mut},
-};
+use std::{fs, ptr::null};
 
 use siphon_core::platform::{
     LaunchArgs, acquire_single_instance, acquire_single_instance_with_launch, open_path,
-    style_native_titlebar, take_pending_launches,
+    take_pending_launches,
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND},
-    Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute},
-    System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
-    UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_OVERLAPPEDWINDOW},
+    Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError},
+    System::Threading::CreateMutexW,
 };
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-unsafe fn read_dwm_u32(hwnd: HWND, attribute: u32) -> Result<u32, i32> {
-    let mut value = 0u32;
-    let result = unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            attribute,
-            (&raw mut value).cast::<c_void>(),
-            size_of::<u32>() as u32,
-        )
-    };
-    if result >= 0 { Ok(value) } else { Err(result) }
-}
-
-#[test]
-fn native_titlebar_styles_only_the_siphon_titled_window_on_this_thread() {
-    unsafe {
-        let class_name = wide("STATIC");
-        let siphon_title = wide("Siphon");
-        let other_title = wide("Other Siphon Test Window");
-        let instance = GetModuleHandleW(null());
-        let siphon = CreateWindowExW(
-            0,
-            class_name.as_ptr(),
-            siphon_title.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
-            0,
-            0,
-            200,
-            100,
-            null_mut(),
-            null_mut(),
-            instance,
-            null_mut(),
-        );
-        assert!(
-            !siphon.is_null(),
-            "CreateWindowExW failed: {}",
-            std::io::Error::last_os_error()
-        );
-        let other = CreateWindowExW(
-            0,
-            class_name.as_ptr(),
-            other_title.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
-            0,
-            0,
-            200,
-            100,
-            null_mut(),
-            null_mut(),
-            instance,
-            null_mut(),
-        );
-        assert!(
-            !other.is_null(),
-            "CreateWindowExW failed: {}",
-            std::io::Error::last_os_error()
-        );
-
-        let other_dark_baseline = read_dwm_u32(other, DWMWA_USE_IMMERSIVE_DARK_MODE as u32);
-
-        style_native_titlebar(true, (0x12, 0x34, 0x56), (0x78, 0x9A, 0xBC));
-        // DWMWA_USE_IMMERSIVE_DARK_MODE is the color-related attribute DWM
-        // allows reading back. Caption/text colors are set-only (DwmGetWindowAttribute
-        // returns E_INVALIDARG for them), so this call still exercises that code
-        // path while verifying the title filter through the readable attribute.
-        assert_eq!(
-            read_dwm_u32(siphon, DWMWA_USE_IMMERSIVE_DARK_MODE as u32),
-            Ok(1)
-        );
-        assert_eq!(
-            read_dwm_u32(other, DWMWA_USE_IMMERSIVE_DARK_MODE as u32),
-            other_dark_baseline,
-            "window without the exact Siphon title must stay untouched"
-        );
-
-        // Reapplying updates the same thread's window idempotently.
-        style_native_titlebar(false, (1, 2, 3), (4, 5, 6));
-        assert_eq!(
-            read_dwm_u32(siphon, DWMWA_USE_IMMERSIVE_DARK_MODE as u32),
-            Ok(0)
-        );
-        assert_eq!(
-            read_dwm_u32(other, DWMWA_USE_IMMERSIVE_DARK_MODE as u32),
-            other_dark_baseline
-        );
-
-        DestroyWindow(other);
-        DestroyWindow(siphon);
-    }
 }
 
 #[test]

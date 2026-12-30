@@ -1,5 +1,47 @@
 use super::*;
 impl DownloadsPage {
+    /// Row shortcuts and the selection bar use the same pause and resume paths.
+    pub(super) fn set_paused(&mut self, key: &QueueKey, paused: bool, cx: &mut Context<Self>) {
+        if paused {
+            self.disarm_sleep();
+        }
+        match key {
+            QueueKey::Download(id) => {
+                let result = if paused {
+                    self.downloads.pause(id)
+                } else {
+                    self.downloads.resume(id).map(|_| ())
+                };
+                if let Err(message) = result {
+                    self.error = Some(message.into());
+                }
+                self.items = self.downloads.list();
+                cx.notify();
+            }
+            QueueKey::Torrent(id) => {
+                let id = *id;
+                let torrents = self.torrents.clone();
+                run_async(
+                    cx,
+                    async move {
+                        if paused {
+                            torrents.pause(id).await
+                        } else {
+                            torrents.resume(id).await
+                        }
+                    },
+                    |page, result, cx| {
+                        if let Err(message) = result {
+                            page.error = Some(message.into());
+                        }
+                        page.refresh_torrents(cx);
+                        cx.notify();
+                    },
+                );
+            }
+        }
+    }
+
     pub(super) fn open_folder(&mut self, path: String, cx: &mut Context<Self>) {
         if let Err(message) = platform::open_path(&path) {
             self.error = Some(message.into());

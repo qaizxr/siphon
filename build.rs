@@ -1,4 +1,4 @@
-//! Embeds every SVG in `assets/icons` into the binary so `assets::Assets`
+//! Embeds the SVG icons and illustrations into the binary so `assets::Assets`
 //! can serve them by path, without a hand-maintained icon list. On Windows
 //! MSVC targets, also rasterizes Siphon's brand icon into a multi-size Win32
 //! `.res` file so the native titlebar, taskbar, Alt+Tab, and Explorer show
@@ -11,27 +11,23 @@ mod brand;
 
 fn main() {
     println!("cargo:rerun-if-changed=src/brand.rs");
-    println!("cargo:rerun-if-changed=assets/icons");
-    let icons_dir = Path::new("assets/icons");
-    let mut entries: Vec<_> = fs::read_dir(icons_dir)
-        .expect("assets/icons is missing")
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("svg"))
-        .collect();
-    entries.sort();
-
     let mut arms = String::new();
-    for path in entries {
-        let stem = path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy())
-            .unwrap_or_default();
-        arms.push_str(&format!(
-            "        concat!(\"icons/\", \"{stem}\", \".svg\") => Some(include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/assets/icons/{stem}.svg\"))),\n"
-        ));
+    for group in ["icons", "visuals"] {
+        let dir = Path::new("assets").join(group);
+        println!("cargo:rerun-if-changed={}", dir.display());
+        let mut entries: Vec<_> = fs::read_dir(&dir)
+            .expect("missing asset directory")
+            .map(|entry| entry.expect("could not read asset").path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("svg"))
+            .collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap().to_string_lossy();
+            arms.push_str(&format!(
+                "        \"{group}/{name}\" => Some(include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/assets/{group}/{name}\"))),\n"
+            ));
+        }
     }
-
     let generated = format!(
         "fn icon(path: &str) -> Option<&'static [u8]> {{\n    match path {{\n{arms}        _ => None,\n    }}\n}}\n"
     );
@@ -92,6 +88,7 @@ fn embed_windows_icon(out_dir: &Path) {
 
     // Resource ID 1 matches gpui_platform_windows::load_icon() and Explorer's default icon.
     write_res_entry(&mut res, 14, 1, &group); // RT_GROUP_ICON = 14
+    write_res_entry(&mut res, 16, 1, &version_info()); // RT_VERSION = 16
 
     let res_path = out_dir.join("siphon_icon.res");
     fs::write(&res_path, res).expect("could not write Windows icon resource");
@@ -99,6 +96,117 @@ fn embed_windows_icon(out_dir: &Path) {
         "cargo:rustc-link-arg-bin=siphon-desktop={}",
         res_path.display()
     );
+}
+
+/// Win32 version resource used by Explorer, Task Manager and file properties.
+/// Without it Windows presents the binary as `siphon-desktop` with no publisher
+/// or product name.
+fn version_info() -> Vec<u8> {
+    let version = env!("CARGO_PKG_VERSION");
+    let mut parts = version
+        .split('.')
+        .map(|part| part.parse::<u16>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    let patch = parts.next().unwrap_or(0);
+    let build = parts.next().unwrap_or(0);
+
+    let fixed = version_fixed_info(major, minor, patch, build);
+    let display_version = format!("{major}.{minor}.{patch}.{build}");
+    let strings = [
+        ("CompanyName", "Hammerscale"),
+        ("FileDescription", "Siphon"),
+        ("FileVersion", display_version.as_str()),
+        ("InternalName", "Siphon"),
+        ("LegalCopyright", "Copyright © 2026 Hammerscale"),
+        ("OriginalFilename", "siphon-desktop.exe"),
+        ("ProductName", "Siphon"),
+        ("ProductVersion", display_version.as_str()),
+    ];
+    let mut table = Vec::new();
+    for (key, value) in strings {
+        let mut value_utf16: Vec<u16> = value.encode_utf16().collect();
+        value_utf16.push(0);
+        let value_bytes: Vec<u8> = value_utf16
+            .iter()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        table.extend(version_block(
+            key,
+            &value_bytes,
+            value_utf16.len() as u16,
+            1,
+            &[],
+        ));
+    }
+    let table = version_block("040904B0", &[], 0, 1, &table);
+    let string_info = version_block("StringFileInfo", &[], 0, 1, &table);
+
+    // LangID 0x0409 (en-US), code page 0x04B0 (Unicode) as two little-endian WORDs.
+    let translation = version_block("Translation", &[0x09, 0x04, 0xb0, 0x04], 4, 0, &[]);
+    let var_info = version_block("VarFileInfo", &[], 0, 1, &translation);
+
+    let mut children = string_info;
+    children.extend(var_info);
+    version_block("VS_VERSION_INFO", &fixed, 52, 0, &children)
+}
+
+fn version_fixed_info(major: u16, minor: u16, patch: u16, build: u16) -> [u8; 52] {
+    let version_ms = (u32::from(major) << 16) | u32::from(minor);
+    let version_ls = (u32::from(patch) << 16) | u32::from(build);
+    let words: [u32; 13] = [
+        0xFEEF_04BD, // dwSignature
+        0x0001_0000, // dwStrucVersion
+        version_ms,  // dwFileVersionMS
+        version_ls,  // dwFileVersionLS
+        version_ms,  // dwProductVersionMS
+        version_ls,  // dwProductVersionLS
+        0x0000_003F, // dwFileFlagsMask
+        0,           // dwFileFlags
+        0x0004_0004, // dwFileOS (VOS_NT_WINDOWS32)
+        1,           // dwFileType (VFT_APP)
+        0,           // dwFileSubtype
+        0,           // dwFileDateMS
+        0,           // dwFileDateLS
+    ];
+    let mut bytes = [0u8; 52];
+    for (chunk, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
+
+/// One DWORD-aligned VS_VERSIONINFO block. `value_len` is in WCHARs for string
+/// values and in bytes for binary values, matching Windows' version structure.
+fn version_block(
+    key: &str,
+    value: &[u8],
+    value_len: u16,
+    value_type: u16,
+    children: &[u8],
+) -> Vec<u8> {
+    let mut block = Vec::new();
+    block.extend_from_slice(&0u16.to_le_bytes()); // wLength, filled below
+    block.extend_from_slice(&value_len.to_le_bytes());
+    block.extend_from_slice(&value_type.to_le_bytes());
+    for unit in key.encode_utf16() {
+        block.extend_from_slice(&unit.to_le_bytes());
+    }
+    block.extend_from_slice(&0u16.to_le_bytes());
+    while !block.len().is_multiple_of(4) {
+        block.push(0);
+    }
+    block.extend_from_slice(value);
+    while !block.len().is_multiple_of(4) {
+        block.push(0);
+    }
+    block.extend_from_slice(children);
+    while !block.len().is_multiple_of(4) {
+        block.push(0);
+    }
+    let len = block.len() as u16;
+    block[..2].copy_from_slice(&len.to_le_bytes());
+    block
 }
 
 fn write_res_entry(out: &mut Vec<u8>, res_type: u16, res_id: u16, data: &[u8]) {

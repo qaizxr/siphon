@@ -9,7 +9,7 @@ impl SettingsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(28.))
             .child(Self::group(
                 "Application",
                 None,
@@ -17,7 +17,7 @@ impl SettingsPage {
                     self.update_row(theme, cx),
                     Self::setting_row(
                         "Device name",
-                        None,
+                        Some("Shown to nearby devices during transfers.".into()),
                         Self::input(&self.device_name, 230., theme),
                         theme,
                     ),
@@ -29,6 +29,7 @@ impl SettingsPage {
                         cx,
                         |prefs, value| prefs.start_with_windows = value,
                     ),
+                    self.appearance_setting_row(theme, cx),
                 ],
                 theme,
             ))
@@ -38,7 +39,7 @@ impl SettingsPage {
                 vec![
                     self.toggle_setting_row(
                         "Watch clipboard for links",
-                        None,
+                        Some("Suggest copied links in Downloads."),
                         self.draft.clipboard_watcher,
                         theme,
                         cx,
@@ -70,7 +71,7 @@ impl SettingsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(28.))
             .child(Self::group(
                 "Storage",
                 None,
@@ -245,9 +246,8 @@ impl SettingsPage {
         let peer_rows: Vec<gpui::AnyElement> = if trusted.is_empty() {
             vec![
                 div()
-                    .py(px(8.))
-                    .px(px(12.))
-                    .text_size(px(12.))
+                    .py(px(14.))
+                    .text_size(px(13.))
                     .text_color(theme.muted_foreground)
                     .child("No paired devices yet.")
                     .into_any_element(),
@@ -261,36 +261,42 @@ impl SettingsPage {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(16.))
-                        .min_h(px(46.))
-                        .px(px(12.))
-                        .py(px(7.))
+                        .gap(px(14.))
+                        .flex_shrink_0()
+                        .min_w(px(0.))
+                        .min_h(px(68.))
+                        .py(px(14.))
                         .child(
                             div()
                                 .flex()
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(px(0.))
                                 .flex_col()
-                                .gap(px(2.))
+                                .gap(px(3.))
                                 .child(
                                     div()
                                         .relative()
                                         .top(crate::ui::text_offset())
                                         .truncate()
-                                        .text_size(px(13.))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_size(px(15.5))
+                                        .line_height(px(21.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(theme.foreground)
                                         .child(peer.name.clone()),
                                 )
-                                .child(muted(
-                                    format!(
-                                        "{}:{} · paired {}",
-                                        peer.ip,
-                                        peer.port,
-                                        format_when(peer.paired_at)
-                                    ),
-                                    12.,
-                                    theme,
-                                )),
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .line_height(px(18.))
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!(
+                                            "{}:{} · paired {}",
+                                            peer.ip,
+                                            peer.port,
+                                            format_when(peer.paired_at)
+                                        )),
+                                ),
                         )
                         .child(
                             crate::ui::ghost_danger_button(
@@ -319,7 +325,7 @@ impl SettingsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(28.))
             .child(Self::group(
                 "Incoming transfers",
                 None,
@@ -472,7 +478,7 @@ impl SettingsPage {
         div()
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(28.))
             .child(Self::group(
                 "LAN listener",
                 None,

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56">
+  <defs>
+    <linearGradient id="berry" x1=".25" y1="0" x2=".5" y2="1"><stop offset="0" stop-color="#bc81ff"/><stop offset="0.5" stop-color="#7842e5"/><stop offset="1" stop-color="#5532c7"/></linearGradient>
+  </defs>
+  <rect x="5" y="5" width="46" height="46" rx="12" fill="url(#berry)"/>
+    <path d="M18 33c-8.5 2.5-5 11.8 3 9 3.2-1.1 4-3.2 4-6.1V23l12-2.8v10c-8 0-10 7-5.4 9.3 4.3 2.2 9.4-1.2 9.4-6V14q0-2.1-2-1.6l-16 3.7q-2 .4-2 2.4v14Z" fill="white"/>
+</svg>

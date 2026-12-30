@@ -76,7 +76,6 @@ pub struct ShareStatus {
     pub url: Option<String>,
     pub urls: Vec<ShareUrl>,
     pub port: u16,
-    pub allow_upload: bool,
     pub files: Vec<ShareFile>,
     pub received_files: Vec<ReceivedShareFile>,
     pub pending_uploads: Vec<PendingShareUpload>,
@@ -99,7 +98,6 @@ struct ShareInner {
     generation: u64,
     port: u16,
     token: String,
-    allow_upload: bool,
     files: Vec<ShareFile>,
     file_identities: HashMap<String, FileIdentity>,
     received_files: Vec<ReceivedShareFile>,
@@ -120,7 +118,6 @@ impl Default for ShareInner {
             generation: 0,
             port: DEFAULT_PORT,
             token: random_token(),
-            allow_upload: true,
             files: Vec::new(),
             file_identities: HashMap::new(),
             received_files: Vec::new(),
@@ -460,7 +457,6 @@ impl ShareState {
             url,
             urls,
             port: guard.port,
-            allow_upload: guard.allow_upload,
             files: guard.files.clone(),
             received_files: guard.received_files.clone(),
             pending_uploads,
@@ -549,19 +545,6 @@ impl ShareState {
         self.status()
     }
 
-    pub fn set_allow_upload(&self, enabled: bool) -> ShareStatus {
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.allow_upload = enabled;
-            if !enabled {
-                guard.pending_uploads.clear();
-                guard.approved_uploads.clear();
-            }
-        }
-        events::emit("share-updated", ());
-        self.status()
-    }
-
     pub fn set_upload_dir(&self, dir: String) -> Result<ShareStatus, String> {
         let trimmed = dir.trim().to_string();
         if trimmed.is_empty() {
@@ -576,17 +559,10 @@ impl ShareState {
         Ok(self.status())
     }
 
-    pub async fn start(&self, allow_upload: Option<bool>) -> Result<ShareStatus, String> {
+    pub async fn start(&self) -> Result<ShareStatus, String> {
         let _start_guard = self.start_lock.lock().await;
         let previous_task = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(enabled) = allow_upload {
-                guard.allow_upload = enabled;
-                if !enabled {
-                    guard.pending_uploads.clear();
-                    guard.approved_uploads.clear();
-                }
-            }
             if guard.running {
                 drop(guard);
                 return Ok(self.status());

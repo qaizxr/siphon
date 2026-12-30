@@ -1,6 +1,6 @@
 //! Live adapter selection, throughput and enable/disable list.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use gpui::{
     Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
@@ -36,7 +36,10 @@ fn is_disabled(adapter: &Adapter, disabled: &[String]) -> bool {
     adapters::is_disabled(adapter, disabled)
 }
 
+const HISTORY_LEN: usize = 60;
+
 pub struct NetworksPage {
+    history: VecDeque<(u64, u64)>,
     adapters: Vec<Adapter>,
     throughput: Vec<AdapterThroughput>,
     prefs: Prefs,
@@ -88,7 +91,8 @@ impl NetworksPage {
                                 .map(|a| (&a.id, &a.name, &a.ip, &a.speed_label)));
                         page.adapters = adapters;
                         page.throughput = throughput;
-                        if tp_changed || meta_changed {
+                        let chart_changed = page.record_traffic();
+                        if tp_changed || meta_changed || chart_changed {
                             cx.notify();
                         }
                     })
@@ -101,12 +105,44 @@ impl NetworksPage {
         .detach();
 
         Self {
+            history: VecDeque::with_capacity(HISTORY_LEN),
             adapters: Vec::new(),
             throughput: Vec::new(),
             prefs: prefs::snapshot(),
             saving: false,
             error: None,
         }
+    }
+
+    fn rates(&self) -> (u64, u64) {
+        self.adapters
+            .iter()
+            .filter(|adapter| !is_disabled(adapter, &self.prefs.disabled_adapters))
+            .filter_map(|adapter| {
+                self.throughput
+                    .iter()
+                    .find(|sample| sample.id == adapter.id)
+            })
+            .fold((0u64, 0u64), |(rx, tx), sample| {
+                (
+                    rx.saturating_add(sample.rx_bps),
+                    tx.saturating_add(sample.tx_bps),
+                )
+            })
+    }
+
+    // Only the timer advances the chart. Refreshes and rendering must not add samples.
+    fn record_traffic(&mut self) -> bool {
+        let rates = self.rates();
+        let dropped = (self.history.len() == HISTORY_LEN)
+            .then(|| self.history.pop_front())
+            .flatten();
+        self.history.push_back(rates);
+        // Once there is no traffic left on screen there's no reason to redraw.
+        dropped
+            .into_iter()
+            .chain(self.history.iter().copied())
+            .any(|pair| pair != (0, 0))
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -201,6 +237,48 @@ impl NetworksPage {
     }
 }
 
+fn traffic_card(
+    title: &'static str,
+    icon: &'static str,
+    rate: u64,
+    color: Hsla,
+    samples: impl Iterator<Item = f64>,
+    theme: &Palette,
+) -> impl IntoElement {
+    crate::ui::card(theme)
+        .debug_selector(move || format!("network-{title}"))
+        .flex_1()
+        .min_w_0()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .text_color(theme.muted_foreground)
+                .text_size(px(13.))
+                .child(adapter_icon_glyph(icon, 16., color))
+                .child(title)
+                .child(div().flex_1())
+                .child(div().text_size(px(12.)).child("Last 60 s")),
+        )
+        .child(
+            div()
+                .text_size(px(30.))
+                .line_height(px(38.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(format_speed(rate)),
+        )
+        .child(
+            div()
+                .w_full()
+                .border_b_1()
+                .border_color(color.opacity(0.2))
+                .child(crate::ui::sparkline(samples, color, 90., HISTORY_LEN)),
+        )
+}
+
 fn traffic_label(bps: u64, combined: Option<u64>) -> String {
     if bps == 0 {
         return "Idle".into();
@@ -264,7 +342,7 @@ fn adapter_row(
         theme.muted_foreground.opacity(0.65)
     };
     let rx_color = if active && rx > 0 {
-        theme.primary
+        theme.accent_text
     } else {
         theme.muted_foreground
     };
@@ -295,7 +373,7 @@ fn adapter_row(
         .flex()
         .items_center()
         .gap(px(12.))
-        .min_h(px(60.))
+        .min_h(px(56.))
         .min_w_0()
         .px(px(12.))
         .py(px(8.))
@@ -305,10 +383,10 @@ fn adapter_row(
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .size(px(34.))
+                .size(px(32.))
                 .rounded(px(crate::ui::CONTROL_RADIUS))
                 .bg(icon_bg)
-                .child(adapter_icon_glyph(icon, 18., icon_fg)),
+                .child(adapter_icon_glyph(icon, 16., icon_fg)),
         )
         .child(
             div()
@@ -451,94 +529,37 @@ impl Render for NetworksPage {
         let enabled = self.enabled_count();
         let total = sorted.len();
         let merging = enabled > 1;
-        let (received, sent) = sorted
-            .iter()
-            .filter(|adapter| !is_disabled(adapter, disabled))
-            .filter_map(|adapter| throughput.get(adapter.id.as_str()))
-            .fold((0u64, 0u64), |(rx, tx), sample| {
-                (
-                    rx.saturating_add(sample.rx_bps),
-                    tx.saturating_add(sample.tx_bps),
-                )
-            });
+        let (received, sent) = self.rates();
         let combined_bps = merging.then(|| received.saturating_add(sent));
 
         let active_color = if merging {
             theme.success
         } else {
-            theme.primary
+            theme.accent_text
         };
 
-        let (status, color) = match (enabled, total) {
-            (_, 0) => ("Offline".into(), theme.muted_foreground),
-            (0, _) => (format!("0 of {total} enabled"), theme.warning),
-            (1, _) => (format!("1 of {total} enabled"), theme.foreground),
-            _ => (format!("Merging {enabled} of {total}"), theme.success),
+        let status = match (enabled, total) {
+            (_, 0) => "Offline".to_owned(),
+            (0, _) => "All connections disabled".to_owned(),
+            (1, _) => format!("1 of {total} enabled"),
+            _ => format!("Merging {enabled} of {total}"),
         };
-
-        let compact = crate::shell::workspace_width(window) < px(860.);
+        let show_charts = window.viewport_size().height >= px(580.) && enabled > 0;
         let summary = div()
             .flex()
             .items_center()
-            .gap(px(16.))
+            .gap(px(8.))
             .flex_shrink_0()
             .child(
                 div()
-                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color)
-                            .child(status),
-                    )
-                    .when(total > 0, |el| {
-                        el.child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .child("Choose connections for downloads and torrents."),
-                        )
+                    .text_size(px(13.))
+                    .text_color(theme.muted_foreground)
+                    .when(window.viewport_size().height < px(640.), |el| {
+                        el.child("Choose connections for downloads and torrents.")
                     }),
             )
-            .when(!compact && enabled > 0, |el| {
-                el.children(
-                    [
-                        ("Receiving", "icons/down.svg", received, theme.primary),
-                        ("Sending", "icons/up.svg", sent, theme.success),
-                    ]
-                    .into_iter()
-                    .map(|(label, icon, rate, tint)| {
-                        div()
-                            .debug_selector(move || format!("network-{label}"))
-                            .flex()
-                            .flex_col()
-                            .flex_shrink_0()
-                            .w(px(136.))
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .text_size(px(12.))
-                                    .text_color(theme.muted_foreground)
-                                    .child(adapter_icon_glyph(icon, 13., tint))
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if rate > 0 { tint } else { theme.foreground })
-                                    .child(format_speed(rate)),
-                            )
-                    }),
-                )
-            })
             .child(action_button(
                 "refresh-adapters",
                 icon_label("icons/refresh.svg", "Refresh"),
@@ -546,11 +567,54 @@ impl Render for NetworksPage {
                 theme,
                 cx,
                 |page, cx| page.refresh(cx),
+            ))
+            .child(crate::ui::window_action_button(
+                "open-speed-test",
+                icon_label("visuals/speed.svg", "Speed test"),
+                true,
+                theme,
+                cx,
+                |_, window, cx| {
+                    window.dispatch_action(Box::new(crate::shell::NavigateSpeedTest), cx)
+                },
             ));
-
         let mut content = page_frame("networks-scroll", theme)
+            .p(px(16.))
+            .px(crate::ui::page_inset(window, cx))
             .tab_group()
-            .child(summary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .gap(px(12.))
+                    .children(crate::ui::page_heading(window, "Networks", status, theme))
+                    .child(summary.flex_1()),
+            )
+            .when(show_charts, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap(px(14.))
+                        .flex_shrink_0()
+                        .child(traffic_card(
+                            "Receiving",
+                            "icons/down.svg",
+                            received,
+                            theme.chart_5,
+                            self.history.iter().map(|(rx, _)| *rx as f64),
+                            theme,
+                        ))
+                        .child(traffic_card(
+                            "Sending",
+                            "icons/up.svg",
+                            sent,
+                            theme.chart_3,
+                            self.history.iter().map(|(_, tx)| *tx as f64),
+                            theme,
+                        )),
+                )
+            })
             .when(!disabled.is_empty(), |el| {
                 el.child(crate::ui::status_text(
                     "Torrent DHT and LSD paused while adapters are excluded",
@@ -606,17 +670,17 @@ impl Render for NetworksPage {
                         .gap(px(8.))
                         .rounded_t(px(crate::ui::GROUP_RADIUS - 1.))
                         .bg(theme.card)
-                        .min_h(px(36.))
+                        .min_h(px(40.))
                         .min_w_0()
                         .px(px(12.))
                         .py(px(4.))
                         .border_b_1()
-                        .border_color(theme.control_border)
+                        .border_color(theme.border)
                         .child(
                             div().flex_shrink_0().child(
                                 crate::ui::label("Network adapters")
                                     .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground),
                             ),
                         )
@@ -643,7 +707,7 @@ impl Render for NetworksPage {
             .flex()
             .flex_col()
             .bg(theme.background)
-            .child(content)
+            .child(crate::ui::with_scrollbar(content, window, cx))
     }
 }
 
@@ -674,6 +738,7 @@ mod tests {
             ..Default::default()
         };
         let (page, cx) = cx.add_window_view(|_, _| NetworksPage {
+            history: VecDeque::default(),
             adapters: vec![adapter("a", "wifi"), adapter("b", "ethernet")],
             throughput: vec![
                 AdapterThroughput {
@@ -698,13 +763,18 @@ mod tests {
             error: None,
         });
 
-        for (width, height, scale) in [(744., 466., 1.25), (760., 520., 1.25), (1180., 760., 1.)] {
+        for (width, height, scale) in [
+            (744., 466., 1.25),
+            (760., 520., 1.25),
+            (760., 680., 1.25),
+            (1180., 760., 1.),
+        ] {
             cx.simulate_resize(gpui::size(px(width), px(height)));
             cx.simulate_scale_factor_change(scale);
             cx.update(|window, cx| window.draw(cx).clear(cx));
 
             for selector in ["network-Receiving", "network-Sending"] {
-                assert_eq!(cx.debug_bounds(selector).is_some(), width >= 860.);
+                assert_eq!(cx.debug_bounds(selector).is_some(), height >= 580.);
             }
             let list = cx.debug_bounds("networks-list").unwrap();
             let first = cx.debug_bounds("adapter-row-b").unwrap();
@@ -736,10 +806,17 @@ mod tests {
             assert!(link.top() >= second.top() && link.bottom() <= second.bottom());
         }
 
+        page.update(cx, |page, _| {
+            assert_eq!(page.rates(), (900, 100));
+            assert!(page.record_traffic());
+            assert_eq!(page.history.back(), Some(&(900, 100)));
+        });
+
         // Disabling one adapter keeps its row and switch visible.
         page.update(cx, |page, cx| {
             page.prefs.disabled_adapters.push("b".into());
             assert_eq!(page.enabled_count(), 1);
+            assert_eq!(page.rates(), (300, 100));
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -751,6 +828,12 @@ mod tests {
         page.update(cx, |page, cx| {
             page.prefs.disabled_adapters.push("a".into());
             assert_eq!(page.enabled_count(), 0);
+            assert_eq!(page.rates(), (0, 0));
+            for _ in 0..HISTORY_LEN {
+                assert!(page.record_traffic());
+            }
+            assert!(!page.record_traffic());
+            assert_eq!(page.history.len(), HISTORY_LEN);
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -766,6 +849,7 @@ mod tests {
     #[gpui::test]
     fn toggle_interaction_updates_enabled_count_and_summary(cx: &mut gpui::TestAppContext) {
         let (page, cx) = cx.add_window_view(|_, _| NetworksPage {
+            history: VecDeque::default(),
             adapters: vec![adapter("a", "wifi"), adapter("b", "ethernet")],
             throughput: vec![],
             prefs: Prefs::default(),
@@ -810,6 +894,7 @@ mod tests {
     #[gpui::test]
     fn handles_empty_single_and_many_adapters_cleanly(cx: &mut gpui::TestAppContext) {
         let (page, cx) = cx.add_window_view(|_, _| NetworksPage {
+            history: VecDeque::default(),
             adapters: vec![],
             throughput: vec![],
             prefs: Prefs::default(),

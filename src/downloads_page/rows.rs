@@ -1,16 +1,33 @@
 use super::*;
+mod actions;
+use actions::Command;
+use gpui_component::{
+    Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+};
+
+const QUICK_ACTION_WIDTH: f32 = 76.;
+
 impl DownloadsPage {
-    fn queue_rows(&self, theme: &Palette) -> Vec<QueueRow<'_>> {
-        let mut rows: Vec<_> = self
-            .filtered_downloads()
-            .into_iter()
-            .map(|item| QueueRow::file(item, theme))
-            .chain(
-                self.filtered_torrents()
-                    .into_iter()
-                    .map(|item| QueueRow::torrent(item, theme)),
-            )
-            .collect();
+    fn queue_rows(&self, theme: &Palette, cx: &gpui::App) -> Vec<QueueRow<'_>> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let matches = |name: &str, source: &str| {
+            query.is_empty()
+                || name.to_lowercase().contains(&query)
+                || source.to_lowercase().contains(&query)
+        };
+        let files = self
+            .items
+            .iter()
+            .filter(|item| self.filter.matches_file(item) && matches(&item.filename, &item.url))
+            .map(|item| QueueRow::file(item, theme));
+        let torrents = self
+            .torrent_items
+            .iter()
+            .filter(|item| self.filter.matches_torrent(item) && matches(&item.name, &item.hash))
+            .map(|item| QueueRow::torrent(item, theme));
+        let mut rows: Vec<_> = files.chain(torrents).collect();
         if let Some((column, descending)) = self.sort {
             column.sort(&mut rows, descending);
         }
@@ -27,7 +44,35 @@ impl DownloadsPage {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if event.keystroke.modifiers == gpui::Modifiers::control() && key == "v" {
+            self.paste_or_focus(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.modifiers != gpui::Modifiers::none() {
+            return;
+        }
         match key {
+            "space" | "enter" if self.confirm_remove.is_none() => {
+                let Some(target) = self.selected.clone() else {
+                    return;
+                };
+                let Some(source) = self.source(&target) else {
+                    return;
+                };
+                let command = if key == "enter" {
+                    source.reveal()
+                } else {
+                    source
+                        .shortcut()
+                        .filter(|cmd| matches!(cmd, Command::Pause | Command::Resume))
+                };
+                if let Some(command) = command {
+                    self.run_command(&target, command, window, cx);
+                    cx.stop_propagation();
+                }
+                return;
+            }
             "escape" => {
                 if self.confirm_remove.is_none() {
                     self.selected = None;
@@ -40,7 +85,7 @@ impl DownloadsPage {
                 return;
             }
             "up" | "down" | "home" | "end" => {
-                let rows = self.queue_rows(palette());
+                let rows = self.queue_rows(palette(), cx);
                 if rows.is_empty() {
                     return;
                 }
@@ -62,48 +107,83 @@ impl DownloadsPage {
         cx.notify();
     }
 
+    pub(super) fn sort_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.entity().downgrade();
+        let order = self.sort;
+        Button::new("sort-list")
+            .ghost()
+            .icon(Icon::empty().path("visuals/sort.svg"))
+            .tooltip("Sort downloads")
+            .accessibility_label("Sort downloads")
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |mut menu, _, _| {
+                for choice in std::iter::once(None).chain(Column::ALL.map(Some)) {
+                    let owner = owner.clone();
+                    let selected = order.map(|(col, _)| col) == choice;
+                    let name = choice.map(|col| col.spec().0).unwrap_or("Queue order");
+                    let label = if selected && let Some((_, descending)) = order {
+                        format!("{name}   {}", if descending { "↓" } else { "↑" })
+                    } else {
+                        name.to_owned()
+                    };
+                    menu = menu.item(PopupMenuItem::new(label).checked(selected).on_click(
+                        move |_, _, cx| {
+                            let _ = owner.update(cx, |page, cx| {
+                                page.sort =
+                                    choice.map(|col| (col, page.sort == Some((col, false))));
+                                page.queue_scroll.set_offset(Default::default());
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
     pub(super) fn queue(
         &self,
         width: f32,
+        gutter: f32,
         compact: bool,
+        sidebar_activity: bool,
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let rows = self.queue_rows(theme);
+        let table = self.is_table();
+        let rows = self.queue_rows(theme, cx);
         let count = rows.len();
         let total = self.items.len() + self.torrent_items.len();
         let (down, up) = self.live_throughput();
-        // The frame consumes one pixel on either side.
-        let columns = Column::for_width(width - 2.);
-        let has_link = !self.input.read(cx).value().trim().is_empty();
+        // Reserve the frame and the action at the right of every row.
+        let columns = Column::for_width(width - 2. - QUICK_ACTION_WIDTH);
         let header = div()
             .flex()
             .items_center()
             .flex_shrink_0()
-            .h(px(32.))
-            .rounded_t(px(crate::ui::GROUP_RADIUS - 1.))
-            .bg(theme.card)
+            .h(px(35.))
+            .bg(theme.background)
+            .border_t_1()
             .border_b_1()
-            .border_color(theme.control_border)
+            .border_color(theme.border)
             .children(columns.iter().copied().map(|column| {
                 let (label, _) = column.spec();
                 let order = self.sort.filter(|(key, _)| *key == column);
                 column
                     .cell()
+                    .when(column == Column::Name, |el| el.pl(px(9.)))
                     .id(label)
                     .tab_index(0)
                     .focus_visible(|style| {
-                        style.bg(theme.control_selected).text_color(theme.primary)
+                        style
+                            .bg(theme.control_selected)
+                            .text_color(theme.accent_text)
                     })
                     .role(gpui::Role::Button)
                     .aria_label(format!("Sort by {label}"))
                     .debug_selector(move || format!("queue-{label}"))
                     .cursor_pointer()
                     .h_full()
-                    .when(column != Column::Name, |el| {
-                        el.border_l_1().border_color(theme.border).pl(px(9.))
-                    })
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .when(order.is_some(), |el| el.bg(theme.control_selected))
                     .text_color(if order.is_some() {
@@ -131,7 +211,8 @@ impl DownloadsPage {
                         page.sort = Some((column, matches!(order, Some((_, false)))));
                         cx.notify();
                     }))
-            }));
+            }))
+            .child(div().w(px(QUICK_ACTION_WIDTH)).flex_shrink_0());
         let actions = (total > 0).then(|| {
             // Reserve the same space before and after selection, including confirmations.
             let stacked = width < 740.;
@@ -142,6 +223,7 @@ impl DownloadsPage {
                 .h(px(if stacked { 86. } else { 50. }))
                 .child(match rows.iter().find(|row| row.is_selected(self)) {
                     Some(row) => row.actions(self, stacked, theme, cx).into_any_element(),
+                    None if !table => div().into_any_element(),
                     None => div()
                         .text_size(px(12.))
                         .text_color(theme.muted_foreground)
@@ -151,54 +233,16 @@ impl DownloadsPage {
                         .into_any_element(),
                 })
         });
-        let body = page_frame("downloads-scroll", theme)
+        let body = crate::ui::page_frame("downloads-scroll", theme)
             .debug_selector(|| "downloads-body".to_owned())
             .role(gpui::Role::ListBox)
             .aria_label("Downloads")
             .track_focus(&self.queue_focus)
             .focus_visible(|style| style.bg(theme.surface_hover.opacity(0.25)))
-            .track_scroll(&self.queue_scroll)
             .on_key_down(cx.listener(Self::queue_key_down))
             .p(px(0.))
             .gap(px(0.))
             .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(palette().sidebar_accent))
-            .when(total == 0, |el| {
-                el.child(
-                    crate::ui::empty_state_with_icon(
-                        "No downloads yet",
-                        if has_link {
-                            "Press Enter in the link field to continue."
-                        } else {
-                            "Paste a link or drop a torrent file here."
-                        },
-                        (!compact).then_some("icons/download-tray.svg"),
-                        theme,
-                    )
-                    .child(
-                        div().pt(px(6.)).child(
-                            window_action_button(
-                                "empty-link",
-                                if has_link { "Edit link" } else { "Paste link" },
-                                false,
-                                theme,
-                                cx,
-                                |page, window, cx| {
-                                    if page.input.read(cx).value().trim().is_empty() {
-                                        let text = cx
-                                            .read_from_clipboard()
-                                            .and_then(|item| item.text())
-                                            .unwrap_or_default();
-                                        page.paste_link(&text, window, cx);
-                                    } else {
-                                        page.focus_link(window, cx);
-                                    }
-                                },
-                            )
-                            .debug_selector(|| "empty-link".into()),
-                        ),
-                    ),
-                )
-            })
             .when(count == 0 && total > 0, |el| {
                 el.child(
                     empty_state(
@@ -212,13 +256,7 @@ impl DownloadsPage {
                         false,
                         theme,
                         cx,
-                        |page, window, cx| {
-                            page.filter = StatusFilter::All;
-                            page.search_text.clear();
-                            page.search
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            cx.notify();
-                        },
+                        Self::clear_queue_filters,
                     ))),
                 )
             })
@@ -230,11 +268,13 @@ impl DownloadsPage {
         let download_dir_open = download_dir.clone();
         let (merge_icon, merge_label, merge_color) = self.network_merge_status(theme);
         let status = crate::ui::status_bar(theme)
-            // Keep the footer on the workspace surface without a stacked card edge.
-            .bg(theme.background)
-            .border_t_0()
-            .px(px(0.))
-            .gap(px(16.))
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.footer)
+            .mx(px(-gutter))
+            .px(px(gutter))
+            .h(px(if compact { 40. } else { 50. }))
+            .gap(px(if width < 820. { 8. } else { 14. }))
             .when(count != total, |el| {
                 el.child(crate::ui::label(format!("{count} of {total}")))
             })
@@ -244,7 +284,7 @@ impl DownloadsPage {
                     .tab_index(0)
                     .role(gpui::Role::Button)
                     .aria_label("Open downloads folder")
-                    .focus_visible(|style| style.text_color(theme.primary))
+                    .focus_visible(|style| style.text_color(theme.accent_text))
                     .debug_selector(|| "open-download-folder".into())
                     .cursor_pointer()
                     .flex()
@@ -253,7 +293,7 @@ impl DownloadsPage {
                     .min_w_0()
                     .flex_1()
                     .hover(|style| style.text_color(theme.foreground))
-                    .child(crate::ui::row_icon("icons/folder-open.svg", theme).size(px(14.)))
+                    .child(crate::ui::row_icon("visuals/folder.svg", theme).size(px(16.)))
                     .child(
                         div()
                             .relative()
@@ -265,37 +305,39 @@ impl DownloadsPage {
                         page.open_folder(download_dir_open.clone(), cx)
                     })),
             )
-            .child(
-                div()
-                    .id("downloads-network-merge")
-                    .tab_index(0)
-                    .role(gpui::Role::Button)
-                    .aria_label("Open networks")
-                    .focus_visible(|style| style.text_color(theme.primary))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(24.))
-                    .px(px(6.))
-                    .rounded(px(crate::ui::BADGE_RADIUS))
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_color(merge_color)
-                    .hover(|style| style.bg(theme.surface_hover).text_color(theme.foreground))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::shell::NavigateNetworks), cx);
-                    })
-                    .child(
-                        svg()
-                            .path(merge_icon)
-                            .size(px(13.))
-                            .flex_shrink_0()
-                            .text_color(merge_color),
-                    )
-                    .child(crate::ui::label(merge_label)),
-            )
-            .child(crate::ui::divider(theme))
+            .when(!sidebar_activity, |el| {
+                el.child(
+                    div()
+                        .id("downloads-network-merge")
+                        .tab_index(0)
+                        .role(gpui::Role::Button)
+                        .aria_label("Open networks")
+                        .focus_visible(|style| style.text_color(theme.accent_text))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .h(px(20.))
+                        .px(px(8.))
+                        .rounded(px(crate::ui::BADGE_RADIUS))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_size(px(12.))
+                        .text_color(merge_color)
+                        .hover(|style| style.bg(theme.surface_hover).text_color(theme.foreground))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::NavigateNetworks), cx);
+                        })
+                        .child(
+                            svg()
+                                .path(merge_icon)
+                                .size(px(13.))
+                                .flex_shrink_0()
+                                .text_color(merge_color),
+                        )
+                        .child(crate::ui::label(merge_label)),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -318,7 +360,7 @@ impl DownloadsPage {
                             )),
                     ),
             )
-            .when(total > 0, |el| {
+            .when(total > 0 && (table || !sidebar_activity), |el| {
                 el.child(rate(
                     "icons/down.svg",
                     "Download",
@@ -355,21 +397,25 @@ impl DownloadsPage {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(
-                crate::ui::group_frame(theme)
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(header)
-                    .child(body),
-            )
-            .children(actions)
-            .when(total > 0 && self.expand_graph, |el| {
-                el.child(self.live_activity(compact, theme).into_any_element())
+            .when(total == 0, |el| el.child(self.landing(compact, theme, cx)))
+            .when(total > 0, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .when(table, |el| el.child(header))
+                        .child(crate::ui::scroll_view(body, &self.queue_scroll)),
+                )
             })
-            .child(div().flex_shrink_0().pt(px(8.)).child(status))
+            .children(actions)
+            .when(
+                total > 0 && self.expand_graph && (table || !sidebar_activity),
+                |el| el.child(self.live_activity(compact, theme).into_any_element()),
+            )
+            .child(status)
     }
 
     pub(super) fn history_card(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -381,12 +427,12 @@ impl DownloadsPage {
             .collect();
         let count = records.len();
         let total = self.history.len();
-        card(theme)
+        crate::ui::modal_card(theme)
             .id("downloads-history-card")
             .debug_selector(|| "downloads-history-card".into())
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
-            .w(px(680.))
+            .w(px(if total == 0 { 460. } else { 680. }))
             .max_w(gpui::DefiniteLength::Fraction(0.92))
             .max_h(gpui::DefiniteLength::Fraction(0.90))
             .gap(px(16.))
@@ -529,44 +575,35 @@ fn rate(
 pub(super) enum Column {
     Name,
     Size,
-    Received,
     Progress,
-    Status,
-    Down,
-    Up,
+    Speed,
     Eta,
 }
 
 impl Column {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 5] = [
         Self::Name,
         Self::Size,
-        Self::Received,
         Self::Progress,
-        Self::Status,
-        Self::Down,
-        Self::Up,
+        Self::Speed,
         Self::Eta,
     ];
 
     fn spec(self) -> (&'static str, f32) {
         match self {
-            Self::Name => ("Name", 0.),
-            Self::Size => ("Size", 94.),
-            Self::Received => ("Received", 96.),
-            Self::Progress => ("Progress", 144.),
-            Self::Status => ("Status", 122.),
-            Self::Down => ("Download", 106.),
-            Self::Up => ("Upload", 102.),
-            Self::Eta => ("ETA", 82.),
+            Self::Name => ("File name", 0.),
+            Self::Size => ("Size", 132.),
+            Self::Progress => ("Progress", 190.),
+            Self::Speed => ("Speed", 156.),
+            Self::Eta => ("Time left", 136.),
         }
     }
 
     fn for_width(width: f32) -> Vec<Self> {
         // Keep the filename readable when optional columns disappear.
         let mut columns = Self::ALL.to_vec();
-        let mut required = 216. + columns.iter().map(|column| column.spec().1).sum::<f32>();
-        for optional in [Self::Up, Self::Received, Self::Eta, Self::Size] {
+        let mut required = 180. + columns.iter().map(|column| column.spec().1).sum::<f32>();
+        for optional in [Self::Eta, Self::Size] {
             if required <= width {
                 break;
             }
@@ -582,16 +619,9 @@ impl Column {
             .flex()
             .items_center()
             .gap(px(6.))
-            .px(px(10.))
+            .px(px(8.))
             .min_w_0()
             .whitespace_nowrap()
-            .when(
-                matches!(
-                    self,
-                    Self::Size | Self::Received | Self::Down | Self::Up | Self::Eta
-                ),
-                |el| el.justify_end(),
-            )
             .when(self == Self::Name, |el| el.flex_1())
             .when(self != Self::Name, |el| el.w(px(width)).flex_shrink_0())
     }
@@ -601,11 +631,8 @@ impl Column {
             let order = match self {
                 Self::Name => a.title.cmp(b.title),
                 Self::Size => a.total.cmp(&b.total),
-                Self::Received => a.received.cmp(&b.received),
                 Self::Progress => a.fraction.total_cmp(&b.fraction),
-                Self::Status => a.status.cmp(b.status),
-                Self::Down => a.down.cmp(&b.down),
-                Self::Up => a.up.cmp(&b.up),
+                Self::Speed => a.down.max(a.up).cmp(&b.down.max(b.up)),
                 Self::Eta => a.eta.cmp(&b.eta),
             };
             if descending { order.reverse() } else { order }
@@ -707,6 +734,85 @@ impl<'a> QueueRow<'a> {
         }
     }
 
+    fn completed(&self) -> bool {
+        match self.source {
+            Source::File(item) => item.status == DownloadStatus::Completed,
+            Source::Torrent(item) => item.finished && item.state != TorrentState::Error,
+        }
+    }
+
+    fn paused(&self) -> bool {
+        match self.source {
+            Source::File(item) => item.status == DownloadStatus::Paused,
+            Source::Torrent(item) => item.state == TorrentState::Paused,
+        }
+    }
+
+    fn shortcut(
+        &self,
+        id: &str,
+        table: bool,
+        theme: &Palette,
+        cx: &mut Context<DownloadsPage>,
+    ) -> gpui::Div {
+        let slot = div().w(px(39.)).flex_shrink_0().flex().justify_center();
+        let Some(action) = self.source.shortcut() else {
+            return slot;
+        };
+        let label = action.description();
+        let icon = action.icon().expect("row shortcut has an icon");
+        let tint = if action == Command::Resume {
+            theme.accent_text
+        } else {
+            theme.muted_foreground
+        };
+        let side = if table { 28. } else { 32. };
+        let glyph_size = if table { 14. } else { 15. };
+        let key = self.key();
+        let selector = format!("quick-{id}");
+        slot.child(
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .role(gpui::Role::Button)
+                .aria_label(format!("{label} {}", self.title))
+                .tab_index(0)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(side))
+                .rounded_full()
+                .when(action != Command::Folder, |el| {
+                    el.border_1()
+                        .border_color(if action == Command::Resume {
+                            gpui::transparent_black()
+                        } else {
+                            theme.border
+                        })
+                        .bg(if action == Command::Resume {
+                            theme.accent_text.opacity(0.12)
+                        } else {
+                            theme.muted
+                        })
+                })
+                .hover(|style| style.bg(tint.opacity(0.18)))
+                .focus_visible(|style| {
+                    style.shadow(vec![
+                        gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)),
+                    ])
+                })
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(label).build(window, cx)
+                })
+                .child(svg().path(icon).size(px(glyph_size)).text_color(tint))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    cx.stop_propagation();
+                    page.run_command(&key, action, window, cx);
+                })),
+        )
+    }
+
     fn actions(
         &self,
         page: &DownloadsPage,
@@ -719,10 +825,7 @@ impl<'a> QueueRow<'a> {
         let actions = if confirming {
             removal_actions(key.clone(), theme, cx)
         } else {
-            match self.source {
-                Source::File(item) => download_actions(item, item.id.clone(), theme, cx),
-                Source::Torrent(item) => torrent_actions(item, theme, cx),
-            }
+            self.source.buttons(&key, theme, cx)
         };
         let detail = match self.source {
             Source::File(_) => format!("{} received", format_bytes(self.received)),
@@ -780,60 +883,100 @@ impl<'a> QueueRow<'a> {
         )
     }
 
-    fn render(
-        self,
-        page: &DownloadsPage,
+    fn table_cells(
+        &self,
         columns: &[Column],
+        progress_id: SharedString,
         theme: &Palette,
-        cx: &mut Context<DownloadsPage>,
-    ) -> impl IntoElement {
-        let key = self.key();
-        let id = match &key {
-            QueueKey::Download(id) => format!("file-{id}"),
-            QueueKey::Torrent(id) => format!("torrent-{id}"),
+    ) -> gpui::Div {
+        let completed = self.completed();
+        let paused = self.paused();
+        let speed = if completed {
+            crate::ui::label("-")
+                .text_color(theme.muted_foreground)
+                .into_any_element()
+        } else if paused {
+            crate::ui::status_text(self.status, self.color).into_any_element()
+        } else if self.down > 0 {
+            crate::ui::label(format_speed(self.down))
+                .text_color(theme.accent_text)
+                .into_any_element()
+        } else if self.up > 0 {
+            crate::ui::label(format_speed(self.up))
+                .text_color(theme.accent_text)
+                .into_any_element()
+        } else if matches!(self.status, "Downloading" | "Starting") {
+            crate::ui::label("-")
+                .text_color(theme.muted_foreground)
+                .into_any_element()
+        } else {
+            crate::ui::status_text(self.status, self.color).into_any_element()
         };
-        let row_spring_id = SharedString::from(format!("spring-{id}"));
-        let progress_id = SharedString::from(format!("progress-{id}"));
-        let selected = page.selected.as_ref() == Some(&key);
-        let selected_bg = theme.control_selected;
-        let speed = |rate| {
-            if rate > 0 {
-                format_speed(rate)
-            } else {
-                "—".into()
-            }
+        let progress = if completed {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.success)
+                .child(
+                    svg()
+                        .path("visuals/done.svg")
+                        .size(px(17.))
+                        .flex_shrink_0()
+                        .text_color(theme.success),
+                )
+                .child(crate::ui::label("Completed"))
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .flex_1()
+                .min_w_0()
+                .child(div().flex_1().child(DownloadsPage::progress_bar(
+                    progress_id,
+                    self.fraction,
+                    if paused { theme.paused_bar } else { self.color },
+                    theme,
+                )))
+                .child(
+                    div()
+                        .relative()
+                        .top(crate::ui::text_offset())
+                        .text_right()
+                        .w(px(44.))
+                        .flex_shrink_0()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if paused {
+                            theme.muted_foreground
+                        } else {
+                            theme.foreground
+                        })
+                        .child(if self.total > 0 {
+                            format!("{:.0}%", self.fraction * 100.)
+                        } else {
+                            "-".into()
+                        }),
+                )
+                .into_any_element()
         };
-        let line = div()
-            .id(SharedString::from(id))
-            .role(gpui::Role::ListBoxOption)
-            .aria_selected(selected)
-            .cursor_pointer()
-            .relative()
+
+        div()
             .flex()
             .items_center()
-            .h(px(37.))
-            .flex_shrink_0()
-            .text_size(px(13.))
-            .when(!selected, |el| {
-                el.hover(|style| style.bg(theme.muted))
-                    .active(|style| style.bg(theme.surface_hover))
-            })
-            .when(selected, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(px(2.))
-                        .top(px(9.))
-                        .w(px(3.))
-                        .h(px(19.))
-                        .rounded(px(2.))
-                        .bg(theme.primary),
-                )
-            })
+            .min_w_0()
+            .flex_1()
             .child(
                 Column::Name
                     .cell()
-                    .child(crate::ui::row_icon(self.icon, theme).size(px(16.)))
+                    .gap(px(7.))
+                    .pl(px(9.))
+                    .text_size(px(13.5))
+                    .child(crate::ui::file_tile(self.title, self.icon, theme))
                     .child(
                         div()
                             .relative()
@@ -853,83 +996,258 @@ impl<'a> QueueRow<'a> {
                         .child(crate::ui::label(if self.total > 0 {
                             format_bytes(self.total)
                         } else {
-                            "—".into()
+                            "-".into()
                         })),
                 )
             })
-            .when(columns.contains(&Column::Received), |el| {
+            .child(Column::Progress.cell().child(progress))
+            .child(Column::Speed.cell().child(speed))
+            .when(columns.contains(&Column::Eta), |el| {
+                el.child(Column::Eta.cell().text_color(theme.muted_foreground).child(
+                    crate::ui::label(if completed {
+                        "-".into()
+                    } else {
+                        format_eta(self.eta)
+                    }),
+                ))
+            })
+    }
+
+    fn list_cells(&self, completed: bool, progress_id: SharedString, theme: &Palette) -> gpui::Div {
+        let name = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(px(16.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(self.title.to_owned());
+        let summary = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(if completed { 3. } else { 7. }));
+        let received = format_bytes(self.received);
+        let details = div()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .text_size(px(13.))
+            .text_color(theme.muted_foreground)
+            .whitespace_nowrap();
+        let content = if completed {
+            let kind = match self.source {
+                Source::Torrent(_) => "Torrent".to_owned(),
+                Source::File(_) => self
+                    .title
+                    .rsplit_once('.')
+                    .filter(|(_, ext)| !ext.is_empty() && ext.len() <= 8)
+                    .map(|(_, ext)| format!("{} file", ext.to_ascii_uppercase()))
+                    .unwrap_or_else(|| "File".to_owned()),
+            };
+            summary.child(div().flex().child(name)).child(
+                details
+                    .child(format!(
+                        "{}  ·  {kind}",
+                        format_bytes(self.total.max(self.received))
+                    ))
+                    .when(self.up > 0, |el| {
+                        el.child(format!("↑ {}", format_speed(self.up)))
+                    }),
+            )
+        } else {
+            let paused = self.paused();
+            let progress = if self.total > 0 {
+                format!("{:.0}%", self.fraction * 100.)
+            } else {
+                String::new()
+            };
+            let size = if self.total > 0 {
+                format!("{received} of {}", format_bytes(self.total))
+            } else {
+                format!("{received} received")
+            };
+            let color = if paused {
+                theme.paused_bar
+            } else if self.color == theme.accent_text {
+                theme.chart_5
+            } else {
+                self.color
+            };
+            summary
+                .child(
+                    div().flex().items_center().gap(px(12.)).child(name).child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if paused {
+                                theme.muted_foreground
+                            } else {
+                                self.color
+                            })
+                            .child(progress),
+                    ),
+                )
+                .child(DownloadsPage::progress_bar(
+                    progress_id,
+                    self.fraction,
+                    color,
+                    theme,
+                ))
+                .child(
+                    details
+                        .child(div().min_w_0().flex_1().truncate().child(size))
+                        .when(self.up > 0, |el| {
+                            el.child(format!("↑ {}", format_speed(self.up)))
+                        })
+                        .when(self.down > 0 && !paused, |el| {
+                            el.child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.accent_text)
+                                    .child(format_speed(self.down)),
+                            )
+                        })
+                        .when(self.down == 0 || self.status != "Downloading", |el| {
+                            el.child(crate::ui::status_text(self.status, self.color))
+                        })
+                        .when(
+                            self.eta.is_some_and(|seconds| seconds > 0) && !paused,
+                            |el| el.child(format!("·  {} left", format_eta(self.eta))),
+                        ),
+                )
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(18.))
+            .pl(px(5.))
+            .pr(px(18.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .w(px(50.))
+                    .child(crate::ui::file_art(
+                        self.title,
+                        self.icon,
+                        if completed { 43. } else { 50. },
+                        theme,
+                    )),
+            )
+            .child(content)
+            .when(completed, |el| {
                 el.child(
-                    Column::Received
-                        .cell()
-                        .text_color(theme.muted_foreground)
-                        .child(crate::ui::label(format_bytes(self.received))),
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .text_color(self.color)
+                        .child(
+                            svg()
+                                .path("visuals/done.svg")
+                                .size(px(17.))
+                                .text_color(self.color),
+                        )
+                        .child(self.status),
                 )
             })
+    }
+
+    fn render(
+        self,
+        page: &DownloadsPage,
+        columns: &[Column],
+        theme: &Palette,
+        cx: &mut Context<DownloadsPage>,
+    ) -> impl IntoElement {
+        let key = self.key();
+        let id = match &key {
+            QueueKey::Download(id) => format!("file-{id}"),
+            QueueKey::Torrent(id) => format!("torrent-{id}"),
+        };
+        let row_spring_id = SharedString::from(format!("spring-{id}"));
+        let progress_id = SharedString::from(format!("progress-{id}"));
+        let selected = page.selected.as_ref() == Some(&key);
+        let selected_bg = theme.accent_text.opacity(0.14);
+        let table = page.is_table();
+        let completed = self.completed();
+        let shortcut = self.shortcut(&id, table, theme, cx);
+        let menu_key = key.clone();
+        let menu_id = SharedString::from(format!("commands-{id}"));
+        let page_handle = cx.entity().downgrade();
+        let row_id = id.clone();
+        let row_menu_id = id.clone();
+        let more_owner = page_handle.clone();
+        let more_key = key.clone();
+        let line = div()
+            .id(SharedString::from(id))
+            .debug_selector(move || row_id.clone())
+            .role(gpui::Role::ListBoxOption)
+            .aria_selected(selected)
+            .cursor_pointer()
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(if table {
+                46.
+            } else if completed {
+                71.
+            } else {
+                98.
+            }))
+            .rounded(px(9.))
+            .flex_shrink_0()
+            .text_size(px(13.))
+            .when(!selected, |el| {
+                el.hover(|style| style.bg(theme.muted))
+                    .active(|style| style.bg(theme.surface_hover))
+            })
+            .child(if table {
+                self.table_cells(columns, progress_id, theme)
+            } else {
+                self.list_cells(completed, progress_id, theme)
+            })
             .child(
-                Column::Progress
-                    .cell()
-                    .child(div().flex_1().child(DownloadsPage::progress_bar(
-                        progress_id,
-                        self.fraction,
-                        self.color,
-                        theme,
-                    )))
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(QUICK_ACTION_WIDTH))
+                    .flex_shrink_0()
+                    .child(shortcut)
                     .child(
-                        div()
-                            .relative()
-                            .top(crate::ui::text_offset())
-                            .text_right()
-                            .w(px(44.))
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .child(if self.total > 0 {
-                                format!("{:.1}%", self.fraction * 100.)
-                            } else {
-                                "—".into()
-                            }),
+                        Button::new(SharedString::from(format!("more-{row_menu_id}")))
+                            .ghost()
+                            .small()
+                            .icon(Icon::empty().path("visuals/more.svg"))
+                            .tooltip("More actions")
+                            .accessibility_label("More actions")
+                            .dropdown_menu_with_anchor(
+                                gpui::Anchor::TopRight,
+                                move |menu, window, cx| {
+                                    actions::context_menu(menu, &more_owner, &more_key, window, cx)
+                                },
+                            ),
                     ),
             )
-            .child(
-                Column::Status
-                    .cell()
-                    .child(crate::ui::status_text(self.status, self.color)),
+            .on_click(
+                cx.listener(move |page, event: &gpui::ClickEvent, window, cx| {
+                    page.queue_focus.focus(window, cx);
+                    page.selected = Some(key.clone());
+                    page.confirm_remove = None;
+                    if event.click_count() == 2
+                        && let Some(command) = page.source(&key).and_then(|source| source.reveal())
+                    {
+                        page.run_command(&key, command, window, cx);
+                    }
+                    cx.notify();
+                }),
             )
-            .child(
-                Column::Down
-                    .cell()
-                    .text_color(if self.down > 0 {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(crate::ui::label(speed(self.down))),
-            )
-            .when(columns.contains(&Column::Up), |el| {
-                el.child(
-                    Column::Up
-                        .cell()
-                        .text_color(if self.up > 0 {
-                            theme.foreground
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(crate::ui::label(speed(self.up))),
-                )
-            })
-            .when(columns.contains(&Column::Eta), |el| {
-                el.child(
-                    Column::Eta
-                        .cell()
-                        .text_color(theme.muted_foreground)
-                        .child(crate::ui::label(format_eta(self.eta))),
-                )
-            })
-            .on_click(cx.listener(move |page, _, window, cx| {
-                page.queue_focus.focus(window, cx);
-                page.selected = (!selected).then(|| key.clone());
-                page.confirm_remove = None;
-                cx.notify();
-            }))
             .with_spring(
                 row_spring_id,
                 SpringAnimation::new(crate::ui::SNAPPY_SPRING).to(selected),
@@ -946,10 +1264,13 @@ impl<'a> QueueRow<'a> {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .py(px(1.))
             .border_b_1()
             .border_color(theme.border)
-            .child(line)
+            .child(div().id(menu_id).flex_shrink_0().child(line).context_menu(
+                move |menu, window, cx| {
+                    actions::context_menu(menu, &page_handle, &menu_key, window, cx)
+                },
+            ))
             .when_some(self.error, |el, err| {
                 el.child(error_line(err.to_owned().into(), theme))
             })
@@ -1044,394 +1365,6 @@ fn download_status(status: DownloadStatus, theme: &Palette) -> (&'static str, Hs
         DownloadStatus::Failed => ("Failed", theme.destructive),
         DownloadStatus::Cancelled => ("Cancelled", theme.muted_foreground),
     }
-}
-
-fn row_action(
-    id: SharedString,
-    label: &'static str,
-    selected: bool,
-    theme: &Palette,
-    cx: &mut Context<DownloadsPage>,
-    action: impl Fn(&mut DownloadsPage, &mut Window, &mut Context<DownloadsPage>) + 'static,
-) -> impl IntoElement {
-    let icon = match label {
-        "Pause" => Some("icons/pause.svg"),
-        "Resume" => Some("icons/resume.svg"),
-        "Cancel" => Some("icons/stop-circle.svg"),
-        "Folder" => Some("icons/folder-open.svg"),
-        "Link" => Some("icons/link.svg"),
-        "Remove" => Some("icons/delete.svg"),
-        _ => None,
-    };
-    let content = match icon {
-        Some(icon) => crate::ui::icon_label(icon, label),
-        None => label.into(),
-    };
-    window_action_button(id, content, label == "Resume", theme, cx, action)
-        .px(px(8.))
-        .text_size(px(12.))
-        .when(matches!(label, "Remove" | "Cancel"), |el| {
-            el.text_color(theme.destructive)
-        })
-        .when(selected, |el| {
-            el.bg(theme.control_selected).aria_selected(true).child(
-                svg()
-                    .path("icons/check.svg")
-                    .size(px(14.))
-                    .text_color(theme.success),
-            )
-        })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_action(
-    actions: &mut Vec<AnyElement>,
-    id: &str,
-    label: &'static str,
-    key: &'static str,
-    primary: bool,
-    theme: &Palette,
-    cx: &mut Context<DownloadsPage>,
-    action: impl Fn(&mut DownloadsPage, &mut Context<DownloadsPage>) + 'static,
-) {
-    actions.push(
-        row_action(
-            SharedString::from(format!("{key}-{id}")),
-            label,
-            primary,
-            theme,
-            cx,
-            move |page, _, cx| action(page, cx),
-        )
-        .into_any_element(),
-    );
-}
-
-fn download_actions(
-    item: &DownloadItem,
-    id: String,
-    theme: &Palette,
-    cx: &mut Context<DownloadsPage>,
-) -> Vec<AnyElement> {
-    let mut actions: Vec<AnyElement> = Vec::new();
-
-    match item.status {
-        DownloadStatus::Downloading | DownloadStatus::Queued => {
-            let target = id.clone();
-            push_action(
-                &mut actions,
-                &id,
-                "Pause",
-                "pause",
-                false,
-                theme,
-                cx,
-                move |page, cx| {
-                    page.disarm_sleep();
-                    if let Err(message) = page.downloads.pause(&target) {
-                        page.error = Some(message.into());
-                    }
-                    page.items = page.downloads.list();
-                    cx.notify();
-                },
-            );
-            let target = id.clone();
-            push_action(
-                &mut actions,
-                &id,
-                "Cancel",
-                "cancel",
-                false,
-                theme,
-                cx,
-                move |page, cx| {
-                    page.disarm_sleep();
-                    if let Err(message) = page.downloads.cancel(&target) {
-                        page.error = Some(message.into());
-                    }
-                    page.items = page.downloads.list();
-                    cx.notify();
-                },
-            );
-        }
-        DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Cancelled => {
-            let target = id.clone();
-            push_action(
-                &mut actions,
-                &id,
-                "Resume",
-                "resume",
-                false,
-                theme,
-                cx,
-                move |page, cx| {
-                    if let Err(message) = page.downloads.resume(&target) {
-                        page.error = Some(message.into());
-                    }
-                    page.items = page.downloads.list();
-                    cx.notify();
-                },
-            );
-        }
-        DownloadStatus::Completed => {}
-    }
-
-    if item.status == DownloadStatus::Completed {
-        if let Some(dest) = item.dest_path.clone() {
-            push_action(
-                &mut actions,
-                &id,
-                "Open",
-                "open",
-                false,
-                theme,
-                cx,
-                move |page, cx| page.open_folder(dest.clone(), cx),
-            );
-        }
-        if item
-            .dest_path
-            .as_deref()
-            .is_some_and(|path| path.to_lowercase().ends_with(".zip"))
-        {
-            let target = id.clone();
-            push_action(
-                &mut actions,
-                &id,
-                "Extract",
-                "extract",
-                false,
-                theme,
-                cx,
-                move |page, cx| page.extract(target.clone(), cx),
-            );
-        }
-        let target = id.clone();
-        actions.push(
-            row_action(
-                SharedString::from(format!("hash-{id}")),
-                "Hash",
-                false,
-                theme,
-                cx,
-                move |page, window, cx| page.show_hash(target.clone(), window, cx),
-            )
-            .into_any_element(),
-        );
-    }
-
-    let directory = item.directory.clone();
-    push_action(
-        &mut actions,
-        &id,
-        "Folder",
-        "folder",
-        false,
-        theme,
-        cx,
-        move |page, cx| page.open_folder(directory.clone(), cx),
-    );
-
-    if item.status != DownloadStatus::Completed {
-        let target = id.clone();
-        actions.push(
-            row_action(
-                SharedString::from(format!("link-{id}")),
-                "Link",
-                false,
-                theme,
-                cx,
-                move |page, window, cx| {
-                    page.open_link_editor(LinkTarget::Download(target.clone()), window, cx)
-                },
-            )
-            .into_any_element(),
-        );
-    }
-
-    let target = id.clone();
-    push_action(
-        &mut actions,
-        &id,
-        "Remove",
-        "remove",
-        false,
-        theme,
-        cx,
-        move |page, cx| {
-            page.confirm_remove = Some(QueueKey::Download(target.clone()));
-            cx.notify();
-        },
-    );
-
-    actions
-}
-
-fn torrent_actions(
-    item: &TorrentItem,
-    theme: &Palette,
-    cx: &mut Context<DownloadsPage>,
-) -> Vec<AnyElement> {
-    let mut actions: Vec<AnyElement> = Vec::new();
-    let id = item.id;
-    let paused = item.state == TorrentState::Paused;
-
-    if paused {
-        actions.push(
-            row_action(
-                SharedString::from(format!("torrent-resume-{id}")),
-                "Resume",
-                false,
-                theme,
-                cx,
-                move |page, _, cx| {
-                    let torrents = page.torrents.clone();
-                    run_async(
-                        cx,
-                        async move { torrents.resume(id).await },
-                        |page, result, cx| {
-                            if let Err(message) = result {
-                                page.error = Some(message.into());
-                            }
-                            page.refresh_torrents(cx);
-                            cx.notify();
-                        },
-                    );
-                },
-            )
-            .into_any_element(),
-        );
-    } else {
-        actions.push(
-            row_action(
-                SharedString::from(format!("torrent-pause-{id}")),
-                "Pause",
-                false,
-                theme,
-                cx,
-                move |page, _, cx| {
-                    page.disarm_sleep();
-                    let torrents = page.torrents.clone();
-                    run_async(
-                        cx,
-                        async move { torrents.pause(id).await },
-                        |page, result, cx| {
-                            if let Err(message) = result {
-                                page.error = Some(message.into());
-                            }
-                            page.refresh_torrents(cx);
-                            cx.notify();
-                        },
-                    );
-                },
-            )
-            .into_any_element(),
-        );
-    }
-
-    actions.push(
-        row_action(
-            SharedString::from(format!("torrent-folder-{id}")),
-            "Folder",
-            false,
-            theme,
-            cx,
-            move |page, _, cx| {
-                let torrents = page.torrents.clone();
-                run_async(
-                    cx,
-                    async move { torrents.open_folder(id).await },
-                    |page, result, cx| {
-                        if let Err(message) = result {
-                            page.error = Some(message.into());
-                        }
-                        cx.notify();
-                    },
-                );
-            },
-        )
-        .into_any_element(),
-    );
-
-    let sequential = item.sequential;
-    actions.push(
-        row_action(
-            SharedString::from(format!("torrent-sequential-{id}")),
-            "Sequential",
-            sequential,
-            theme,
-            cx,
-            move |page, _, cx| {
-                let torrents = page.torrents.clone();
-                run_async(
-                    cx,
-                    async move { torrents.set_sequential(id, !sequential).await },
-                    |page, result, cx| {
-                        if let Err(message) = result {
-                            page.error = Some(message.into());
-                        }
-                        page.refresh_torrents(cx);
-                        cx.notify();
-                    },
-                );
-            },
-        )
-        .into_any_element(),
-    );
-
-    let name = item.name.clone();
-    let row_id = id.to_string();
-    push_action(
-        &mut actions,
-        &row_id,
-        "Files",
-        "torrent-files",
-        false,
-        theme,
-        cx,
-        move |page, cx| page.open_torrent_files(id, name.clone(), cx),
-    );
-
-    if !item.finished {
-        let hash = item.hash.clone();
-        actions.push(
-            row_action(
-                SharedString::from(format!("torrent-link-{row_id}")),
-                "Link",
-                false,
-                theme,
-                cx,
-                move |page, window, cx| {
-                    page.open_link_editor(
-                        LinkTarget::Torrent {
-                            id,
-                            hash: hash.clone(),
-                        },
-                        window,
-                        cx,
-                    )
-                },
-            )
-            .into_any_element(),
-        );
-    }
-
-    actions.push(
-        row_action(
-            SharedString::from(format!("torrent-remove-{id}")),
-            "Remove",
-            false,
-            theme,
-            cx,
-            move |page, _, cx| {
-                page.confirm_remove = Some(QueueKey::Torrent(id));
-                cx.notify();
-            },
-        )
-        .into_any_element(),
-    );
-
-    actions
 }
 
 fn format_eta(seconds: Option<u64>) -> String {

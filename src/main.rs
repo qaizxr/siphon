@@ -5,6 +5,7 @@
 
 mod assets;
 mod backend;
+#[cfg(test)]
 mod brand;
 mod downloads_page;
 mod fonts;
@@ -29,9 +30,12 @@ fn window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some("Siphon".into()),
-            appears_transparent: false,
+            // Siphon draws its own caption strip; GPUI hides the native Windows
+            // caption while keeping the resize frame and window controls working.
+            appears_transparent: true,
             traffic_light_position: None,
         }),
+        app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(760.), px(520.))),
         ..Default::default()
     }
@@ -62,12 +66,10 @@ fn main() {
     application()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
+            cx.set_app_identity("com.hammerscale.siphon", "Siphon");
             gpui_component::init(cx);
             fonts::load(cx);
-            gpui_component::Theme::update(cx, |theme| {
-                theme.font_family = fonts::FAMILY.into();
-            });
-            theme::sync_component_theme(cx);
+            theme::set_dark_mode(siphon_core::prefs::snapshot().dark_mode, cx);
 
             let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
             let backend = backend.clone();

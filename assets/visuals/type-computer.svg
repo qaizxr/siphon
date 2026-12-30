@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56">
+  <defs>
+    <linearGradient id="sea" x1=".25" y1="0" x2=".5" y2="1"><stop offset="0" stop-color="#55d5e8"/><stop offset="1" stop-color="#1655b2"/></linearGradient>
+    <linearGradient id="metal" x1=".25" y1="0" x2=".5" y2="1"><stop offset="0" stop-color="#f6fafc"/><stop offset="1" stop-color="#abb6c8"/></linearGradient>
+  </defs>
+  <rect x="4" y="7" width="48" height="36" rx="5" fill="#182338" stroke="#8e9caf" stroke-width="1.6"/>
+    <rect x="6.5" y="10" width="43" height="30" rx="3" fill="url(#sea)"/>
+    <path d="M7 34Q18 38 26 25T49 15V35Q30 28 21 40H7Z" fill="#b8ebff" fill-opacity=".5"/>
+    <path d="M.5 43h55q0 5.5-6 5.5h-43q-6 0-6-5.5" fill="url(#metal)"/>
+</svg>

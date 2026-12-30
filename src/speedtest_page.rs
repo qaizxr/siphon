@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use gpui::{
     AnimationExt as _, AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Pixels, Point,
-    Render, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, TextAlign, Window,
-    canvas, div, point, prelude::FluentBuilder, px,
+    Render, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div,
+    point, prelude::FluentBuilder, px,
 };
 use gpui_component::{
     IndexPath,
@@ -469,12 +469,13 @@ impl SpeedTestPage {
         }
     }
 
-    fn phase_color(&self, theme: &Palette) -> Hsla {
+    fn gauge_caption(&self, theme: &Palette) -> (&'static str, Option<&'static str>, Hsla) {
         match self.phase() {
-            "upload" => theme.chart_3,
-            "ping" => theme.chart_1,
-            "error" => theme.destructive,
-            _ => theme.chart_2,
+            "upload" => ("Upload", Some("icons/up.svg"), theme.chart_3),
+            "ping" => ("Ping", Some("visuals/latency.svg"), theme.chart_1),
+            "error" => ("Failed", None, theme.destructive),
+            "cancelled" => ("Cancelled", None, theme.muted_foreground),
+            _ => ("Download", Some("icons/down.svg"), theme.accent_text),
         }
     }
 
@@ -494,7 +495,7 @@ impl SpeedTestPage {
             ),
             "error" => ("—".to_string(), "Mbps", Some("Failed")),
             "cancelled" => ("—".to_string(), "Mbps", Some("Cancelled")),
-            _ => ("0.0".to_string(), "Mbps", None),
+            _ => ("0.0".to_string(), "Mbps", Some("Download")),
         }
     }
 
@@ -507,395 +508,285 @@ impl SpeedTestPage {
         }
     }
 
-    fn gauge(&self, radius: f32, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let pad = 20.0;
-        let center = radius + pad;
-        let label_radius = radius - 40.0;
+    fn connection_line(
+        &self,
+        adapter: &str,
+        server: &str,
+        theme: &Palette,
+        height: f32,
+    ) -> impl IntoElement + use<> {
+        div()
+            .debug_selector(|| "speedtest-connection".into())
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .h(px(height))
+            .min_w_0()
+            .text_size(px(13.5))
+            .line_height(px(19.))
+            .text_color(theme.muted_foreground)
+            .child(
+                gpui::svg()
+                    .path("icons/wifi.svg")
+                    .size(px(17.))
+                    .flex_shrink_0()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(div().min_w_0().truncate().child(adapter.to_string()))
+            .child(div().flex_shrink_0().child("·"))
+            .child(div().min_w_0().truncate().child(server.to_string()))
+    }
+
+    fn gauge(
+        &self,
+        radius: f32,
+        action_gap: f32,
+        action_height: f32,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let fraction = self.gauge_fraction();
-        let color = self.phase_color(theme);
-        let (value, unit, caption) = self.gauge_value();
+        let (value, unit, _) = self.gauge_value();
+        let (caption, caption_icon, caption_color) = self.gauge_caption(theme);
         let running = self.running();
         let phase = self.phase();
 
-        let track_color = theme.muted;
+        let dial_width = radius * 2. + 88.;
+        let dial_height = radius * 2. + 48.;
+        let center = radius + 44.;
+        let value_size = (radius * 60. / 126.).clamp(34., 60.);
+        let value_line = value_size * 1.15;
+        let stack_height = 19. + value_line + 19.;
+        let stack_top = center - stack_height * (51. / 107.);
         let tick_color = theme.muted_foreground;
-        let tip_core = theme.foreground;
+        let track_color = theme.progress_track;
 
-        let dial = div().absolute().size_full().with_spring(
-            "speedtest-dial-spring",
-            SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(fraction),
-            move |el, animated_fraction| {
-                let fraction = animated_fraction.clamp(0.0, 1.0);
-                el.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            let c = bounds.origin + point(px(center), px(center));
-                            let pos = |r: f32, angle: f32| {
-                                c + point(px(r * angle.cos()), px(r * angle.sin()))
-                            };
+        let dial = if let Some(error) = self.error.clone() {
+            div()
+                .debug_selector(|| "speedtest-dial".into())
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .w(px(dial_width))
+                .h(px(dial_height))
+                .child(
+                    div()
+                        .max_w(px(520.))
+                        .child(crate::ui::error_line(error, theme)),
+                )
+        } else {
+            let dial_canvas = div().absolute().size_full().with_spring(
+                "speedtest-dial-spring",
+                SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(fraction),
+                move |el, animated_fraction| {
+                    let fraction = animated_fraction.clamp(0.0, 1.0);
+                    el.child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let c = bounds.origin + point(px(center), px(center));
 
-                            // Track arc with round endcaps.
-                            let start_rad = START_DEG.to_radians();
-                            let end_rad = (START_DEG + SWEEP_DEG).to_radians();
-                            let mut track = PathBuilder::stroke(px(11.0));
-                            for step in 0..=120 {
-                                let angle =
-                                    (START_DEG + SWEEP_DEG * step as f32 / 120.0).to_radians();
-                                let p = pos(radius, angle);
-                                if step == 0 {
-                                    track.move_to(p);
-                                } else {
-                                    track.line_to(p);
-                                }
-                            }
-                            if let Ok(path) = track.build() {
-                                window.paint_path(path, track_color);
-                            }
-                            paint_filled_circle(
-                                window,
-                                pos(radius, start_rad),
-                                5.5,
-                                16,
-                                track_color,
-                            );
-                            paint_filled_circle(window, pos(radius, end_rad), 5.5, 16, track_color);
-
-                            // Graduated ticks illuminated up to the active fraction.
-                            let intervals = (SCALE_STOPS.len() - 1) * 5;
-                            for i in 0..=intervals {
-                                let major = i % 5 == 0;
-                                let tick_frac = i as f32 / intervals as f32;
-                                let angle = (START_DEG + SWEEP_DEG * tick_frac).to_radians();
-                                let inner = radius - if major { 22.0 } else { 17.0 };
-                                let outer = radius - 12.0;
-                                let mut tick =
-                                    PathBuilder::stroke(px(if major { 2.0 } else { 1.0 }));
-                                tick.move_to(pos(inner, angle));
-                                tick.line_to(pos(outer, angle));
-                                if let Ok(path) = tick.build() {
-                                    let stroke = if fraction > 0.0 && tick_frac <= fraction {
-                                        color.opacity(if major { 0.95 } else { 0.45 })
-                                    } else {
-                                        tick_color.opacity(if major { 0.42 } else { 0.16 })
-                                    };
-                                    window.paint_path(path, stroke);
-                                }
-                            }
-
-                            // Soft glow + active arc + luminous tip indicator.
-                            if fraction > 0.0 {
-                                let tip_angle = (START_DEG + SWEEP_DEG * fraction).to_radians();
-                                let steps = (fraction * 128.0).ceil().max(6.0) as usize;
-                                let mut glow = PathBuilder::stroke(px(20.0));
-                                let mut arc = PathBuilder::stroke(px(11.0));
-                                for step in 0..=steps {
-                                    let angle = (START_DEG
-                                        + SWEEP_DEG * fraction * step as f32 / steps as f32)
-                                        .to_radians();
-                                    let p = pos(radius, angle);
-                                    if step == 0 {
-                                        glow.move_to(p);
-                                        arc.move_to(p);
-                                    } else {
-                                        glow.line_to(p);
-                                        arc.line_to(p);
+                                // Graduated outer scale.
+                                for i in 0..=60 {
+                                    let major = i % 5 == 0;
+                                    let angle = START_DEG + SWEEP_DEG * i as f32 / 60.;
+                                    let inner = radius + 20. - if major { 10. } else { 5. };
+                                    let outer = radius + 20.;
+                                    let mut tick =
+                                        PathBuilder::stroke(px(if major { 1.8 } else { 1.1 }));
+                                    tick.move_to(arc_point(c, inner, angle));
+                                    tick.line_to(arc_point(c, outer, angle));
+                                    if let Ok(path) = tick.build() {
+                                        window.paint_path(
+                                            path,
+                                            tick_color.opacity(if major { 0.85 } else { 0.36 }),
+                                        );
                                     }
                                 }
-                                if let Ok(path) = glow.build() {
-                                    window.paint_path(path, color.opacity(0.14));
+
+                                // 270-degree track arc with round caps.
+                                let mut track = PathBuilder::stroke(px(12.));
+                                for step in 0..=120 {
+                                    let angle = START_DEG + SWEEP_DEG * step as f32 / 120.;
+                                    let p = arc_point(c, radius, angle);
+                                    if step == 0 {
+                                        track.move_to(p);
+                                    } else {
+                                        track.line_to(p);
+                                    }
                                 }
-                                if let Ok(path) = arc.build() {
-                                    window.paint_path(path, color);
+                                if let Ok(path) = track.build() {
+                                    window.paint_path(path, track_color);
                                 }
-                                paint_filled_circle(window, pos(radius, start_rad), 5.5, 16, color);
-                                let tip_pos = pos(radius, tip_angle);
-                                paint_filled_circle(window, tip_pos, 9.0, 18, color.opacity(0.28));
-                                paint_filled_circle(window, tip_pos, 5.5, 16, color);
-                                paint_filled_circle(window, tip_pos, 2.5, 12, tip_core);
-                            }
-                        },
+                                paint_filled_circle(
+                                    window,
+                                    arc_point(c, radius, START_DEG),
+                                    6.,
+                                    24,
+                                    track_color,
+                                );
+                                paint_filled_circle(
+                                    window,
+                                    arc_point(c, radius, START_DEG + SWEEP_DEG),
+                                    6.,
+                                    24,
+                                    track_color,
+                                );
+
+                                // Active arc follows the horizontal blue-to-cyan gradient.
+                                paint_gradient_arc(window, c, radius, fraction);
+                            },
+                        )
+                        .size_full(),
                     )
-                    .size_full(),
+                },
+            );
+
+            let stack = div()
+                .absolute()
+                .left(px(0.))
+                .right(px(0.))
+                .top(px(stack_top))
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .h(px(19.))
+                        .text_size(px(14.))
+                        .line_height(px(19.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(caption_color)
+                        .when_some(caption_icon, |row, icon| {
+                            row.child(
+                                gpui::svg()
+                                    .path(icon)
+                                    .size(px(16.))
+                                    .flex_shrink_0()
+                                    .text_color(caption_color),
+                            )
+                        })
+                        .child(caption),
                 )
-            },
-        );
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(value_size))
+                        .line_height(px(value_line))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(19.))
+                        .text_color(theme.muted_foreground)
+                        .child(unit),
+                );
 
-        let labels: Vec<_> = SCALE_STOPS
-            .iter()
-            .enumerate()
-            .map(|(index, stop)| {
-                let frac = index as f32 / (SCALE_STOPS.len() - 1) as f32;
-                let angle = (START_DEG + frac * SWEEP_DEG).to_radians();
-                let x = center + label_radius * angle.cos();
-                let y = center + label_radius * angle.sin();
-                let reached = fraction > 0.0 && frac <= fraction;
-                div()
-                    .absolute()
-                    .left(px(x - 22.0))
-                    .top(px(y - 8.0))
-                    .w(px(44.))
-                    .text_align(TextAlign::Center)
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if reached {
-                        theme.foreground
+            div()
+                .debug_selector(|| "speedtest-dial".into())
+                .relative()
+                .flex_shrink_0()
+                .w(px(dial_width))
+                .h(px(dial_height))
+                .child(dial_canvas)
+                .child(stack)
+        };
+
+        let action = div()
+            .debug_selector(|| "speedtest-action".into())
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(action_height))
+            .child(if running {
+                stop_button(
+                    "speedtest-stop",
+                    icon_label("icons/stop-circle.svg", "Stop test"),
+                    theme,
+                    cx,
+                    |page, cx| page.stop(cx),
+                )
+                .min_w(px(152.))
+                .h(px(action_height))
+                .px(px(16.))
+                .into_any_element()
+            } else {
+                start_button(
+                    "speedtest-start",
+                    if phase == "idle" {
+                        icon_label("icons/resume.svg", "Start speed test")
                     } else {
-                        theme.muted_foreground
-                    })
-                    .child(format!("{stop:.0}"))
-            })
-            .collect();
-
-        let value_size = (radius * 0.36)
-            .min(56.)
-            .min((radius - 56.) * 2.8 / value.len().max(1) as f32);
+                        icon_label("icons/refresh.svg", "Run test again")
+                    },
+                    theme,
+                    cx,
+                    |page, cx| page.start(cx),
+                )
+                .min_w(px(152.))
+                .h(px(action_height))
+                .px(px(16.))
+                .into_any_element()
+            });
 
         div()
             .flex()
             .flex_col()
             .items_center()
-            .flex_shrink_0()
-            .gap(px(8.))
-            .child(if let Some(error) = self.error.clone() {
-                div()
-                    .max_w(px(520.))
-                    .child(crate::ui::error_line(error, theme))
-            } else {
-                div()
-                    .debug_selector(|| "speedtest-dial".into())
-                    .relative()
-                    .w(px(2. * center))
-                    .h(px(center + radius * 0.72 + 12.))
-                    .flex_shrink_0()
-                    .child(dial)
-                    .children(labels)
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(0.))
-                            .right(px(0.))
-                            .top(px(center - value_size / 2. - 10.))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(value_size))
-                                    .line_height(px(value_size + 2.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme.foreground)
-                                    .child(value),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .line_height(px(16.))
-                                    .text_color(theme.muted_foreground)
-                                    .child(unit),
-                            )
-                            .when_some(caption, |el, text| {
-                                el.child(
-                                    div()
-                                        .line_height(px(16.))
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if phase == "error" {
-                                            theme.destructive
-                                        } else {
-                                            color
-                                        })
-                                        .child(text),
-                                )
-                            }),
-                    )
-            })
-            .child(
-                div()
-                    .debug_selector(|| "speedtest-action".into())
-                    .h(px(38.))
-                    .items_center()
-                    .flex()
-                    .justify_center()
-                    .child(if running {
-                        stop_button(
-                            "speedtest-stop",
-                            icon_label("icons/stop-circle.svg", "Stop test"),
-                            theme,
-                            cx,
-                            |page, cx| page.stop(cx),
-                        )
-                        .min_w(px(156.))
-                        .h(px(32.))
-                        .tab_index(0)
-                        .focus_visible(|style| style.border_color(theme.ring))
-                        .px(px(22.))
-                        .into_any_element()
-                    } else {
-                        start_button(
-                            "speedtest-start",
-                            if phase == "idle" {
-                                icon_label("icons/resume.svg", "Start speed test")
-                            } else {
-                                icon_label("icons/refresh.svg", "Run test again")
-                            },
-                            theme,
-                            cx,
-                            |page, cx| page.start(cx),
-                        )
-                        .min_w(px(156.))
-                        .h(px(32.))
-                        .tab_index(0)
-                        .focus_visible(|style| style.border_color(theme.ring))
-                        .px(px(22.))
-                        .into_any_element()
-                    }),
-            )
-            .child(self.progress_bar(running, theme))
+            .gap(px(action_gap))
+            .child(dial)
+            .child(action)
     }
 
-    fn progress_bar(&self, running: bool, theme: &Palette) -> impl IntoElement {
-        let fraction = if running {
-            self.progress.progress.clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
-        let color = self.phase_color(theme);
-        div()
-            .h(px(3.))
-            .w(px(180.))
-            .rounded(px(crate::ui::PROGRESS_RADIUS))
-            .overflow_hidden()
-            .bg(theme.muted)
-            .child(
-                div()
-                    .h_full()
-                    .rounded(px(crate::ui::PROGRESS_RADIUS))
-                    .bg(color)
-                    .with_spring(
-                        "speedtest-progress-fill",
-                        SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(fraction),
-                        |el, value| {
-                            el.w(gpui::Length::Definite(gpui::DefiniteLength::Fraction(
-                                value.clamp(0.0, 1.0),
-                            )))
-                        },
-                    ),
-            )
-            .with_spring(
-                "speedtest-progress-vis",
-                SpringAnimation::new(crate::ui::SNAPPY_SPRING).to(running),
-                |el, phase| el.opacity(phase.0.clamp(0.0, 1.0)),
-            )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn metric_cell(
         &self,
         title: &'static str,
         value: String,
         unit: &'static str,
-        color: Hsla,
-        active: bool,
-        series: &[f64],
-        compact: bool,
+        value_size: f32,
         theme: &Palette,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let placeholder = value == "—";
-        let points: Vec<f64> = series.iter().copied().filter(|v| v.is_finite()).collect();
-        let sparkline = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let w = f32::from(bounds.size.width);
-                let h = f32::from(bounds.size.height);
-                if w <= 2.0 || h <= 2.0 || points.len() < 2 {
-                    return;
-                }
-                let max_val = points.iter().copied().fold(0.0f64, f64::max).max(1.0);
-                let step = w / (points.len() - 1) as f32;
-                let mut stroke = PathBuilder::stroke(px(1.75));
-                let mut poly: Vec<Point<Pixels>> = Vec::with_capacity(points.len() + 2);
-                poly.push(point(bounds.origin.x, bounds.origin.y + px(h)));
-                for (i, val) in points.iter().enumerate() {
-                    let ratio = (*val / max_val).clamp(0.0, 1.0) as f32;
-                    let x = bounds.origin.x + px(i as f32 * step);
-                    let y = bounds.origin.y + px((h - 3.0) * (1.0 - ratio) + 1.5);
-                    let pt = point(x, y);
-                    if i == 0 {
-                        stroke.move_to(pt);
-                    } else {
-                        stroke.line_to(pt);
-                    }
-                    poly.push(pt);
-                }
-                poly.push(point(bounds.origin.x + px(w), bounds.origin.y + px(h)));
-                let mut area = PathBuilder::fill();
-                area.add_polygon(&poly, true);
-                if let Ok(path) = area.build() {
-                    window.paint_path(path, color.opacity(0.14));
-                }
-                if let Ok(path) = stroke.build() {
-                    window.paint_path(path, color);
-                }
-            },
-        )
-        .w_full()
-        .h(px(if compact { 14. } else { 22. }));
+        let label_size = (value_size * 0.56).clamp(12.5, 14.);
 
         div()
+            .debug_selector(|| format!("speedtest-{title}"))
             .flex()
             .flex_col()
-            .debug_selector(|| format!("speedtest-{title}"))
-            .when(title == "Download", |el| {
-                el.rounded_l(px(crate::ui::GROUP_RADIUS - 1.))
-            })
-            .when(title == "Jitter", |el| {
-                el.rounded_r(px(crate::ui::GROUP_RADIUS - 1.))
-            })
-            .relative()
-            .when(title != "Download", |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_l_1()
-                        .border_color(theme.control_border),
-                )
-            })
-            .bg(if active {
-                theme.control_selected
-            } else {
-                theme.card
-            })
-            .px(px(8.))
-            .py(px(if compact { 4. } else { 10. }))
             .items_center()
-            .gap(px(if compact { 4. } else { 8. }))
+            .justify_center()
+            .flex_1()
             .min_w_0()
+            .when(title != "Upload", |el| {
+                el.border_l_1().border_color(theme.border)
+            })
             .child(
                 div()
-                    .text_size(px(13.))
-                    .line_height(px(18.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if active {
-                        color
-                    } else {
-                        theme.muted_foreground
-                    })
+                    .text_size(px(label_size))
+                    .line_height(px(label_size * 1.36))
+                    .text_color(theme.muted_foreground)
                     .child(title),
             )
             .child(
                 div()
                     .flex()
-                    .h(px(if compact { 26. } else { 32. }))
-                    .when(placeholder, |el| el.items_center())
-                    .when(!placeholder, |el| el.items_baseline())
-                    .gap(px(5.))
+                    .items_baseline()
+                    .justify_center()
+                    .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(if compact { 22. } else { 26. }))
-                            .line_height(px(if compact { 26. } else { 32. }))
+                            .text_size(px(value_size))
+                            .line_height(px(value_size * 1.18))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if placeholder {
                                 theme.muted_foreground
@@ -906,27 +797,23 @@ impl SpeedTestPage {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                            .text_size(px(label_size))
+                            .line_height(px(label_size * 1.36))
                             .text_color(theme.muted_foreground)
                             .child(unit),
                     ),
             )
-            .child(sparkline)
     }
 
     fn history_card(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.history.len();
-        crate::ui::card(theme)
+        crate::ui::modal_card(theme)
             .id("speedtest-history-card")
-            .border_color(theme.control_border)
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
             .w(px(760.))
             .max_w(gpui::DefiniteLength::Fraction(0.92))
             .max_h(gpui::DefiniteLength::Fraction(0.85))
-            .p(px(20.))
-            .gap(px(14.))
             .child(crate::ui::modal_header(
                 "close-speed-history",
                 "Speed test history",
@@ -963,8 +850,8 @@ impl SpeedTestPage {
                                     .justify_between()
                                     .gap(px(12.))
                                     .flex_wrap()
-                                    .px(px(6.))
-                                    .py(px(10.))
+                                    .px(px(8.))
+                                    .py(px(8.))
                                     .border_b_1()
                                     .border_color(theme.border)
                                     .child(
@@ -975,7 +862,7 @@ impl SpeedTestPage {
                                             .gap(px(2.))
                                             .child(
                                                 div()
-                                                    .text_size(px(13.))
+                                                    .text_size(px(12.))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .child(row.server.clone()),
                                             )
@@ -999,12 +886,12 @@ impl SpeedTestPage {
                                             .child(reading_text(
                                                 "Down",
                                                 format!("{} Mbps", fmt_mbps(row.download_mbps)),
-                                                theme.chart_2,
+                                                theme.accent_text,
                                             ))
                                             .child(reading_text(
                                                 "Up",
                                                 format!("{} Mbps", fmt_mbps(row.upload_mbps)),
-                                                theme.chart_3,
+                                                theme.success,
                                             ))
                                             .child(reading_text(
                                                 "Ping",
@@ -1014,7 +901,7 @@ impl SpeedTestPage {
                                             .child(reading_text(
                                                 "Jitter",
                                                 format!("{} ms", fmt_ms(row.jitter_ms)),
-                                                theme.chart_4,
+                                                theme.warning,
                                             )),
                                     )
                                     .into_any_element()
@@ -1034,6 +921,73 @@ impl SpeedTestPage {
                 )))
             })
     }
+}
+
+fn arc_point(center: Point<Pixels>, radius: f32, degrees: f32) -> Point<Pixels> {
+    let angle = degrees.to_radians();
+    center + point(px(radius * angle.cos()), px(radius * angle.sin()))
+}
+
+fn dial_gradient_color(angle: f32) -> Hsla {
+    let t = ((angle.cos() + 1.0) / 2.0).clamp(0.0, 1.0);
+    let start = gpui::rgb(0x1f80fc);
+    let end = gpui::rgb(0x5bd3ef);
+    gpui::Rgba {
+        r: start.r + (end.r - start.r) * t,
+        g: start.g + (end.g - start.g) * t,
+        b: start.b + (end.b - start.b) * t,
+        a: 1.0,
+    }
+    .into()
+}
+
+fn paint_gradient_arc(window: &mut Window, center: Point<Pixels>, radius: f32, fraction: f32) {
+    let fraction = fraction.clamp(0.0, 1.0);
+    if fraction <= 0.0 {
+        return;
+    }
+    let sweep = SWEEP_DEG * fraction;
+    let steps = ((sweep / 1.5).ceil() as usize).max(8);
+    let half = 6.0_f32;
+    let inner = radius - half;
+    let outer = radius + half;
+    let total = sweep.to_radians();
+    let start = START_DEG.to_radians();
+    let overlap = total / steps as f32 * 0.18;
+    for i in 0..steps {
+        let a0 = start + total * i as f32 / steps as f32;
+        let a1 = start + total * (i + 1) as f32 / steps as f32;
+        let mid = (a0 + a1) / 2.;
+        let color = dial_gradient_color(mid);
+        let b0 = if i == 0 { a0 } else { a0 - overlap };
+        let b1 = if i + 1 == steps { a1 } else { a1 + overlap };
+        let (c0, s0) = (b0.cos(), b0.sin());
+        let (c1, s1) = (b1.cos(), b1.sin());
+        let mut quad = PathBuilder::fill();
+        quad.move_to(center + point(px(inner * c0), px(inner * s0)));
+        quad.line_to(center + point(px(outer * c0), px(outer * s0)));
+        quad.line_to(center + point(px(outer * c1), px(outer * s1)));
+        quad.line_to(center + point(px(inner * c1), px(inner * s1)));
+        quad.close();
+        if let Ok(path) = quad.build() {
+            window.paint_path(path, color);
+        }
+    }
+    let end = start + total;
+    paint_filled_circle(
+        window,
+        center + point(px(radius * start.cos()), px(radius * start.sin())),
+        half,
+        24,
+        dial_gradient_color(start),
+    );
+    paint_filled_circle(
+        window,
+        center + point(px(radius * end.cos()), px(radius * end.sin())),
+        half,
+        24,
+        dial_gradient_color(end),
+    );
 }
 
 fn reading_text(label: &'static str, value: String, color: Hsla) -> impl IntoElement {
@@ -1059,29 +1013,77 @@ fn reading_text(label: &'static str, value: String, color: Hsla) -> impl IntoEle
 impl Render for SpeedTestPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = palette();
-        let download = self.displayed_download();
         let upload = self.displayed_upload();
         let ping = self.progress.ping_ms;
         let jitter = self.progress.jitter_ms;
         let history_open = self.history_open;
-        let phase = self.phase();
 
-        let width = f32::from(crate::shell::workspace_width(window));
+        let width = f32::from(crate::shell::workspace_width(window, cx));
         let height = f32::from(window.viewport_size().height);
-        let compact = width < 920. || height < 650.;
-        // Reserve the title bar, page insets, toolbar, two gaps,
-        // results and the controls below the dial before sizing its 270° arc.
-        let metrics_height = if compact { 76. } else { 110. };
-        let dial_space = height - 42. - 32. - 32. - 32. - metrics_height - 57.;
-        let radius = ((dial_space - 32.) / 1.72).clamp(108., 174.);
+        let tall = height >= 640.;
+        let roomy = height >= 720. && width >= 700.;
+        let field_height = if roomy { 36. } else { 34. };
+        let (
+            controls_gap,
+            meter_top_gap,
+            connection_height,
+            dial_gap,
+            action_gap,
+            action_height,
+            meter_bottom,
+            metrics_height,
+            metrics_value,
+            header_gap,
+            bottom_pad,
+            top_pad,
+        ) = if roomy {
+            (12., 12., 20., 16., 16., 36., 28., 90., 25., 4., 16., 0.)
+        } else if tall {
+            (10., 10., 18., 12., 12., 34., 14., 74., 23., 8., 16., 0.)
+        } else {
+            (8., 8., 18., 8., 8., 32., 10., 66., 21., 8., 16., 12.)
+        };
+        let header_height = if tall { 60. + header_gap } else { 0. };
+        let non_dial = top_pad
+            + header_height
+            + field_height
+            + controls_gap
+            + meter_top_gap
+            + connection_height
+            + dial_gap
+            + action_gap
+            + action_height
+            + meter_bottom
+            + metrics_height
+            + bottom_pad;
+        let radius = ((height - 52. - non_dial - 48.) / 2.).clamp(84., 126.);
+
+        let adapter_name = self
+            .adapter_picker
+            .read(cx)
+            .selected_value()
+            .and_then(|choice| choice.0.as_ref())
+            .map(adapter_label)
+            .unwrap_or_else(|| "Auto".into());
+        let server_name = self
+            .server_picker
+            .read(cx)
+            .selected_value()
+            .and_then(|server| {
+                SERVERS
+                    .iter()
+                    .find(|(candidate, _)| candidate == server)
+                    .map(|(_, label)| *label)
+            })
+            .unwrap_or("Cloudflare Edge");
+
         let controls = div()
-            .id("speedtest-sidebar-scroll")
             .debug_selector(|| "speedtest-controls".into())
             .flex()
             .items_center()
             .flex_shrink_0()
-            .gap(px(16.))
-            .h(px(32.))
+            .gap(px(12.))
+            .h(px(field_height))
             .child(
                 div()
                     .flex()
@@ -1089,14 +1091,14 @@ impl Render for SpeedTestPage {
                     .gap(px(8.))
                     .flex_1()
                     .min_w_0()
-                    .max_w(px(328.))
+                    .max_w(px(340.))
                     .child(crate::ui::status_text("Adapter", theme.muted_foreground))
                     .child(
                         div()
                             .debug_selector(|| "speedtest-adapter-picker".into())
                             .flex_1()
                             .min_w_0()
-                            .h(px(32.))
+                            .h(px(field_height))
                             .child(
                                 Select::new(&self.adapter_picker)
                                     .id("test-adapter")
@@ -1108,9 +1110,9 @@ impl Render for SpeedTestPage {
                                     .disabled(self.running())
                                     .menu_width(px(360.))
                                     .bg(theme.muted)
-                                    .border_color(theme.control_border)
+                                    .border_color(theme.border)
                                     .rounded(px(crate::ui::CONTROL_RADIUS))
-                                    .h(px(32.))
+                                    .h(px(field_height))
                                     .w_full(),
                             ),
                     ),
@@ -1125,8 +1127,8 @@ impl Render for SpeedTestPage {
                     .child(
                         div()
                             .debug_selector(|| "speedtest-server-picker".into())
-                            .w(px(228.))
-                            .h(px(32.))
+                            .w(px(216.))
+                            .h(px(field_height))
                             .child(
                                 Select::new(&self.server_picker)
                                     .id("test-server")
@@ -1137,9 +1139,9 @@ impl Render for SpeedTestPage {
                                     .accessibility_label("Test server")
                                     .disabled(self.running())
                                     .bg(theme.muted)
-                                    .border_color(theme.control_border)
+                                    .border_color(theme.border)
                                     .rounded(px(crate::ui::CONTROL_RADIUS))
-                                    .h(px(32.))
+                                    .h(px(field_height))
                                     .w_full(),
                             ),
                     ),
@@ -1147,7 +1149,7 @@ impl Render for SpeedTestPage {
             .child(
                 window_action_button(
                     "toggle-speed-history",
-                    icon_label("icons/clock.svg", "History"),
+                    icon_label("visuals/history.svg", "History"),
                     false,
                     theme,
                     cx,
@@ -1161,73 +1163,63 @@ impl Render for SpeedTestPage {
                 )
                 .debug_selector(|| "speedtest-history".into())
                 .ml_auto()
-                .tab_index(0)
-                .focus_visible(|style| style.border_color(theme.ring))
-                .h(px(32.)),
+                .h(px(field_height))
+                .tab_index(0),
             );
+
+        let header = crate::ui::page_header_row(
+            "Speed Test",
+            "",
+            window_action_button(
+                "speedtest-networks",
+                icon_label("icons/networks.svg", "Networks"),
+                false,
+                theme,
+                cx,
+                |_page, window, cx| {
+                    window.dispatch_action(Box::new(crate::shell::NavigateNetworks), cx);
+                },
+            )
+            .debug_selector(|| "speedtest-networks".into()),
+            theme,
+        );
 
         let metrics_bar = crate::ui::group_frame(theme)
             .debug_selector(|| "speedtest-metrics".into())
-            .grid()
-            .grid_cols(4)
-            .gap(px(0.))
+            .flex()
+            .flex_row()
+            .items_center()
             .w_full()
             .flex_shrink_0()
-            .child(self.metric_cell(
-                "Download",
-                fmt_mbps(download),
-                "Mbps",
-                theme.chart_2,
-                phase == "download",
-                &self.download_series,
-                compact,
-                theme,
-            ))
-            .child(self.metric_cell(
-                "Upload",
-                fmt_mbps(upload),
-                "Mbps",
-                theme.chart_3,
-                phase == "upload",
-                &self.upload_series,
-                compact,
-                theme,
-            ))
-            .child(self.metric_cell(
-                "Ping",
-                fmt_ms(ping),
-                "ms",
-                theme.chart_1,
-                phase == "ping",
-                &self.ping_series,
-                compact,
-                theme,
-            ))
-            .child(self.metric_cell(
-                "Jitter",
-                fmt_ms(jitter),
-                "ms",
-                theme.chart_4,
-                phase == "ping",
-                &self.jitter_series,
-                compact,
-                theme,
-            ));
+            .h(px(metrics_height))
+            .child(self.metric_cell("Upload", fmt_mbps(upload), "Mbps", metrics_value, theme))
+            .child(self.metric_cell("Ping", fmt_ms(ping), "ms", metrics_value, theme))
+            .child(self.metric_cell("Jitter", fmt_ms(jitter), "ms", metrics_value, theme));
 
-        let main_stage = page_frame("speedtest-scroll", theme)
-            .p(px(0.))
+        let gauge = self.gauge(radius, action_gap, action_height, theme, cx);
+        let connection = self.connection_line(&adapter_name, server_name, theme, connection_height);
+
+        let frame = page_frame("speedtest-scroll", theme)
+            .size_full()
+            .bg(theme.background)
+            .p(px(16.))
+            .pt(px(top_pad))
+            .px(crate::ui::page_inset(window, cx))
+            .pb(px(bottom_pad))
             .gap(px(0.))
-            .items_center()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .flex_grow(1.)
-                    .flex_shrink_0()
-                    .child(self.gauge(radius, theme, cx)),
-            );
+            .text_color(theme.foreground)
+            .text_size(px(12.))
+            .tab_group()
+            .when(tall, |el| el.child(header).child(div().h(px(header_gap))))
+            .child(controls)
+            .child(div().h(px(controls_gap + meter_top_gap)))
+            .child(connection)
+            .child(div().h(px(dial_gap)))
+            .child(gauge)
+            .child(div().h(px(meter_bottom)))
+            .child(metrics_bar);
+
+        let scroll = crate::ui::with_scrollbar(frame, window, cx);
 
         div()
             .relative()
@@ -1235,14 +1227,10 @@ impl Render for SpeedTestPage {
             .flex()
             .flex_col()
             .tab_group()
-            .p(px(16.))
-            .gap(px(16.))
             .bg(theme.background)
             .text_color(theme.foreground)
-            .text_size(px(13.))
-            .child(controls)
-            .child(main_stage)
-            .child(metrics_bar)
+            .text_size(px(12.))
+            .child(scroll)
             .when(history_open, |el| {
                 el.child(crate::ui::fade_in_modal(
                     "fade-speedtest-history",
@@ -1325,38 +1313,31 @@ mod tests {
                 assert!(adapter.right() < server.left() && server.right() < history.left());
                 assert!(history.right() <= px(width - 23.) && history.bottom() < dial.top());
                 assert!(
-                    dial.bottom() < action.top() && action.size.height >= px(37.),
+                    dial.bottom() < action.top() && action.size.height >= px(28.),
                     "{dial:?}, {action:?}"
                 );
                 assert!(action.bottom() < metrics.top(), "{action:?}, {metrics:?}");
                 assert!(metrics.bottom() <= px(height - 23.), "{metrics:?}");
                 let quads = cx.update(|window, _| window.painted_quads());
                 let mut previous_right: Option<Pixels> = None;
-                for selector in [
-                    "speedtest-Download",
-                    "speedtest-Upload",
-                    "speedtest-Ping",
-                    "speedtest-Jitter",
-                ] {
+                for selector in ["speedtest-Upload", "speedtest-Ping", "speedtest-Jitter"] {
                     let cell = cx.debug_bounds(selector).unwrap();
                     assert!(
-                        cell.size.width >= px(150.) && cell.size.height >= px(64.),
+                        cell.size.width >= px(150.) && cell.size.height >= px(40.),
                         "{cell:?}"
                     );
                     assert!(cell.left() >= metrics.left() && cell.right() <= metrics.right());
                     if let Some(right) = previous_right {
                         assert!((cell.left() - right).abs() < px(0.01));
                         assert!(
-                            quads
-                                .iter()
-                                .any(|q| q.background == palette().control_border.into()
-                                    && (q.content_mask.bounds.left().0
-                                        - f32::from(cell.left()) * scale)
-                                        .abs()
-                                        < 1.
-                                    && q.content_mask.bounds.size.width.0 == scale.round()
-                                    && q.content_mask.bounds.size.height.0
-                                        >= f32::from(cell.size.height) * scale - 1.),
+                            quads.iter().any(|q| q.background == palette().border.into()
+                                && (q.content_mask.bounds.left().0
+                                    - f32::from(cell.left()) * scale)
+                                    .abs()
+                                    < 1.
+                                && q.content_mask.bounds.size.width.0 == scale.round()
+                                && q.content_mask.bounds.size.height.0
+                                    >= f32::from(cell.size.height) * scale - 1.),
                             "missing divider at {selector} at scale {scale}"
                         );
                     }

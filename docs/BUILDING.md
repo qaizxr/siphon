@@ -103,20 +103,22 @@ src/                     Application and library sources
   platform.rs            Native dialogs, single-instance CLI/IPC forwarding, startup, open-in-explorer
 
   main.rs                Entry point, CLI launch args, and window setup
-  shell.rs               Integrated title bar, floating tabs, routing, keyboard shortcuts
+  shell.rs               Custom caption, sidebar, routing, keyboard shortcuts
   backend.rs             Shared download/torrent/LAN handles
   downloads_page.rs      Downloads and torrents
-  downloads_page/        Dialogs, commands, rows and completion tracking
+  downloads_page/        Link toolbar, dialogs, queue commands, rows and completion tracking
   transfer_page.rs       Nearby devices, pairing, offers, transfers, text
   share_page.rs          Local HTTP share and QR code
   networks_page.rs       Adapters, live throughput, enable/disable
   speedtest_page.rs      Speed gauge, readings, history
   library_page.rs        History records with stats, filters, search
   settings_page.rs       Preferences, pairing, media tools, diagnostics
-  theme.rs               Neutral dark design tokens and GPUI component theme mapping
+  theme.rs               Light and dark palettes and GPUI component theme mapping
   ui.rs                  Shared building blocks and formatters
+  ui/                    Layered desktop illustrations and live charts
 assets/icons/            Bundled solid Fluent SVG icons and Siphon brand mark
-assets/fonts/            Bundled DM Sans font faces and OFL license
+assets/visuals/          Line icons and layered SVG artwork
+assets/fonts/            Bundled Inter font faces and OFL license
 assets/share/            Embedded browser templates and CSS
 tests/                   Windows integration regression suite (recovery, sharing, native frame)
 ```

@@ -235,13 +235,12 @@ pub(super) async fn handle_http(
         return send_simple(&mut write_half, "404 Not Found", "text/plain", b"Not found").await;
     }
 
-    let (token, files, file_identities, allow_upload, upload_dir) = {
+    let (token, files, file_identities, upload_dir) = {
         let guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         (
             guard.token.clone(),
             guard.files.clone(),
             guard.file_identities.clone(),
-            guard.allow_upload,
             effective_upload_dir(&guard.upload_dir),
         )
     };
@@ -283,7 +282,7 @@ pub(super) async fn handle_http(
     };
 
     if matches!(method, "GET" | "HEAD") && sub_path.is_empty() {
-        let html = render_page(&token, &files, allow_upload);
+        let html = render_page(&token, &files);
         if method == "HEAD" {
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
@@ -324,7 +323,6 @@ pub(super) async fn handle_http(
             state,
             client_ip,
             token,
-            allow_upload,
             content_length,
             expect_continue,
             reader,

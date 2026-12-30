@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56">
+  <defs>
+    <linearGradient id="sunset" x1=".25" y1="0" x2=".5" y2="1"><stop offset="0" stop-color="#ff8382"/><stop offset="0.5" stop-color="#ffd88f"/><stop offset="1" stop-color="#f67c59"/></linearGradient>
+    <linearGradient id="lake" x1=".25" y1="0" x2=".5" y2="1"><stop offset="0" stop-color="#ffb478"/><stop offset="1" stop-color="#627094"/></linearGradient>
+  </defs>
+  <rect x="2" y="6" width="52" height="44" rx="7" fill="white" stroke="#a8b6c6" stroke-opacity=".4"/>
+    <rect x="5" y="9" width="46" height="38" rx="5" fill="url(#sunset)"/><circle cx="36" cy="23" r="6" fill="#fff2aa"/>
+    <path d="M5 33 16 22l14 14 8-4 13-4v13H5" fill="#a05e6b"/>
+    <path d="M5 32q14-3 24 3l22-11v18q0 5-5 5H10q-5 0-5-5Z" fill="#374661"/>
+    <path d="M5 38q20 0 26-2t20-2v8q0 5-5 5H10q-5 0-5-5Z" fill="url(#lake)"/>
+</svg>

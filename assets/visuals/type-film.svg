@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56">
+  <defs>
+    <linearGradient id="sky" x1=".25" y1="0" x2=".5" y2="1"><stop offset="0" stop-color="#538ce9"/><stop offset="0.5" stop-color="#c6e1ff"/><stop offset="1" stop-color="#ffa084"/></linearGradient>
+    <linearGradient id="sea" x1=".25" y1="0" x2=".5" y2="1"><stop offset="0" stop-color="#55d5e8"/><stop offset="1" stop-color="#1655b2"/></linearGradient>
+  </defs>
+  <rect x="1" y="7" width="54" height="42" rx="8" fill="url(#sky)"/>
+    <circle cx="40" cy="18" r="5" fill="#FFF7CC"/>
+    <path fill="#8299dc" d="m1 33 9-8 5 2 6-9 3 3 4-3 10 12 6-3 11 7v7H1"/>
+    <path fill="#f4f3ff" d="m15 27 6-9 3 3 4-3 9 11-8-5-2 3-6-4-2 4-2-1Z"/>
+    <path fill="#3b52a4" d="M1 27q9 1 16 7l6 3 17-6 15-7v18H1"/>
+    <path fill="url(#sea)" d="M1 36q25 2 54-1v6a8 8 0 0 1-8 8H9a8 8 0 0 1-8-8Z"/>
+    <circle cx="28" cy="28" r="11" fill="#12234b" opacity=".56"/><path fill="white" d="M25 23q0-1.3 1.2-.6l7.3 4.7q1.3.9 0 1.8l-7.3 4.7Q25 34.3 25 33Z"/>
+</svg>

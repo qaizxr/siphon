@@ -170,9 +170,8 @@ async fn wait_pending(state: &ShareState, name: &str, size: u64) -> PendingShare
 async fn share_start_stop_rotates_tokens_and_resets_bad_token_budget() {
     let _server = SERVER.lock().await;
     let state = ShareState::default();
-    let started = state.start(Some(false)).await.expect("start share server");
+    let started = state.start().await.expect("start share server");
     assert!(started.running);
-    assert!(!started.allow_upload);
     assert_ne!(started.port, 0);
     let first_port = started.port;
     let first_url = started.url.clone().expect("running share exposes a URL");
@@ -186,8 +185,8 @@ async fn share_start_stop_rotates_tokens_and_resets_bad_token_budget() {
     let html = assert_status(&page, 200);
     assert!(html.contains("No files shared yet"));
     assert!(
-        !html.contains("/request-upload"),
-        "upload form must be hidden when uploads are disabled"
+        html.contains("/request-upload"),
+        "upload approval form is always offered"
     );
 
     // Browser background probes must return 404 without spending the
@@ -229,12 +228,8 @@ async fn share_start_stop_rotates_tokens_and_resets_bad_token_budget() {
     assert!(state.status().urls.is_empty());
     wait_port_closed(first_port).await;
 
-    let restarted = state
-        .start(Some(false))
-        .await
-        .expect("restart share server");
+    let restarted = state.start().await.expect("restart share server");
     assert!(restarted.running);
-    assert!(!restarted.allow_upload);
     let second_url = restarted.url.clone().expect("restarted server has a URL");
     let second_token = token_from_url(&second_url).to_string();
     assert_ne!(
@@ -337,7 +332,7 @@ async fn share_downloads_ranges_head_and_eof_only_counting() {
         assert!(file.id.chars().all(|ch| ch.is_ascii_hexdigit()));
     }
 
-    let started = state.start(Some(false)).await.expect("start share server");
+    let started = state.start().await.expect("start share server");
     let port = started.port;
     let token = token_from_url(started.url.as_deref().unwrap()).to_string();
 
@@ -583,7 +578,7 @@ async fn share_upload_approval_protocol_rejects_mismatches_and_cleans_incomplete
         .expect("configure temp upload folder");
     assert_eq!(state.status().upload_dir, upload_dir.to_string_lossy());
 
-    let started = state.start(Some(true)).await.expect("start share server");
+    let started = state.start().await.expect("start share server");
     let port = started.port;
     let token = token_from_url(started.url.as_deref().unwrap()).to_string();
     let base = format!("/s/{token}");
@@ -849,30 +844,8 @@ async fn share_upload_approval_protocol_rejects_mismatches_and_cleans_incomplete
     .await;
     assert_eq!(assert_status(&reused_approval, 403), "Upload not approved");
 
-    // Disabling uploads while a request is pending resolves it denied and
-    // clears any existing approval.
-    let pending_body = br#"{"name":"cancelled.txt","size":2}"#;
-    let (pending_writer, pending_reader) = open_exchange(
-        port,
-        request(
-            "POST",
-            &format!("{base}/request-upload"),
-            &[("Content-Length", &pending_body.len().to_string())],
-            pending_body,
-        ),
-    )
-    .await;
-    let _pending = wait_pending(&state, "cancelled.txt", 2).await;
-    let disabled = state.set_allow_upload(false);
-    assert!(!disabled.allow_upload);
-    assert!(disabled.pending_uploads.is_empty());
-    let denied = pending_reader.await.unwrap();
-    assert_eq!(assert_status(&denied, 403), r#"{"approved":false}"#);
-    drop(pending_writer);
-
-    // Register a fresh approval, disable uploads, re-enable, and confirm the
-    // old approval did not survive.
-    state.set_allow_upload(true);
+    // An approved upload is bound to its server generation: stopping and
+    // restarting must clear approvals issued by the previous generation.
     let approval_body = br#"{"name":"cleared.txt","size":2}"#;
     let (approval_writer, approval_reader) = open_exchange(
         port,
@@ -885,43 +858,21 @@ async fn share_upload_approval_protocol_rejects_mismatches_and_cleans_incomplete
     )
     .await;
     let pending = wait_pending(&state, "cleared.txt", 2).await;
-    state.decide_upload(&pending.id, true);
-    let approved = approval_reader.await.unwrap();
-    assert_status(&approved, 200);
+    let approved = state.decide_upload(&pending.id, true);
+    assert!(approved.pending_uploads.is_empty());
+    let approval_response = approval_reader.await.unwrap();
+    assert_status(&approval_response, 200);
     drop(approval_writer);
 
-    state.set_allow_upload(false);
-    let disabled_response = raw_http_request(
-        port,
-        &request("POST", &upload_path, &[("Content-Length", "2")], b"hi"),
-    )
-    .await;
-    assert_eq!(
-        assert_status(&disabled_response, 403),
-        "Uploads are disabled"
-    );
-    let disabled_request_body = br#"{"size":2}"#;
-    let disabled_request = raw_http_request(
-        port,
-        &request(
-            "POST",
-            &format!("{base}/request-upload"),
-            &[("Content-Length", &disabled_request_body.len().to_string())],
-            disabled_request_body,
-        ),
-    )
-    .await;
-    assert_eq!(
-        assert_status(&disabled_request, 403),
-        r#"{"approved":false}"#
-    );
-
-    state.set_allow_upload(true);
+    state.stop();
+    wait_port_closed(port).await;
+    let restarted = state.start().await.expect("restart share server");
+    let restarted_token = token_from_url(restarted.url.as_deref().unwrap()).to_string();
     let cleared_approval = raw_http_request(
-        port,
+        restarted.port,
         &request(
             "POST",
-            &upload_path,
+            &format!("/s/{restarted_token}/upload"),
             &[
                 ("X-Approval", &pending.id),
                 ("X-Filename", "cleared.txt"),
@@ -937,5 +888,5 @@ async fn share_upload_approval_protocol_rejects_mismatches_and_cleans_incomplete
     assert_eq!(state.status().upload_count, 0);
     assert_eq!(fs::read_dir(&upload_dir).unwrap().count(), 0);
     state.stop();
-    wait_port_closed(port).await;
+    wait_port_closed(restarted.port).await;
 }

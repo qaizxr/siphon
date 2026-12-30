@@ -123,7 +123,7 @@ async fn stop_cancels_active_download_and_isolates_restart() {
     std::fs::write(&file_path, vec![0x5a; size]).expect("write shared file");
 
     let state = ShareState::default();
-    state.start(Some(true)).await.expect("start share server");
+    state.start().await.expect("start share server");
     state
         .add_files(vec![file_path.to_string_lossy().to_string()])
         .expect("add shared file");
@@ -151,7 +151,7 @@ async fn stop_cancels_active_download_and_isolates_restart() {
     // the server is stopped and a new generation is started.
     state.stop();
     assert!(!state.status().running);
-    let restarted = state.start(Some(true)).await.expect("restart share server");
+    let restarted = state.start().await.expect("restart share server");
     assert!(restarted.running);
     assert_ne!(token(&restarted), first_token);
 
@@ -199,7 +199,7 @@ async fn stop_cancels_active_upload_and_cleans_partial_file() {
     state
         .set_upload_dir(uploads.path().to_string_lossy().to_string())
         .expect("set upload dir");
-    let status = state.start(Some(true)).await.expect("start share server");
+    let status = state.start().await.expect("start share server");
     let payload_len = 256 * 1024usize;
     let approval = approve_upload(&state, &status, "partial.bin", payload_len as u64).await;
 
@@ -246,7 +246,7 @@ async fn stop_cancels_active_upload_and_cleans_partial_file() {
 async fn stop_cancels_approval_wait_before_restart() {
     let _guard = TEST_LOCK.lock().await;
     let state = ShareState::default();
-    let status = state.start(Some(true)).await.expect("start share server");
+    let status = state.start().await.expect("start share server");
     let first_token = token(&status);
     let body = serde_json::json!({ "name": "delayed.bin", "size": 1024 }).to_string();
 
@@ -265,7 +265,7 @@ async fn stop_cancels_approval_wait_before_restart() {
 
     // Stop and restart while the old handler is waiting for its request body.
     state.stop();
-    let restarted = state.start(Some(true)).await.expect("restart share server");
+    let restarted = state.start().await.expect("restart share server");
     assert_ne!(token(&restarted), first_token);
 
     let _ = client.write_all(body.as_bytes()).await;

@@ -18,8 +18,8 @@ use siphon_core::prefs::{self, ConflictPolicy};
 
 use crate::theme::{Palette, palette};
 use crate::ui::{
-    action_button, empty_state, format_bytes, format_speed, icon_label, muted, page_frame,
-    row_icon, section_heading, status_text, subscribe_events, window_action_button,
+    action_button, format_bytes, format_speed, icon_label, muted, page_frame, row_icon,
+    section_heading, status_text, subscribe_events, window_action_button,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,15 +66,6 @@ fn kind_label(kind: &str) -> &'static str {
         "mobile" => "Mobile",
         "thunderbolt" => "Thunderbolt",
         _ => "Ethernet",
-    }
-}
-
-fn kind_icon(kind: &str) -> &'static str {
-    match kind {
-        "wifi" => "icons/wifi.svg",
-        "mobile" => "icons/mobile.svg",
-        "thunderbolt" => "icons/thunderbolt.svg",
-        _ => "icons/ethernet.svg",
     }
 }
 
@@ -344,86 +335,145 @@ impl TransferPage {
 }
 mod views;
 
-fn section(theme: &Palette) -> gpui::Div {
+fn panel(theme: &Palette) -> gpui::Div {
     crate::ui::group_frame(theme)
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .p(px(10.))
-        .gap(px(8.))
+        .min_w_0()
+        .px(px(20.))
+        .overflow_hidden()
+}
+
+fn section_title_row(title: &'static str, hint: Option<String>, theme: &Palette) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .min_w(px(0.))
+        .gap(px(10.))
+        .child(section_heading(title, None, theme))
+        .child(div().flex_1())
+        .when_some(hint, |el, hint| {
+            el.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .child(hint),
+            )
+        })
 }
 
 impl TransferPage {
-    fn connection_bar(
+    fn device_button(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("transfer-device")
+            .tab_index(0)
+            .cursor_pointer()
+            .role(gpui::Role::Button)
+            .aria_label(format!("Device settings for {}", self.device_name))
+            .debug_selector(|| "transfer-device".into())
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(7.))
+            .h(px(36.))
+            .max_w(px(240.))
+            .px(px(14.))
+            .rounded(px(crate::ui::CONTROL_RADIUS))
+            .border_1()
+            .border_color(theme.control_border)
+            .bg(theme.card)
+            .shadow(crate::ui::emboss_shadow(theme))
+            .text_size(px(14.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.foreground)
+            .hover(|style| style.bg(theme.muted))
+            .focus_visible(|style| style.border_color(theme.ring))
+            .on_click(cx.listener(|_, _, window, cx| {
+                window.dispatch_action(Box::new(crate::shell::NavigateSettings), cx);
+            }))
+            .child(row_icon("visuals/controls.svg", theme).size(px(16.)))
+            .child(div().min_w_0().truncate().child(self.device_name.clone()))
+    }
+
+    fn connection_strip(
         &self,
-        scanning: bool,
+        compact: bool,
+        narrow: bool,
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        crate::ui::segment_strip(theme)
+            .id("transfer-connections")
+            .debug_selector(|| "transfer-connections".into())
+            .role(gpui::Role::TabList)
+            .aria_label("Connection")
+            .children(CONNECTIONS.into_iter().map(|(option, label, icon)| {
+                let selected = self.connection == option;
+                crate::ui::segment(
+                    SharedString::from(format!("connection-{label}")),
+                    selected,
+                    theme,
+                )
+                .debug_selector(move || label.to_owned())
+                .role(gpui::Role::Tab)
+                .aria_label(label)
+                .aria_selected(selected)
+                .px(px(if compact {
+                    8.
+                } else if narrow {
+                    6.
+                } else {
+                    13.
+                }))
+                .tab_index(0)
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.select_connection(option, cx);
+                }))
+                .child(
+                    row_icon(icon, theme)
+                        .size(px(14.))
+                        .when(selected, |el| el.text_color(theme.accent_text)),
+                )
+                .when(!compact, |el| el.child(crate::ui::label(label)))
+            }))
+    }
+
+    fn connection_bar(
+        &self,
+        window: &Window,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let narrow = crate::shell::workspace_width(window, cx) < px(660.);
         div()
             .flex()
             .flex_shrink_0()
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(px(12.))
             .child(
                 div()
                     .debug_selector(|| "local-device".into())
                     .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(152.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(7.))
+                    .h(px(35.))
+                    .child(row_icon("visuals/networks.svg", theme).size(px(15.)))
                     .child(
                         div()
-                            .truncate()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
-                            .child(self.device_name.clone()),
-                    )
-                    .child(status_text(
-                        if scanning {
-                            "Visible on LAN"
-                        } else {
-                            "Offline"
-                        },
-                        if scanning {
-                            theme.success
-                        } else {
-                            theme.warning
-                        },
-                    )),
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground)
+                            .child("Connection"),
+                    ),
             )
-            .child(
-                crate::ui::segment_strip(theme)
-                    .id("transfer-connections")
-                    .debug_selector(|| "transfer-connections".into())
-                    .role(gpui::Role::TabList)
-                    .aria_label("Connection")
-                    .children(CONNECTIONS.into_iter().map(|(option, label, icon)| {
-                        let selected = self.connection == option;
-                        crate::ui::segment(
-                            SharedString::from(format!("connection-{label}")),
-                            selected,
-                            theme,
-                        )
-                        .debug_selector(move || label.to_owned())
-                        .role(gpui::Role::Tab)
-                        .aria_label(label)
-                        .aria_selected(selected)
-                        .tab_index(0)
-                        .focus_visible(|style| style.border_1().border_color(theme.ring))
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            page.select_connection(option, cx);
-                        }))
-                        .child(
-                            row_icon(icon, theme)
-                                .size(px(14.))
-                                .when(selected, |el| el.text_color(theme.accent_text)),
-                        )
-                        .child(crate::ui::label(label))
-                    })),
-            )
+            .child(self.connection_strip(false, narrow, theme, cx))
     }
 
     fn select_connection(&mut self, option: Connection, cx: &mut Context<Self>) {
@@ -439,7 +489,12 @@ impl TransferPage {
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        section(theme)
+        div()
+            .debug_selector(|| "send-text-row".into())
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .py(px(12.))
             .child(section_heading(
                 "Send text",
                 Some(format!("to {}", target.name)),
@@ -448,10 +503,11 @@ impl TransferPage {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(8.))
                     .child(crate::ui::text_input(
-                        Input::new(&self.text).flex_1().min_w_0(),
+                        Input::new(&self.text).flex_1().min_w(px(160.)),
                         theme,
                     ))
                     .child(
@@ -501,9 +557,7 @@ impl TransferPage {
             .flex()
             .items_start()
             .gap(px(8.))
-            .py(px(4.))
-            .border_t_1()
-            .border_color(theme.border)
+            .py(px(12.))
             .child(
                 div()
                     .flex()
@@ -527,7 +581,7 @@ impl TransferPage {
                                 theme.muted_foreground,
                             )),
                     )
-                    .child(div().text_size(px(14.)).child(text.clone())),
+                    .child(div().text_size(px(12.)).child(text.clone())),
             )
             .child(if copied {
                 crate::ui::start_button(
@@ -541,7 +595,7 @@ impl TransferPage {
                         cx.notify();
                     },
                 )
-                .min_w(px(84.))
+                .min_w(px(108.))
                 .into_any_element()
             } else {
                 action_button(
@@ -556,7 +610,7 @@ impl TransferPage {
                         cx.notify();
                     },
                 )
-                .min_w(px(84.))
+                .min_w(px(108.))
                 .into_any_element()
             })
             .into_any_element()
@@ -564,7 +618,7 @@ impl TransferPage {
 }
 
 impl Render for TransferPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = palette();
         let peers = self.matching_peers();
         let (recent, active): (Vec<_>, Vec<_>) = self
@@ -593,64 +647,126 @@ impl Render for TransferPage {
             self.text_target.clone()
         };
 
+        let tall = window.viewport_size().height >= px(640.);
+        let workspace = crate::shell::workspace_width(window, cx);
+        let inline_connections = tall && workspace >= px(860.);
+        let status_color = if scanning {
+            theme.success
+        } else {
+            theme.warning
+        };
         page_frame("transfer-scroll", theme)
             .size_full()
             .bg(theme.background)
             .p(px(16.))
-            .gap(px(16.))
-            .child(self.connection_bar(scanning, theme, cx))
+            .pt(px(0.))
+            .px(crate::ui::page_inset(window, cx))
+            .gap(px(if window.viewport_size().height < px(500.) {
+                8.
+            } else {
+                24.
+            }))
+            .when(tall, |el| {
+                el.child(crate::ui::page_header_row(
+                    "Transfer",
+                    "",
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .gap(px(10.))
+                        .when(inline_connections, |el| {
+                            el.debug_selector(|| "local-device".into())
+                                .child(self.connection_strip(true, false, theme, cx))
+                        })
+                        .child(crate::ui::connected_status(
+                            if scanning {
+                                "Visible on LAN"
+                            } else {
+                                "Offline"
+                            },
+                            status_color,
+                            theme,
+                        ))
+                        .child(self.device_button(theme, cx)),
+                    theme,
+                ))
+            })
+            .when(!inline_connections, |el| {
+                el.child(self.connection_bar(window, theme, cx))
+            })
             .when_some(self.error.clone(), |el, error| {
                 el.child(crate::ui::error_line(error, theme))
             })
             .when(!self.pairs.is_empty(), |el| {
                 el.child(
-                    section(theme)
-                        .child(section_heading(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(8.))
+                        .child(section_title_row(
                             "Pairing",
                             Some("Check that the codes match on both devices.".into()),
                             theme,
                         ))
-                        .children(
-                            self.pairs
-                                .iter()
-                                .map(|pair| self.pairing_row(pair, theme, cx)),
-                        ),
+                        .child(panel(theme).children(self.pairs.iter().enumerate().map(
+                            |(index, pair)| {
+                                div()
+                                    .when(index > 0, |el| {
+                                        el.border_t_1().border_color(theme.border)
+                                    })
+                                    .child(self.pairing_row(pair, theme, cx))
+                            },
+                        ))),
                 )
             })
             .when(!self.offers.is_empty(), |el| {
                 el.child(
-                    section(theme)
-                        .child(section_heading("Incoming offers", None, theme))
-                        .children(
-                            self.offers
-                                .iter()
-                                .map(|offer| self.offer_row(offer, theme, cx)),
-                        ),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(8.))
+                        .child(section_title_row("Incoming offers", None, theme))
+                        .child(panel(theme).children(self.offers.iter().enumerate().map(
+                            |(index, offer)| {
+                                div()
+                                    .when(index > 0, |el| {
+                                        el.border_t_1().border_color(theme.border)
+                                    })
+                                    .child(self.offer_row(offer, theme, cx))
+                            },
+                        ))),
                 )
             })
             .when(!active.is_empty(), |el| {
                 el.child(
-                    section(theme)
-                        .child(section_heading(
-                            "Active transfers",
-                            Some(active.len().to_string()),
-                            theme,
-                        ))
-                        .children(
-                            active
-                                .into_iter()
-                                .map(|item| self.transfer_row(item, theme, cx)),
-                        ),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(12.))
+                        .child(section_title_row("Sending", None, theme))
+                        .child(panel(theme).children(active.into_iter().enumerate().map(
+                            |(index, item)| {
+                                div()
+                                    .when(index > 0, |el| {
+                                        el.border_t_1().border_color(theme.border)
+                                    })
+                                    .child(self.transfer_row(item, theme, cx))
+                            },
+                        ))),
                 )
             })
             .when_some(orphan_target, |el, target| {
-                el.child(self.composer(&target, theme, cx))
+                el.child(panel(theme).child(self.composer(&target, theme, cx)))
             })
             .when(peer_elements.is_empty(), |el| {
                 let (title, hint) = if scanning {
                     (
                         "Looking for nearby devices…",
-                        "Open Siphon on another computer on this network.",
+                        "Open Siphon on another computer on the same network.",
                     )
                 } else {
                     (
@@ -658,32 +774,101 @@ impl Render for TransferPage {
                         "Connect to the selected network or choose Auto.",
                     )
                 };
-                el.child(empty_state(title, hint, theme).flex_shrink_0())
+                let compact = window.viewport_size().height < px(640.);
+                let vacant = self.transfers.is_empty()
+                    && self.pairs.is_empty()
+                    && self.offers.is_empty()
+                    && self.snippets.is_empty()
+                    && self.text_target.is_none();
+                if !vacant {
+                    return el.child(crate::ui::empty_state(title, hint, theme).flex_shrink_0());
+                }
+                el.child(
+                    crate::ui::welcome(
+                        crate::ui::art::Scene::Discovery { scanning },
+                        compact,
+                        title,
+                        hint,
+                        theme,
+                    )
+                    .child(
+                        window_action_button(
+                            "discovery-action",
+                            icon_label(
+                                if scanning {
+                                    "visuals/share.svg"
+                                } else {
+                                    "visuals/networks.svg"
+                                },
+                                if scanning {
+                                    "Share via browser"
+                                } else {
+                                    "Check networks"
+                                },
+                            ),
+                            false,
+                            theme,
+                            cx,
+                            move |_, window, cx| {
+                                if scanning {
+                                    window
+                                        .dispatch_action(Box::new(crate::shell::NavigateShare), cx);
+                                } else {
+                                    window.dispatch_action(
+                                        Box::new(crate::shell::NavigateNetworks),
+                                        cx,
+                                    );
+                                }
+                            },
+                        )
+                        .mt(px(10.))
+                        .debug_selector(|| "discovery-action".into()),
+                    ),
+                )
             })
             .when(!peer_elements.is_empty(), |el| {
                 el.child(
-                    section(theme)
-                        .child(section_heading(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(12.))
+                        .child(section_title_row(
                             "Nearby devices",
-                            Some("Drop files or folders on a device to send.".into()),
+                            Some("Drop files on a device to send".into()),
                             theme,
                         ))
-                        .children(peer_elements),
+                        .child(
+                            panel(theme).children(peer_elements.into_iter().enumerate().map(
+                                |(index, row)| {
+                                    div()
+                                        .when(index > 0, |el| {
+                                            el.border_t_1().border_color(theme.border)
+                                        })
+                                        .child(row)
+                                },
+                            )),
+                        ),
                 )
             })
             .when(!recent.is_empty(), |el| {
                 el.child(
-                    section(theme)
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(8.))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .justify_between()
+                                .gap(px(8.))
                                 .child(section_heading(
                                     "Recent transfers",
                                     Some(recent.len().to_string()),
                                     theme,
                                 ))
+                                .child(div().flex_1())
                                 .child(crate::ui::ghost_danger_button(
                                     "clear-finished",
                                     icon_label("icons/delete.svg", "Clear finished"),
@@ -696,26 +881,35 @@ impl Render for TransferPage {
                                     },
                                 )),
                         )
-                        .children(
-                            recent
-                                .into_iter()
-                                .map(|item| self.transfer_row(item, theme, cx)),
-                        ),
+                        .child(panel(theme).children(recent.into_iter().enumerate().map(
+                            |(index, item)| {
+                                div()
+                                    .when(index > 0, |el| {
+                                        el.border_t_1().border_color(theme.border)
+                                    })
+                                    .child(self.transfer_row(item, theme, cx))
+                            },
+                        ))),
                 )
             })
             .when(!self.snippets.is_empty(), |el| {
                 el.child(
-                    section(theme)
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(8.))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .justify_between()
+                                .gap(px(8.))
                                 .child(section_heading(
                                     "Received text",
                                     Some(self.snippets.len().to_string()),
                                     theme,
                                 ))
+                                .child(div().flex_1())
                                 .child(crate::ui::ghost_danger_button(
                                     "clear-snippets",
                                     icon_label("icons/delete.svg", "Clear"),
@@ -728,13 +922,18 @@ impl Render for TransferPage {
                                     },
                                 )),
                         )
-                        .children(
-                            self.snippets
-                                .iter()
-                                .map(|snippet| self.snippet_row(snippet, theme, cx)),
-                        ),
+                        .child(panel(theme).children(self.snippets.iter().enumerate().map(
+                            |(index, snippet)| {
+                                div()
+                                    .when(index > 0, |el| {
+                                        el.border_t_1().border_color(theme.border)
+                                    })
+                                    .child(self.snippet_row(snippet, theme, cx))
+                            },
+                        ))),
                 )
             })
+            .map(|frame| crate::ui::with_scrollbar(frame, window, cx))
     }
 }
 
@@ -768,7 +967,8 @@ mod tests {
 
             let device = cx.debug_bounds("local-device").unwrap();
             let track = cx.debug_bounds("transfer-connections").unwrap();
-            assert_eq!(device.left(), px(16.));
+            // The border and insets snap to physical pixels at fractional scale.
+            assert!((device.left() - px(16.)).abs() <= px(0.8));
             assert!(
                 track.left() >= device.right() && track.right() <= px(width - 16.),
                 "connection track at {width}: {track:?}"
@@ -929,7 +1129,13 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_event(gpui::ScrollEvent {
             position: gpui::point(px(300.), px(180.)),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1000.))),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(1000.))),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(300.), px(180.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-240.))),
             ..Default::default()
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));

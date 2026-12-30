@@ -9,7 +9,7 @@ fn escape_html(input: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-pub(super) fn render_page(token: &str, files: &[ShareFile], allow_upload: bool) -> String {
+pub(super) fn render_page(token: &str, files: &[ShareFile]) -> String {
     let device = escape_html(&prefs::snapshot().device_name);
     let file_count = files.len();
     let mut rows = String::new();
@@ -34,15 +34,11 @@ pub(super) fn render_page(token: &str, files: &[ShareFile], allow_upload: bool) 
         }
     }
 
-    let upload_section = if allow_upload {
-        format!(
-            include_str!("../../assets/share/upload.html"),
-            device = device,
-            token = token
-        )
-    } else {
-        String::new()
-    };
+    let upload_section = format!(
+        include_str!("../../assets/share/upload.html"),
+        device = device,
+        token = token
+    );
 
     format!(
         include_str!("../../assets/share/index.html"),
@@ -55,10 +51,9 @@ pub(super) fn render_page(token: &str, files: &[ShareFile], allow_upload: bool) 
 }
 
 #[test]
-fn upload_form_is_optional() {
-    let html = render_page("sample", &[], true);
+fn upload_approval_form_is_always_offered() {
+    let html = render_page("sample", &[]);
     assert!(html.contains("/s/sample/request-upload"));
-    assert!(!render_page("sample", &[], false).contains("/request-upload"));
 }
 
 #[test]
@@ -69,7 +64,7 @@ fn shared_file_links_identify_the_file() {
         path: "notes & drafts.txt".into(),
         size: 128,
     };
-    let html = render_page("sample", &[file], false);
+    let html = render_page("sample", &[file]);
     assert!(html.contains(r#"href="/s/sample/download/123""#));
     assert!(html.contains(r#"aria-label="Download notes &amp; drafts.txt""#));
     assert!(!html.contains("No files shared yet"));

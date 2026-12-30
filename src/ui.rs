@@ -1,5 +1,9 @@
 //! Shared controls, layout and motion. See docs/DESIGN.md.
 
+pub mod art;
+mod chart;
+pub use chart::{SmoothPlot, rate_plot, smooth_plot, sparkline};
+
 use std::time::Duration;
 
 use gpui::{
@@ -7,30 +11,65 @@ use gpui::{
     ParentElement, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
     Window, div, ease_out_quint, prelude::FluentBuilder, px, svg,
 };
-use gpui_component::input::Input;
+use gpui_component::{input::Input, scroll::ScrollableElement as _};
 
 use crate::theme::Palette;
 
-const CONTROL_HEIGHT: f32 = 32.;
+const CONTROL_HEIGHT: f32 = 36.;
 const CONTROL_GAP: f32 = 8.;
-const INSET: f32 = 16.;
+const INSET: f32 = 32.;
 const GROUP_GAP: f32 = 16.;
-/// Corner radius for standard 32px controls: buttons, icon buttons, inputs,
-/// selects, tabs, inline chips, and alert banners.
-pub const CONTROL_RADIUS: f32 = 6.;
-/// Keep hover fills flush with the surrounding group.
-pub const SEGMENT_RADIUS: f32 = 5.;
+/// Radius for buttons, inputs and other shared controls.
+pub const CONTROL_RADIUS: f32 = 10.;
+/// Inset cells inside connected control tracks.
+pub const SEGMENT_RADIUS: f32 = 8.;
 /// Outer corners of framed lists, panels and grouped settings.
-pub const GROUP_RADIUS: f32 = 8.;
-/// Corner radius for compact inline badges and status chips.
-pub const BADGE_RADIUS: f32 = 3.;
-/// Corner radius for raised cards, modals, panels, and floating notices.
-pub const CARD_RADIUS: f32 = GROUP_RADIUS;
+pub const GROUP_RADIUS: f32 = 16.;
+/// Corner radius for compact inline badges and status chips (pill).
+pub const BADGE_RADIUS: f32 = 999.;
+/// Corner radius for raised cards, panels, and floating notices.
+pub const CARD_RADIUS: f32 = 16.;
+/// Corner radius for modal dialog surfaces.
+pub const MODAL_RADIUS: f32 = 19.;
 /// Corner radius for small square checkboxes.
 pub const CHECKBOX_RADIUS: f32 = 4.;
 /// Corner radius for slim horizontal progress bars.
-pub const PROGRESS_RADIUS: f32 = 2.;
+pub const PROGRESS_RADIUS: f32 = 20.;
+const SWITCH_WIDTH: f32 = 36.;
+const SWITCH_HEIGHT: f32 = 21.;
+const SWITCH_THUMB: f32 = 17.;
 const CLOSE_ICON: &str = "icons/close.svg";
+
+/// Soft raised treatment shared by secondary buttons and controls.
+pub fn emboss_shadow(theme: &Palette) -> Vec<gpui::BoxShadow> {
+    if theme.background.l < 0.5 {
+        vec![
+            gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0x00000011).into()).blur_radius(px(3.)),
+            gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0xffffff0a).into()).inset(),
+        ]
+    } else {
+        vec![
+            gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0x142d4810).into()).blur_radius(px(2.)),
+            gpui::BoxShadow::new(px(0.), px(2.), gpui::rgba(0x142d4804).into()).blur_radius(px(5.)),
+            gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0xffffff50).into()).inset(),
+        ]
+    }
+}
+
+fn primary_fill(top: u32, bottom: u32) -> gpui::Background {
+    gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(Hsla::from(gpui::rgba(top)), 0.),
+        gpui::linear_color_stop(Hsla::from(gpui::rgba(bottom)), 1.),
+    )
+}
+
+fn primary_shadow() -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0xffffff3d).into()).inset(),
+        gpui::BoxShadow::new(px(0.), px(2.), gpui::rgba(0x0658c22a).into()).blur_radius(px(4.)),
+    ]
+}
 
 // GPUI only paints an SVG if the SVG itself has a text color.
 fn glyph(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
@@ -55,8 +94,9 @@ fn control(id: impl Into<ElementId>, theme: &Palette) -> gpui::Stateful<gpui::Di
         .rounded(px(CONTROL_RADIUS))
         .focus_visible(|style| {
             style.shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(3.)),
-                gpui::BoxShadow::new(px(0.), px(0.), theme.background).spread_radius(px(1.)),
+                gpui::BoxShadow::new(px(0.), px(0.), theme.ring.opacity(0.35))
+                    .spread_radius(px(2.)),
+                gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)),
             ])
         })
 }
@@ -65,8 +105,8 @@ fn control(id: impl Into<ElementId>, theme: &Palette) -> gpui::Stateful<gpui::Di
 /// segments, toggles, and row selection highlights.
 pub const SNAPPY_SPRING: SpringConfig = SpringConfig::new(560.0, 47.4, 1.0);
 
-/// Critically-damped smooth spring (~220ms settle, zero bounce) for progress
-/// bars and live gauge motion.
+/// Critically-damped smooth spring (zero bounce) for sidebar collapse,
+/// progress bars and live gauge motion.
 pub const SMOOTH_SPRING: SpringConfig = SpringConfig::new(240.0, 31.0, 1.0);
 
 /// Smoothly interpolates two colors in sRGB without hue-wheel artifacts
@@ -74,10 +114,10 @@ pub const SMOOTH_SPRING: SpringConfig = SpringConfig::new(240.0, 31.0, 1.0);
 pub fn blend_color(from: Hsla, to: Hsla, phase: f32) -> Hsla {
     let t = phase.clamp(0.0, 1.0);
     if from.a <= 0.001 {
-        return to.opacity(to.a * t);
+        return to.opacity(t);
     }
     if to.a <= 0.001 {
-        return from.opacity(from.a * (1.0 - t));
+        return from.opacity(1.0 - t);
     }
     let a = from.to_rgb();
     let b = to.to_rgb();
@@ -90,33 +130,36 @@ pub fn blend_color(from: Hsla, to: Hsla, phase: f32) -> Hsla {
     .into()
 }
 
-/// Crisp opacity fade-in with zero positional movement, suitable for route and
-/// section changes.
+/// Cross-fade content without moving a control out from under the pointer.
 pub fn fade_in_view<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
 where
     E: IntoElement + Styled + 'static,
 {
     element.with_animation(
         id,
-        Animation::new(Duration::from_millis(115)).with_easing(ease_out_quint()),
-        |el, delta| el.opacity(0.84 + 0.16 * delta),
+        Animation::new(Duration::from_millis(210)).with_easing(ease_out_quint()),
+        |el, delta| el.opacity(0.30 + 0.70 * delta),
     )
 }
 
-/// Crisp opacity fade-in for modal overlays and cards.
+/// Raise the dialog inside the scrim, keeping its available height constant.
 pub fn fade_in_modal<E>(id: impl Into<ElementId>, element: E) -> impl IntoElement
 where
     E: IntoElement + Styled + 'static,
 {
     element.with_animation(
         id,
-        Animation::new(Duration::from_millis(130)).with_easing(ease_out_quint()),
-        |el, delta| el.opacity(delta),
+        Animation::new(Duration::from_millis(230)).with_easing(ease_out_quint()),
+        |el, delta| {
+            let offset = 10. * (1. - delta);
+            el.pt(px(INSET + offset))
+                .pb(px(INSET - offset))
+                .opacity(delta)
+        },
     )
 }
 
 /// Optical vertical correction for single-line text alongside icons.
-/// DM Sans's cap-height center sits within 0.1px of the line-box center at 13px.
 pub const TEXT_OPTICAL_OFFSET: f32 = 0.0;
 
 pub fn text_offset() -> gpui::Pixels {
@@ -142,7 +185,50 @@ pub fn input_icon(path: &'static str, size_px: f32, theme: &Palette) -> gpui::Di
         .child(glyph(path, size_px, theme.muted_foreground))
 }
 
-pub fn page_frame(id: &'static str, theme: &Palette) -> gpui::Stateful<gpui::Div> {
+/// Place the thumb outside the scrollable content. An overlay inside a
+/// padded list can enlarge its scroll range and move the thumb with the list.
+pub fn with_scrollbar(
+    mut frame: gpui::Stateful<gpui::Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Div {
+    let id = frame
+        .interactivity()
+        .element_id
+        .clone()
+        .expect("page frame has an ID");
+    let scroll = window
+        .use_keyed_state(id, cx, |_, _| gpui::ScrollHandle::new())
+        .read(cx)
+        .clone();
+    scroll_view(frame, &scroll)
+}
+
+pub fn scroll_view(frame: gpui::Stateful<gpui::Div>, scroll: &gpui::ScrollHandle) -> gpui::Div {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .size_full()
+        .child(frame.track_scroll(scroll))
+        .vertical_scrollbar(scroll)
+}
+
+pub fn page_inset(window: &Window, cx: &App) -> gpui::Pixels {
+    let viewport = window.viewport_size();
+    if viewport.height < px(640.) || crate::shell::workspace_width(window, cx) < px(720.) {
+        px(16.)
+    } else if viewport.width < px(994.) {
+        px(24.)
+    } else {
+        px(32.)
+    }
+}
+
+pub fn page_frame(id: impl Into<ElementId>, theme: &Palette) -> gpui::Stateful<gpui::Div> {
     div()
         .flex()
         .flex_col()
@@ -152,30 +238,12 @@ pub fn page_frame(id: &'static str, theme: &Palette) -> gpui::Stateful<gpui::Div
         .min_h_0()
         .w_full()
         .p(px(INSET))
-        .text_size(px(13.))
+        .pt(px(20.))
+        .pb(px(24.))
+        .text_size(px(14.))
         .id(id)
         .overflow_y_scroll()
         .text_color(theme.foreground)
-}
-
-/// Persistent command strip, separate from the scrolling list or form.
-pub fn toolbar(theme: &Palette) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .flex_shrink_0()
-        .flex_wrap()
-        .gap(px(CONTROL_GAP))
-        .min_w_0()
-        .px(px(INSET))
-        .py(px(CONTROL_GAP))
-        .text_size(px(13.))
-        .text_color(theme.foreground)
-}
-
-/// Compatibility spacer between control groups. No separator line.
-pub fn divider(_theme: &Palette) -> gpui::Div {
-    div().flex_shrink_0().w(px(0.))
 }
 
 pub fn status_bar(theme: &Palette) -> gpui::Div {
@@ -186,7 +254,7 @@ pub fn status_bar(theme: &Palette) -> gpui::Div {
         .gap(px(CONTROL_GAP))
         .px(px(INSET))
         .min_h(px(CONTROL_HEIGHT))
-        .text_size(px(12.))
+        .text_size(px(13.))
         .text_color(theme.muted_foreground)
 }
 
@@ -197,15 +265,20 @@ pub fn pane() -> gpui::Div {
         .size_full()
         .min_w_0()
         .min_h_0()
-        .text_size(px(13.))
+        .text_size(px(14.))
 }
 
 /// Filled field with the native focus ring.
 pub fn text_input(input: Input, theme: &Palette) -> Input {
-    input
+    Styled::h(input, px(CONTROL_HEIGHT))
         .bg(theme.muted)
+        .border_1()
+        .border_color(theme.border)
         .rounded(px(CONTROL_RADIUS))
-        .h(px(CONTROL_HEIGHT))
+        .shadow(vec![
+            gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0x00000005).into()).inset(),
+        ])
+        .text_size(px(14.))
 }
 
 /// Inline state for list rows. Keep the wording legible without relying on color.
@@ -216,6 +289,120 @@ pub fn status_text(text: impl Into<SharedString>, color: Hsla) -> gpui::Div {
         .text_size(px(12.))
         .text_color(color)
         .child(label(text.into()))
+}
+
+/// Leave short windows more room for the primary controls.
+pub fn page_heading(
+    window: &Window,
+    title: &'static str,
+    detail: impl Into<SharedString>,
+    theme: &Palette,
+) -> Option<gpui::Div> {
+    (window.viewport_size().height >= px(640.)).then(|| {
+        let detail = detail.into();
+        div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(12.))
+            .h(px(60.))
+            .text_color(theme.foreground)
+            .child(
+                div()
+                    .text_size(px(27.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .when(!detail.is_empty(), |el| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(theme.muted_foreground)
+                        .child(detail),
+                )
+            })
+    })
+}
+
+/// Page header: title and trailing actions on one 60 px row.
+pub fn page_header_row(
+    title: &'static str,
+    detail: impl Into<SharedString>,
+    actions: impl IntoElement,
+    theme: &Palette,
+) -> gpui::Div {
+    let detail = detail.into();
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(12.))
+        .h(px(60.))
+        .min_w_0()
+        .text_color(theme.foreground)
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(27.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .when(!detail.is_empty(), |el| {
+            el.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(theme.muted_foreground)
+                    .child(detail),
+            )
+        })
+        .child(div().flex_1().min_w(px(4.)))
+        .child(actions)
+}
+
+/// Connection status dot with a soft halo, used in page headers.
+pub fn connected_status(text: impl Into<SharedString>, color: Hsla, theme: &Palette) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(8.))
+        .text_size(px(13.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .size(px(15.))
+                .rounded_full()
+                .bg(color.opacity(0.14))
+                .child(div().size(px(7.)).rounded_full().bg(color)),
+        )
+        .child(label(text))
+}
+
+/// Tinted rounded square behind a row or section icon.
+pub fn icon_badge(path: &'static str, side: f32, theme: &Palette) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(side))
+        .rounded(px(side * 0.29))
+        .bg(theme.selection)
+        .child(
+            svg()
+                .path(path)
+                .size(px(side * 0.56))
+                .text_color(theme.accent_text),
+        )
 }
 
 pub fn section_heading(
@@ -233,7 +420,7 @@ pub fn section_heading(
                 .relative()
                 .top(text_offset())
                 .flex_shrink_0()
-                .text_size(px(13.))
+                .text_size(px(18.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
                 .child(label),
@@ -250,18 +437,21 @@ pub fn section_heading(
 
 pub struct ActionLabel {
     icon: Option<&'static str>,
-    text: &'static str,
+    text: SharedString,
 }
 impl From<&'static str> for ActionLabel {
     fn from(text: &'static str) -> Self {
-        Self { icon: None, text }
+        Self {
+            icon: None,
+            text: text.into(),
+        }
     }
 }
 
 pub fn icon_label(path: &'static str, text: &'static str) -> ActionLabel {
     ActionLabel {
         icon: Some(path),
-        text,
+        text: text.into(),
     }
 }
 
@@ -281,71 +471,118 @@ fn styled_action(
     theme: &Palette,
 ) -> gpui::Stateful<gpui::Div> {
     let label = label.into();
-    let (fg, fill, hover, pressed) = match tone {
-        ButtonTone::Primary => (
-            theme.primary_foreground,
-            theme.primary,
-            theme.primary_hover,
-            theme.primary_active,
-        ),
-        ButtonTone::Secondary => (
-            theme.foreground,
-            theme.card,
-            theme.surface_hover,
-            theme.accent,
-        ),
-        ButtonTone::Stop => (
-            theme.destructive,
-            theme.destructive.opacity(0.11),
-            theme.destructive.opacity(0.16),
-            theme.destructive.opacity(0.19),
-        ),
-        ButtonTone::Destructive => (
-            theme.primary_foreground,
-            theme.destructive,
-            theme.destructive.opacity(0.92),
-            theme.destructive.opacity(0.84),
-        ),
-        ButtonTone::GhostDanger => (
-            theme.muted_foreground,
-            gpui::transparent_black(),
-            theme.destructive.opacity(0.14),
-            theme.destructive.opacity(0.19),
-        ),
-    };
-
-    let hover_fg = if tone == ButtonTone::GhostDanger {
-        theme.destructive
-    } else {
-        fg
-    };
-
-    control(id, theme)
+    let text = label.text.clone();
+    let base = control(id, theme)
         .role(gpui::Role::Button)
-        .aria_label(label.text)
-        .gap(px(6.))
+        .aria_label(text.clone())
+        .gap(px(7.))
         .whitespace_nowrap()
-        .px(px(12.))
-        .text_size(px(13.))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .bg(fill)
-        .when(tone == ButtonTone::Secondary, |el| {
-            el.border_1().border_color(theme.control_border).px(px(11.))
-        })
-        .text_color(fg)
-        .hover(move |style| {
-            style
-                .bg(hover)
-                .text_color(hover_fg)
-                .border_color(theme.control_border)
-        })
-        .active(|style| style.bg(pressed))
-        .when_some(label.icon, |el, path| el.child(glyph(path, 16., fg)))
-        .child(self::label(label.text))
+        .text_size(px(14.))
+        .font_weight(gpui::FontWeight::MEDIUM);
+    let el = match tone {
+        ButtonTone::Primary => base
+            .px(px(15.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .bg(primary_fill(0x308affff, 0x1270edff))
+            .border_1()
+            .border_color(Hsla::from(gpui::rgba(0x0964e4ff)))
+            .shadow(primary_shadow())
+            .text_color(theme.primary_foreground)
+            .hover(|style| style.bg(primary_fill(0x3f95ffff, 0x1878f2ff)))
+            .active(|style| style.bg(primary_fill(0x2a81f5ff, 0x0d67e2ff))),
+        ButtonTone::Secondary => base
+            .px(px(14.))
+            .bg(theme.card)
+            .border_1()
+            .border_color(theme.control_border)
+            .shadow(emboss_shadow(theme))
+            .text_color(theme.foreground)
+            .hover(|style| style.bg(theme.muted))
+            .active(|style| style.bg(theme.surface_hover)),
+        ButtonTone::Stop => base
+            .px(px(14.))
+            .bg(theme.destructive.opacity(0.18))
+            .text_color(theme.destructive)
+            .hover(|style| style.bg(theme.destructive.opacity(0.2)))
+            .active(|style| style.bg(theme.destructive.opacity(0.24))),
+        ButtonTone::Destructive => base
+            .px(px(14.))
+            .bg(theme.destructive)
+            .text_color(theme.background)
+            .hover(|style| style.bg(theme.destructive.opacity(0.92)))
+            .active(|style| style.bg(theme.destructive.opacity(0.84))),
+        ButtonTone::GhostDanger => base
+            .px(px(14.))
+            .bg(gpui::transparent_black())
+            .text_color(theme.muted_foreground)
+            .hover(|style| {
+                style
+                    .bg(theme.destructive.opacity(0.14))
+                    .text_color(theme.destructive)
+            })
+            .active(|style| style.bg(theme.destructive.opacity(0.19))),
+    };
+    let icon_color = match tone {
+        ButtonTone::Primary => theme.primary_foreground,
+        ButtonTone::Secondary | ButtonTone::Destructive => theme.foreground,
+        ButtonTone::Stop | ButtonTone::GhostDanger => theme.destructive,
+    };
+    el.when_some(label.icon, |el, path| {
+        el.child(glyph(path, 16., icon_color))
+    })
+    .child(self::label(text))
 }
 
-/// A rounded-square icon action with an accessible name and a full-size pointer target.
-pub fn icon_button(
+/// Quiet text action used in toolbars and inspectors.
+pub fn plain_action_button<T: 'static>(
+    id: impl Into<ElementId>,
+    label: impl Into<ActionLabel>,
+    theme: &Palette,
+    cx: &mut Context<T>,
+    action: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    plain_action(id, label, theme).on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
+}
+
+/// Like [`plain_action_button`], for handlers that also need the window.
+pub fn window_plain_action_button<T: 'static>(
+    id: impl Into<ElementId>,
+    label: impl Into<ActionLabel>,
+    theme: &Palette,
+    cx: &mut Context<T>,
+    action: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    plain_action(id, label, theme)
+        .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
+}
+
+fn plain_action(
+    id: impl Into<ElementId>,
+    label: impl Into<ActionLabel>,
+    theme: &Palette,
+) -> gpui::Stateful<gpui::Div> {
+    let label = label.into();
+    let text = label.text.clone();
+    control(id, theme)
+        .role(gpui::Role::Button)
+        .aria_label(text.clone())
+        .gap(px(7.))
+        .px(px(9.))
+        .whitespace_nowrap()
+        .text_size(px(14.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .bg(gpui::transparent_black())
+        .text_color(theme.muted_foreground)
+        .hover(|style| style.bg(theme.overlay))
+        .active(|style| style.bg(theme.overlay.opacity(0.18)))
+        .when_some(label.icon, |el, path| {
+            el.child(glyph(path, 15., theme.muted_foreground))
+        })
+        .child(self::label(text))
+}
+
+/// Small ghost icon action used by dialog headers.
+fn small_ghost_icon_button(
     id: impl Into<ElementId>,
     path: &'static str,
     name: &'static str,
@@ -354,17 +591,16 @@ pub fn icon_button(
     control(id, theme)
         .role(gpui::Role::Button)
         .aria_label(name)
-        .w(px(CONTROL_HEIGHT))
-        .bg(theme.card)
-        .border_1()
-        .border_color(theme.control_border)
+        .size(px(28.))
+        .bg(gpui::transparent_black())
+        .text_color(theme.muted_foreground)
         .hover(|style| {
             style
-                .bg(theme.surface_hover)
-                .border_color(theme.control_border)
+                .bg(theme.muted.opacity(0.5))
+                .text_color(theme.foreground)
         })
-        .active(|style| style.bg(theme.accent))
-        .child(glyph(path, 16., theme.foreground))
+        .active(|style| style.bg(theme.muted))
+        .child(glyph(path, 12., theme.muted_foreground))
 }
 
 pub fn action_button<T: 'static>(
@@ -436,6 +672,75 @@ pub fn destructive_button<T: 'static>(
         .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
 }
 
+fn icon_tool(
+    id: impl Into<ElementId>,
+    path: &'static str,
+    name: &'static str,
+    theme: &Palette,
+) -> gpui::Stateful<gpui::Div> {
+    control(id, theme)
+        .role(gpui::Role::Button)
+        .aria_label(name)
+        .w(px(37.))
+        .bg(theme.card)
+        .border_1()
+        .border_color(theme.control_border)
+        .shadow(emboss_shadow(theme))
+        .hover(|style| style.bg(theme.muted))
+        .active(|style| style.bg(theme.surface_hover))
+        .child(glyph(path, 16., theme.foreground))
+}
+
+/// Compact 36 px square raised icon action for secondary row tools.
+pub fn icon_tool_button<T: 'static>(
+    id: impl Into<ElementId>,
+    path: &'static str,
+    name: &'static str,
+    theme: &Palette,
+    cx: &mut Context<T>,
+    action: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    icon_tool(id, path, name, theme).on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
+}
+
+/// Like [`icon_tool_button`], for handlers that need the window.
+pub fn window_icon_tool_button<T: 'static>(
+    id: impl Into<ElementId>,
+    path: &'static str,
+    name: &'static str,
+    theme: &Palette,
+    cx: &mut Context<T>,
+    action: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    icon_tool(id, path, name, theme)
+        .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
+}
+
+/// Quiet 32 px square icon action that tints destructive on hover.
+pub fn ghost_icon_button<T: 'static>(
+    id: impl Into<ElementId>,
+    path: &'static str,
+    name: &'static str,
+    theme: &Palette,
+    cx: &mut Context<T>,
+    action: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    control(id, theme)
+        .role(gpui::Role::Button)
+        .aria_label(name)
+        .size(px(32.))
+        .bg(gpui::transparent_black())
+        .text_color(theme.muted_foreground)
+        .hover(|style| {
+            style
+                .bg(theme.destructive.opacity(0.14))
+                .text_color(theme.destructive)
+        })
+        .active(|style| style.bg(theme.destructive.opacity(0.19)))
+        .child(glyph(path, 15., theme.muted_foreground))
+        .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
+}
+
 /// Like [`action_button`], for handlers that also need the window (for
 /// example to reset input state after saving).
 pub fn window_action_button<T: 'static>(
@@ -459,127 +764,6 @@ pub fn window_action_button<T: 'static>(
     .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
 }
 
-// Compatibility for pages migrating independently to the single workspace.
-// Remove these five items together when the last sidebar caller has moved.
-#[allow(dead_code, reason = "legacy sidebar width")]
-pub const SIDEBAR_WIDTH: f32 = 232.0;
-
-#[allow(dead_code, reason = "legacy sidebar API during page migration")]
-pub fn sidebar_shell(theme: &Palette) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_shrink_0()
-        .w(px(SIDEBAR_WIDTH))
-        .h_full()
-        .bg(theme.background)
-}
-
-#[allow(dead_code, reason = "legacy sidebar API during page migration")]
-pub fn sidebar_heading(text: &'static str, theme: &Palette) -> gpui::Div {
-    div()
-        .pt(px(2.))
-        .pb(px(5.))
-        .px(px(2.))
-        .text_size(px(12.))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(theme.muted_foreground)
-        .child(text)
-}
-
-#[allow(dead_code, reason = "legacy sidebar API during page migration")]
-pub fn sidebar_footer(_theme: &Palette) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .flex_shrink_0()
-        .min_h(px(48.))
-        .px(px(12.))
-        .py(px(8.))
-}
-
-/// Sidebar labels stay aligned when counts appear or change.
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code, reason = "legacy sidebar API during page migration")]
-pub fn sidebar_nav_row(
-    id: impl Into<ElementId>,
-    spring_id: impl Into<ElementId>,
-    icon: Option<&'static str>,
-    text: impl Into<SharedString>,
-    trailing: Option<String>,
-    active: bool,
-    disabled: bool,
-    theme: &Palette,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    debug_selector: Option<&'static str>,
-) -> impl IntoElement {
-    let active_bg = theme.card;
-    let fg_off = theme.muted_foreground;
-    let fg_on = theme.foreground;
-    let accent = theme.accent_text;
-    let trailing = trailing.filter(|value| value != "0");
-    let text = text.into();
-
-    div()
-        .id(id)
-        .when_some(debug_selector, |el, sel| {
-            el.debug_selector(move || sel.to_owned())
-        })
-        .role(gpui::Role::Tab)
-        .aria_selected(active)
-        .flex()
-        .items_center()
-        .justify_between()
-        .w_full()
-        .h(px(33.))
-        .px(px(10.))
-        .rounded(px(4.))
-        .text_size(px(13.))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .when(disabled, |el| el.cursor_default().opacity(0.55))
-        .when(!disabled, |el| el.cursor_pointer())
-        .when(!disabled && !active, |el| {
-            el.hover(|style| {
-                style
-                    .bg(theme.card.opacity(0.65))
-                    .text_color(theme.foreground)
-            })
-            .active(|style| style.bg(theme.muted.opacity(0.75)))
-        })
-        .when(!disabled, |el| el.on_click(on_click))
-        .with_spring(
-            spring_id,
-            SpringAnimation::new(SNAPPY_SPRING).to(active),
-            move |el, phase| {
-                let p = phase.0.clamp(0.0, 1.0);
-                el.bg(blend_color(active_bg.opacity(0.0), active_bg, p))
-                    .text_color(blend_color(fg_off, fg_on, p))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .flex_1()
-                            .gap(px(9.))
-                            .when_some(icon, |el, path| {
-                                el.child(glyph(path, 16., blend_color(fg_off, accent, p)))
-                            })
-                            .child(div().truncate().child(label(text.clone()))),
-                    )
-                    .when_some(trailing.clone(), |el, right| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .pl(px(8.))
-                                .text_size(px(12.))
-                                .text_color(blend_color(fg_off, fg_on, p))
-                                .child(right),
-                        )
-                    })
-            },
-        )
-}
-
 /// Boolean switch with a moving thumb.
 pub fn toggle<T: 'static>(
     id: String,
@@ -589,10 +773,9 @@ pub fn toggle<T: 'static>(
     action: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> impl IntoElement {
     let spring_id = SharedString::from(format!("spring-{id}"));
-    let track_off = theme.control_off;
-    let track_on = theme.primary;
-    let thumb_off = theme.foreground;
-    let thumb_on = theme.primary_foreground;
+    let track_off = theme.switch_off;
+    let track_on: Hsla = gpui::rgb(0x197bfa).into();
+    let thumb_color: Hsla = gpui::white();
     let name = id
         .strip_prefix("setting-")
         .or_else(|| id.strip_prefix("toggle-"))
@@ -603,8 +786,9 @@ pub fn toggle<T: 'static>(
         .role(gpui::Role::Switch)
         .aria_label(name)
         .aria_toggled(checked.into())
-        .w(px(40.))
-        .hover(|style| style.bg(theme.surface_hover))
+        .w(px(SWITCH_WIDTH))
+        .h(px(SWITCH_HEIGHT))
+        .rounded_full()
         .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
         .with_spring(
             spring_id,
@@ -615,33 +799,39 @@ pub fn toggle<T: 'static>(
                     gpui::canvas(
                         |_, _, _| (),
                         move |bounds, _, window, _| {
-                            // Snap the track once. Derive the thumb from those same
-                            // device pixels so both caps have identical padding.
+                            // Work in whole device pixels so both caps keep identical
+                            // padding and the thumb stays circular at fractional scales.
                             let scale = window.scale_factor();
-                            let snap = |v: gpui::Pixels| (v * scale).round() / scale;
-                            let track =
-                                gpui::Bounds::new(bounds.origin.map(snap), bounds.size.map(snap));
-                            let inset = snap(px(4.));
-                            let diameter = track.size.height - inset * 2.;
-                            let travel = track.size.width - track.size.height;
-                            let thumb = gpui::Bounds::new(
-                                track.origin + gpui::point(inset + snap(travel * p), inset),
-                                gpui::size(diameter, diameter),
+                            let left = (f32::from(bounds.origin.x) * scale).round();
+                            let top = (f32::from(bounds.origin.y) * scale).round();
+                            let width = (SWITCH_WIDTH * scale).round();
+                            let height = (SWITCH_HEIGHT * scale).round();
+                            let diameter = (SWITCH_THUMB * scale).round();
+                            let inset_x = (2. * scale).round();
+                            let travel = (width - diameter - inset_x * 2.).max(0.);
+                            let x = left + inset_x + (travel * p).round();
+                            let y = top + ((height - diameter) * 0.5).floor();
+                            let logical = |value: f32| px(value / scale);
+                            let track = gpui::Bounds::new(
+                                gpui::point(logical(left), logical(top)),
+                                gpui::size(logical(width), logical(height)),
                             );
-                            let track_radius = track.size.height * 0.5;
-                            let thumb_radius = diameter * 0.5;
+                            let thumb = gpui::Bounds::new(
+                                gpui::point(logical(x), logical(y)),
+                                gpui::size(logical(diameter), logical(diameter)),
+                            );
                             window.paint_quad(
                                 gpui::fill(track, blend_color(track_off, track_on, p))
-                                    .corner_radii(track_radius),
+                                    .corner_radii(logical(height * 0.5)),
                             );
                             window.paint_quad(
-                                gpui::fill(thumb, blend_color(thumb_off, thumb_on, p))
-                                    .corner_radii(thumb_radius),
+                                gpui::fill(thumb, thumb_color)
+                                    .corner_radii(logical(diameter * 0.5)),
                             );
                         },
                     )
                     .w_full()
-                    .h(px(24.)),
+                    .h(px(SWITCH_HEIGHT)),
                 )
             },
         )
@@ -653,22 +843,30 @@ pub fn segment(
     theme: &Palette,
 ) -> gpui::Stateful<gpui::Div> {
     control(id, theme)
+        .h(px(29.))
         .rounded(px(SEGMENT_RADIUS))
-        .bg(theme.control_track)
+        .bg(gpui::transparent_black())
         .role(gpui::Role::RadioButton)
         .aria_toggled(selected.into())
         .gap(px(6.))
         .whitespace_nowrap()
-        .px(px(12.))
-        .text_size(px(12.))
+        .px(px(13.))
+        .text_size(px(13.5))
         .font_weight(gpui::FontWeight::MEDIUM)
         .when(selected, |el| {
-            el.bg(theme.control_selected).text_color(theme.accent_text)
+            el.bg(theme.control_selected)
+                .shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0x0d21421f).into())
+                        .blur_radius(px(3.)),
+                    gpui::BoxShadow::new(px(0.), px(0.), gpui::rgba(0x1426480d).into())
+                        .spread_radius(px(1.)),
+                ])
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
         })
         .when(!selected, |el| {
             el.text_color(theme.muted_foreground)
-                .hover(|style| style.bg(theme.card).text_color(theme.foreground))
-                .active(|style| style.bg(theme.muted))
+                .hover(|style| style.bg(theme.overlay).text_color(theme.foreground))
         })
 }
 
@@ -680,10 +878,10 @@ pub fn animated_segment(
     selected: bool,
     theme: &Palette,
 ) -> impl IntoElement {
-    let resting_bg = theme.control_track;
+    let resting_bg = gpui::transparent_black();
     let selected_bg = theme.control_selected;
     let fg_off = theme.muted_foreground;
-    let fg_on = theme.accent_text;
+    let fg_on = theme.foreground;
     el.with_spring(
         spring_id,
         SpringAnimation::new(SNAPPY_SPRING).to(selected),
@@ -714,20 +912,30 @@ pub fn choice_button<T: 'static>(
 pub fn group_frame(theme: &Palette) -> gpui::Div {
     div()
         .rounded(px(GROUP_RADIUS))
+        .bg(theme.card)
         .border_1()
         .border_color(theme.control_border)
+        .shadow(vec![
+            gpui::BoxShadow::new(px(0.), px(2.), gpui::rgba(0x12294405).into()).blur_radius(px(4.)),
+        ])
 }
 
-/// A narrow inset keeps hover and selected fills inside the perimeter.
+/// Segmented tab track: 35px tall with a 3px inset around 29px cells.
 pub fn segment_strip(theme: &Palette) -> gpui::Div {
-    group_frame(theme)
+    div()
         .flex()
         .flex_wrap()
         .items_center()
         .min_w_0()
         .gap(px(1.))
-        .p(px(1.))
+        .p(px(3.))
+        .rounded(px(10.))
         .bg(theme.control_track)
+        .shadow(vec![
+            gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0x00000009).into())
+                .blur_radius(px(2.))
+                .inset(),
+        ])
 }
 
 /// Keep the list in the enclosing page's scroll region. Rows own their
@@ -743,20 +951,91 @@ pub fn item_list(theme: &Palette, rows: impl IntoIterator<Item = gpui::AnyElemen
         .children(rows.into_iter().map(|row| div().min_w_0().child(row)))
 }
 
+/// Recognizable file types in the queue, history and library.
+pub fn file_tile(name: &str, fallback: &'static str, theme: &Palette) -> gpui::Div {
+    file_art(name, fallback, 28., theme)
+}
+
+pub fn file_art(name: &str, fallback: &'static str, side: f32, theme: &Palette) -> gpui::Div {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    let image = match (fallback, ext.as_str()) {
+        ("icons/magnet.svg" | "icons/transfer.svg", _) => None,
+        (_, "iso" | "img" | "dmg") => Some("visuals/type-disk.svg"),
+        (_, "zip" | "rar" | "7z" | "tar" | "gz" | "xz") => Some("visuals/type-zip.svg"),
+        (_, "jpeg" | "jpg" | "png" | "gif" | "svg" | "webp") => Some("visuals/type-image.svg"),
+        (_, "mp3" | "m4a" | "flac" | "aac" | "wav" | "ogg" | "opus") => {
+            Some("visuals/type-audio.svg")
+        }
+        (_, "pdf") => Some("visuals/type-pdf.svg"),
+        ("icons/clapperboard.svg", _) | (_, "mp4" | "avi" | "mov" | "mkv" | "webm") => {
+            Some("visuals/type-film.svg")
+        }
+        _ => None,
+    };
+    let tile = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(side));
+    if let Some(path) = image {
+        tile.child(gpui::img(path).size_full())
+    } else {
+        let (icon, tint) = match fallback {
+            "icons/magnet.svg" => ("visuals/magnet.svg", theme.chart_3),
+            "icons/transfer.svg" => ("visuals/transfer.svg", theme.success),
+            _ => ("visuals/file.svg", theme.accent_text),
+        };
+        tile.rounded(px(side * 0.24))
+            .bg(tint.opacity(0.1))
+            .child(glyph(icon, side * 0.6, tint))
+    }
+}
+
 pub fn row_icon(path: &'static str, theme: &Palette) -> gpui::Svg {
-    glyph(path, 20., theme.muted_foreground)
+    glyph(path, 18., theme.muted_foreground)
+}
+
+/// An empty workspace can also provide an action after the explanation.
+pub fn welcome(
+    scene: art::Scene,
+    compact: bool,
+    title: &'static str,
+    hint: &'static str,
+    theme: &Palette,
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .flex_shrink_0()
+        .min_h_0()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .py(px(12.))
+        .child(art::illustration(scene, if compact { 0.48 } else { 0.62 }))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_size(px(18.))
+                .child(title),
+        )
+        .child(
+            div()
+                .max_w(px(450.))
+                .text_center()
+                .text_color(theme.muted_foreground)
+                .text_size(px(14.))
+                .line_height(px(21.))
+                .child(hint),
+        )
 }
 
 pub fn empty_state(title: &'static str, hint: &'static str, theme: &Palette) -> gpui::Div {
-    empty_state_with_icon(title, hint, None, theme)
-}
-
-pub fn empty_state_with_icon(
-    title: &'static str,
-    hint: &'static str,
-    icon: Option<&'static str>,
-    theme: &Palette,
-) -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -767,12 +1046,9 @@ pub fn empty_state_with_icon(
         .gap(px(8.))
         .px(px(24.))
         .py(px(20.))
-        .when_some(icon, |el, path| {
-            el.child(glyph(path, 54., theme.primary).mb(px(5.)))
-        })
         .child(
             div()
-                .text_size(px(17.))
+                .text_size(px(16.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
                 .child(title),
@@ -782,8 +1058,8 @@ pub fn empty_state_with_icon(
                 div()
                     .max_w(px(380.))
                     .text_center()
-                    .text_size(px(13.))
-                    .line_height(px(19.))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(theme.muted_foreground)
                     .child(hint),
             )
@@ -795,12 +1071,37 @@ pub fn card(theme: &Palette) -> gpui::Div {
         .flex()
         .flex_col()
         .min_w_0()
-        .gap(px(GROUP_GAP))
+        .gap(px(12.))
         .rounded(px(CARD_RADIUS))
         .bg(theme.card)
         .border_1()
-        .border_color(theme.border)
-        .p(px(INSET - 1.))
+        .border_color(theme.control_border)
+        .shadow(vec![
+            gpui::BoxShadow::new(px(0.), px(2.), gpui::rgba(0x12294405).into()).blur_radius(px(4.)),
+        ])
+        .p(px(20.))
+}
+
+/// Modal dialog surface shared by download flows.
+pub fn modal_card(theme: &Palette) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w(px(0.))
+        .gap(px(12.))
+        .rounded(px(MODAL_RADIUS))
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.control_border)
+        .shadow(vec![
+            gpui::BoxShadow::new(px(0.), px(25.), gpui::rgba(0x06162535).into())
+                .blur_radius(px(80.)),
+            gpui::BoxShadow::new(px(0.), px(4.), gpui::rgba(0x06162520).into())
+                .blur_radius(px(18.)),
+        ])
+        .p(px(20.))
+        .px(px(24.))
+        .pb(px(24.))
 }
 
 /// Shared modal scrim for the current page.
@@ -819,7 +1120,12 @@ pub fn modal_overlay(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
         .items_center()
         .justify_center()
         .p(px(INSET))
-        .bg(gpui::hsla(0., 0., 0., 0.68))
+        .bg(gpui::hsla(
+            0.61,
+            0.42,
+            0.1,
+            if crate::theme::dark_mode() { 0.64 } else { 0.3 },
+        ))
 }
 
 /// Consistent modal header with optional subtitle and close button.
@@ -846,7 +1152,7 @@ pub fn modal_header<T: 'static>(
                 .gap(px(2.))
                 .child(
                     div()
-                        .text_size(px(16.))
+                        .text_size(px(18.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
                         .child(title),
@@ -862,7 +1168,7 @@ pub fn modal_header<T: 'static>(
                 }),
         )
         .child(
-            icon_button(close_id, CLOSE_ICON, "Close", theme)
+            small_ghost_icon_button(close_id, CLOSE_ICON, "Close", theme)
                 .debug_selector(|| "modal-close".to_string())
                 .on_click(cx.listener(move |this, _, window, cx| on_close(this, window, cx))),
         )
@@ -883,14 +1189,14 @@ pub fn error_line(message: SharedString, theme: &Palette) -> impl IntoElement {
     div()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(px(6.))
         .rounded(px(CONTROL_RADIUS))
-        .bg(theme.destructive.opacity(0.12))
-        .px(px(12.))
-        .py(px(9.))
-        .text_size(px(13.))
+        .bg(theme.destructive.opacity(0.15))
+        .px(px(8.))
+        .py(px(6.))
+        .text_size(px(12.))
         .text_color(theme.destructive)
-        .child(glyph(CLOSE_ICON, 16., theme.destructive))
+        .child(glyph(CLOSE_ICON, 14., theme.destructive))
         .child(label(message))
 }
 
@@ -1004,10 +1310,10 @@ pub fn run_async<T: 'static, R: Send + 'static>(
     cx: &mut Context<T>,
     future: impl std::future::Future<Output = R> + Send + 'static,
     apply: impl FnOnce(&mut T, R, &mut Context<T>) + 'static,
-) {
+) -> bool {
     let Some(task) = siphon_core::async_rt::try_spawn(future) else {
         // No backend runtime (unit tests): nothing to run.
-        return;
+        return false;
     };
     cx.spawn(async move |this, cx| {
         if let Ok(result) = task.await {
@@ -1015,6 +1321,7 @@ pub fn run_async<T: 'static, R: Send + 'static>(
         }
     })
     .detach();
+    true
 }
 
 /// Like [`run_async`], for handlers that need the window again when the
@@ -1071,6 +1378,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn translucent_highlights_reach_the_requested_alpha() {
+        let tint = crate::theme::palette().accent_text.opacity(0.16);
+        let clear = gpui::transparent_black();
+        assert_eq!(blend_color(clear, tint, 1.), tint);
+        assert_eq!(blend_color(tint, clear, 0.5).a, 0.08);
+    }
+
     struct Header(usize);
 
     impl Render for Header {
@@ -1105,10 +1420,10 @@ mod tests {
         });
         header.read_with(&cx, |header, _| assert_eq!(header.0, 1));
         let target = cx.debug_bounds("modal-close").unwrap();
-        assert_eq!(target.size, size(px(32.), px(32.)));
+        assert_eq!(target.size, size(px(28.), px(28.)));
         assert!(target.right() <= px(760.));
         cx.simulate_click(
-            target.center() + gpui::point(px(13.), px(0.)),
+            target.center() + gpui::point(px(10.), px(0.)),
             Default::default(),
         );
         header.read_with(&cx, |header, _| assert_eq!(header.0, 2));
@@ -1143,8 +1458,8 @@ mod tests {
                 let track_quad = quads
                     .iter()
                     .find(|q| {
-                        q.bounds.size.width.0 == (40. * scale).round()
-                            && q.bounds.size.height.0 == (24. * scale).round()
+                        q.bounds.size.width.0 == (SWITCH_WIDTH * scale).round()
+                            && q.bounds.size.height.0 == (SWITCH_HEIGHT * scale).round()
                             && q.corner_radii.top_left.0 > 0.
                     })
                     .unwrap_or_else(|| {
@@ -1158,17 +1473,33 @@ mod tests {
                             && track.contains(&q.bounds.center())
                             && q.corner_radii.top_left.0 > 0.
                     })
-                    .unwrap();
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "no circular thumb at checked={checked}, scale={scale}, track={track:?}: {quads:#?}"
+                        )
+                    });
                 let thumb = thumb_quad.bounds;
-                let inset = (4. * scale).round();
+                assert_eq!(
+                    thumb.size.width.0,
+                    (SWITCH_THUMB * scale).round(),
+                    "thumb diameter at scale={scale}"
+                );
                 let horizontal = if checked {
                     track.right() - thumb.right()
                 } else {
                     thumb.left() - track.left()
                 };
-                assert_eq!(horizontal.0, inset, "checked={checked}, scale={scale}");
-                assert_eq!((thumb.top() - track.top()).0, inset);
-                assert_eq!((track.bottom() - thumb.bottom()).0, inset);
+                let expected_h = (scale * 2.).round();
+                assert_eq!(horizontal.0, expected_h, "checked={checked}, scale={scale}");
+                let expected_v = (track.size.height.0 - thumb.size.height.0) * 0.5;
+                assert!(
+                    ((thumb.top() - track.top()).0 - expected_v).abs() <= 0.5,
+                    "top inset at scale={scale}"
+                );
+                assert!(
+                    ((track.bottom() - thumb.bottom()).0 - expected_v).abs() <= 0.5,
+                    "bottom inset at scale={scale}"
+                );
                 assert_eq!(
                     track_quad.corner_radii.top_left.0,
                     track.size.height.0 * 0.5,
@@ -1229,14 +1560,22 @@ mod tests {
             assert!(track.top() < a.top() && a.bottom() < track.bottom());
             assert_eq!(a.top(), b.top());
             assert_eq!(b.left() - a.right(), px(1.));
-            assert_eq!(a.left() - track.left(), px(2.));
-            assert_eq!(track.right() - b.right(), px(2.));
+            assert_eq!(a.left() - track.left(), px(3.));
+            assert_eq!(track.right() - b.right(), px(3.));
+            assert_eq!(track.size.height, px(35.));
+            assert_eq!(a.size.height, px(29.));
             let theme = crate::theme::palette();
-            for (bounds, color) in [(a, theme.control_selected), (b, theme.control_track)] {
-                assert!(quads.iter().any(|q| q.background == color.into()
-                    && q.bounds.left().0 == f32::from(bounds.left()) * scale
-                    && q.corner_radii.top_left.0 == SEGMENT_RADIUS * scale));
-            }
+            assert!(
+                quads
+                    .iter()
+                    .any(|q| q.background == theme.control_track.into()
+                        && q.bounds.left().0 == f32::from(track.left()) * scale)
+            );
+            assert!(quads.iter().any(|q| {
+                q.background == theme.control_selected.into()
+                    && q.bounds.left().0 == f32::from(a.left()) * scale
+                    && q.corner_radii.top_left.0 == SEGMENT_RADIUS * scale
+            }));
         }
     }
 }

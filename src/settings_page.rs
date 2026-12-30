@@ -30,31 +30,31 @@ const SECTIONS: [(Section, &str, &str, &str); 5] = [
     (
         Section::General,
         "General",
-        "icons/settings.svg",
+        "visuals/settings.svg",
         "settings-general",
     ),
     (
         Section::Downloads,
         "Downloads",
-        "icons/download.svg",
+        "visuals/downloads.svg",
         "settings-downloads",
     ),
     (
         Section::Torrents,
         "Torrents",
-        "icons/magnet.svg",
+        "visuals/magnet.svg",
         "settings-torrents",
     ),
     (
         Section::Transfers,
         "Transfers",
-        "icons/transfer.svg",
+        "visuals/transfer.svg",
         "settings-transfers",
     ),
     (
         Section::Advanced,
         "Advanced",
-        "icons/thunderbolt.svg",
+        "visuals/controls.svg",
         "settings-advanced",
     ),
 ];
@@ -523,7 +523,7 @@ impl SettingsPage {
                 Self::apply_media_install,
             ),
             _ => crate::ui::run_async(cx, dependencies::install_node(), Self::apply_media_install),
-        }
+        };
     }
 
     fn apply_media_install(
@@ -661,37 +661,71 @@ impl SettingsPage {
     ) -> impl IntoElement {
         let title = title.into();
         let selector = format!("settings-panel-{title}");
-        crate::ui::group_frame(theme)
-            .debug_selector(move || selector.clone())
+        let heading = title.clone();
+        div()
             .flex()
             .flex_col()
             .flex_shrink_0()
+            .min_w(px(0.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .flex_shrink_0()
+                    .min_w(px(0.))
+                    .min_h(px(25.))
                     .gap(px(8.))
-                    .rounded_t(px(crate::ui::GROUP_RADIUS - 1.))
-                    .bg(theme.card)
-                    .min_h(px(36.))
-                    .px(px(12.))
-                    .py(px(4.))
-                    .border_b_1()
-                    .border_color(theme.control_border)
                     .child(
-                        crate::ui::label(title)
-                            .text_size(px(14.))
+                        div()
+                            .flex_shrink_0()
+                            .relative()
+                            .top(crate::ui::text_offset())
+                            .text_size(px(18.))
+                            .line_height(px(24.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground),
+                            .text_color(theme.foreground)
+                            .child(heading),
                     )
-                    .when_some(trailing, |el, right| el.child(right)),
+                    .when_some(trailing, |el, right| el.child(div().flex_1()).child(right)),
             )
-            .children(rows.into_iter().enumerate().map(|(index, row)| {
-                div()
-                    .when(index > 0, |el| el.border_t_1().border_color(theme.border))
-                    .child(row)
-            }))
+            .child(
+                crate::ui::group_frame(theme)
+                    .debug_selector(move || selector.clone())
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .min_w(px(0.))
+                    .px(px(20.))
+                    .children(rows.into_iter().enumerate().map(|(index, row)| {
+                        div()
+                            .when(index > 0, |el| el.border_t_1().border_color(theme.border))
+                            .child(row)
+                    })),
+            )
+    }
+
+    fn row_icon(title: &str) -> Option<&'static str> {
+        match title {
+            "App updates" => Some("icons/refresh.svg"),
+            "Device name" => Some("visuals/transfer.svg"),
+            "Dark mode" => Some("visuals/moon.svg"),
+            "Watch clipboard for links" => Some("visuals/clipboard.svg"),
+            "Notify when download completes" => Some("visuals/done.svg"),
+            "Download folder" => Some("visuals/folder.svg"),
+            "Duplicate files" => Some("icons/copy.svg"),
+            "Network merging" => Some("visuals/networks.svg"),
+            "Max simultaneous downloads" => Some("visuals/downloads.svg"),
+            "Download speed limit" => Some("visuals/speed.svg"),
+            "Upload speed limit" => Some("icons/up.svg"),
+            "Auto-accept files from paired devices" => Some("icons/link.svg"),
+            "Transfer port" => Some("visuals/networks.svg"),
+            "yt-dlp" => Some("icons/download.svg"),
+            "FFmpeg" => Some("visuals/media.svg"),
+            "Node.js" => Some("visuals/controls.svg"),
+            "Diagnostics report" => Some("visuals/file.svg"),
+            _ => None,
+        }
     }
 
     fn row(title: &'static str, description: Option<String>, theme: &Palette) -> gpui::Div {
@@ -700,28 +734,36 @@ impl SettingsPage {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(16.))
-            .min_h(px(46.))
-            .px(px(12.))
-            .py(px(7.))
+            .gap(px(14.))
+            .flex_shrink_0()
+            .min_w(px(0.))
+            .min_h(px(68.))
+            .py(px(14.))
+            .when_some(Self::row_icon(title), |el, icon| {
+                el.child(crate::ui::icon_badge(icon, 41., theme))
+            })
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(0.))
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(3.))
                     .child(
-                        crate::ui::label(title)
-                            .text_size(px(13.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.foreground),
+                        div()
+                            .truncate()
+                            .text_size(px(15.5))
+                            .line_height(px(21.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(title),
                     )
                     .when_some(description, |el, desc| {
                         el.child(
                             div()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(px(13.))
+                                .line_height(px(18.))
                                 .text_color(theme.muted_foreground)
                                 .child(desc),
                         )
@@ -790,11 +832,57 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    fn appearance_setting_row(&self, theme: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let checked = crate::theme::dark_mode();
+        let change = move |page: &mut Self, cx: &mut Context<Self>| {
+            let enabled = !crate::theme::dark_mode();
+            crate::theme::set_dark_mode(enabled, cx);
+            #[cfg(not(test))]
+            if let Err(error) = prefs::update(|p| p.dark_mode = enabled) {
+                log::warn!("Could not save appearance: {error}");
+            }
+            page.saved_message = None;
+            cx.notify();
+        };
+        Self::row(
+            "Dark mode",
+            Some("Use the dark interface and caption.".into()),
+            theme,
+        )
+        .id("setting-row-Dark mode")
+        .role(gpui::Role::Switch)
+        .aria_label("Dark mode")
+        .aria_toggled(checked.into())
+        .tab_index(0)
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
+        .focus_visible(|style| style.border_1().border_color(theme.ring))
+        .on_click(cx.listener(move |page, _, _, cx| change(page, cx)))
+        .child(
+            div()
+                .id("setting-toggle-wrap-Dark mode")
+                .debug_selector(|| "settings-control-Dark mode".into())
+                .flex_shrink_0()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(toggle(
+                    "setting-Dark mode".to_string(),
+                    checked,
+                    theme,
+                    cx,
+                    change,
+                )),
+        )
+        .into_any_element()
+    }
+
     fn control_focus(control: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
-        control
-            .h(px(32.))
-            .tab_index(0)
-            .focus_visible(|style| style.border_1().border_color(palette().ring))
+        control.tab_index(0).focus_visible(|style| {
+            style.shadow(vec![
+                gpui::BoxShadow::new(px(0.), px(0.), palette().ring.opacity(0.35))
+                    .spread_radius(px(2.)),
+                gpui::BoxShadow::new(px(0.), px(0.), palette().ring).spread_radius(px(1.)),
+            ])
+        })
     }
 
     fn options<T: Copy + PartialEq + 'static>(
@@ -864,10 +952,11 @@ impl SettingsPage {
                             .role(gpui::Role::Tab)
                             .aria_label(label)
                             .aria_selected(active)
-                            .gap(px(6.))
+                            .gap(px(7.))
                             .text_size(px(13.))
+                            .px(px(if show_icons { 11. } else { 8. }))
                             .when(show_icons, |el| {
-                                el.child(svg().path(icon).size(px(15.)).flex_shrink_0().text_color(
+                                el.child(svg().path(icon).size(px(16.)).flex_shrink_0().text_color(
                                     if active {
                                         theme.accent_text
                                     } else {
@@ -904,7 +993,7 @@ impl SettingsPage {
             .min_h(px(32.))
             .text_size(px(12.))
             .child(
-                crate::ui::label(concat!("Siphon Desktop ", env!("CARGO_PKG_VERSION")))
+                crate::ui::label(concat!("Siphon ", env!("CARGO_PKG_VERSION")))
                     .debug_selector(|| "settings-version".into())
                     .text_color(theme.muted_foreground),
             )
@@ -928,18 +1017,6 @@ impl SettingsPage {
                     )
                     .map(Self::control_focus)
                     .debug_selector(|| "discard-settings".into()),
-                )
-                .child(
-                    window_action_button(
-                        "save-settings",
-                        "Save changes",
-                        true,
-                        theme,
-                        cx,
-                        Self::save,
-                    )
-                    .map(Self::control_focus)
-                    .debug_selector(|| "save-settings".into()),
                 )
             })
             .when_some(
@@ -982,32 +1059,50 @@ impl Render for SettingsPage {
             Section::Advanced => self.advanced_section(theme, cx).into_any_element(),
         };
 
+        let save_button = window_action_button(
+            "save-settings",
+            crate::ui::icon_label("icons/check.svg", "Save changes"),
+            true,
+            theme,
+            cx,
+            Self::save,
+        )
+        .map(Self::control_focus)
+        .debug_selector(|| "save-settings".into());
+
         div()
             .flex()
             .justify_center()
             .size_full()
             .min_h_0()
             .p(px(16.))
+            .px(crate::ui::page_inset(window, cx))
             .bg(theme.background)
             .text_color(theme.foreground)
-            .text_size(px(13.))
+            .text_size(px(12.))
             .child(
                 div()
                     .tab_group()
                     .flex()
                     .flex_col()
                     .w_full()
-                    .max_w(px(800.))
+                    .max_w(px(960.))
                     .min_w_0()
                     .min_h_0()
                     .gap(px(16.))
+                    .child(crate::ui::page_header_row(
+                        "Settings",
+                        "",
+                        save_button,
+                        theme,
+                    ))
                     .child(self.section_tabs(
-                        crate::shell::workspace_width(window) >= px(700.),
+                        crate::shell::workspace_width(window, cx) >= px(700.),
                         theme,
                         cx,
                     ))
                     .child(
-                        page_frame("settings-scroll", theme)
+                        page_frame(("settings-scroll", self.section as usize), theme)
                             .role(gpui::Role::TabPanel)
                             .aria_label(SECTIONS[self.section as usize].1)
                             .debug_selector(|| "settings-scroll".into())
@@ -1015,7 +1110,8 @@ impl Render for SettingsPage {
                             .child(crate::ui::fade_in_view(
                                 ("settings-section", self.section as usize),
                                 div().flex_shrink_0().child(section),
-                            )),
+                            ))
+                            .map(|frame| crate::ui::with_scrollbar(frame, window, cx)),
                     )
                     .when_some(self.error.clone(), |el, message| {
                         el.child(
@@ -1097,7 +1193,9 @@ mod tests {
             let panel = cx.debug_bounds("settings-panel-Application").unwrap();
             let field = cx.debug_bounds("settings-row-Device name").unwrap();
             let startup = cx.debug_bounds("settings-row-Start with Windows").unwrap();
+            let dark = cx.debug_bounds("settings-row-Dark mode").unwrap();
             assert_eq!(startup.top() - field.bottom(), px(1.));
+            assert_eq!(dark.top() - startup.bottom(), px(1.));
             let (scale, quads) =
                 cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
             // The section fades in. Verify the visible divider geometry during the fade.
@@ -1108,11 +1206,14 @@ mod tests {
             for (row, selector) in [
                 (field, "settings-control-Device name"),
                 (startup, "settings-control-Start with Windows"),
+                (dark, "settings-control-Dark mode"),
             ] {
                 let control = cx.debug_bounds(selector).unwrap();
                 assert!(panel.top() < row.top() && row.bottom() < panel.bottom());
                 assert!(row.top() < control.top() && control.bottom() < row.bottom());
-                assert_eq!(row.right() - control.right(), px(12.));
+                assert_eq!(row.right(), control.right());
+                // 1 px panel border + 20 px panel padding.
+                assert_eq!(panel.right() - control.right(), px(21.));
             }
         }
     }
@@ -1160,7 +1261,7 @@ mod tests {
                 assert!(page.read_with(&cx, |page, _| page.section == section));
                 assert_eq!(tab_bounds(&mut cx), initial, "settings tabs shifted");
                 let tab = cx.debug_bounds(selector).unwrap();
-                assert_eq!(tab.size.height, px(32.));
+                assert_eq!(tab.size.height, px(29.));
                 assert!(tab.left() >= form.left() && tab.right() <= form.right());
                 assert!(tab.bottom() < form.top());
                 let version = cx.debug_bounds("settings-version").unwrap();
@@ -1175,7 +1276,9 @@ mod tests {
         cx.simulate_resize(gpui::size(px(592.), px(356.)));
         draw(&mut cx);
         let version = cx.debug_bounds("settings-version").unwrap();
-        assert!(cx.debug_bounds("save-settings").is_none());
+        let header_save = cx.debug_bounds("save-settings").unwrap();
+        assert!(header_save.bottom() <= px(76.));
+        assert!(cx.debug_bounds("discard-settings").is_none());
         let form = cx.debug_bounds("settings-scroll").unwrap();
         cx.simulate_event(gpui::ScrollEvent {
             position: form.center(),
@@ -1219,14 +1322,36 @@ mod tests {
         let error = cx.debug_bounds("settings-error").unwrap();
         let save = cx.debug_bounds("save-settings").unwrap();
         let discard = cx.debug_bounds("discard-settings").unwrap();
-        assert!(error.bottom() < save.top() && save.bottom() <= px(356.));
-        assert!(version.right() < discard.left() && discard.right() < save.left());
+        assert_eq!(save, header_save);
+        assert!(error.bottom() <= version.top() && error.bottom() <= discard.top());
+        assert!(version.right() < discard.left());
+        assert!(discard.right() <= px(592. - 16.));
         assert!(save.right() <= px(592. - 16.));
         click(&mut cx, "discard-settings");
         assert!(!page.read_with(&cx, |page, _| page.is_dirty()));
-        assert!(cx.debug_bounds("save-settings").is_none());
+        assert!(cx.debug_bounds("discard-settings").is_none());
         assert!(cx.debug_bounds("settings-error").is_none());
+        assert_eq!(cx.debug_bounds("save-settings").unwrap(), header_save);
         assert_eq!(cx.debug_bounds("settings-version").unwrap(), version);
+    }
+
+    #[gpui::test]
+    async fn dark_mode_switch_applies_immediately_without_dirtying_draft(cx: &mut TestAppContext) {
+        let (page, mut cx) = settings_window(cx).await;
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        draw(&mut cx);
+        let initial = crate::theme::dark_mode();
+        let row = cx.debug_bounds("settings-row-Dark mode").unwrap();
+        let panel = cx.debug_bounds("settings-panel-Application").unwrap();
+        assert!(panel.contains(&row.center()));
+        assert!(cx.debug_bounds("settings-control-Dark mode").is_some());
+
+        click(&mut cx, "settings-row-Dark mode");
+        assert_eq!(crate::theme::dark_mode(), !initial);
+        assert!(!page.read_with(&cx, |page, _| page.is_dirty()));
+        click(&mut cx, "settings-control-Dark mode");
+        assert_eq!(crate::theme::dark_mode(), initial);
+        assert!(!page.read_with(&cx, |page, _| page.is_dirty()));
     }
 
     #[gpui::test]
@@ -1234,6 +1359,7 @@ mod tests {
         let (page, mut cx) = settings_window(cx).await;
         draw(&mut cx);
         cx.update(|window, cx| {
+            window.focus_next(cx);
             window.focus_next(cx);
             window.focus_next(cx);
         });

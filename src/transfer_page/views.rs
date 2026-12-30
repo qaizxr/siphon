@@ -34,46 +34,44 @@ impl TransferPage {
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(8.))
-            .py(px(8.))
-            .border_t_1()
-            .border_color(theme.border)
+            .gap(px(14.))
+            .min_h(px(68.))
+            .py(px(14.))
             .hover(|style| style.bg(theme.surface_hover.opacity(0.35)))
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .min_w(px(190.))
+                    .min_w(px(150.))
                     .items_center()
-                    .gap(px(8.))
-                    .child(row_icon(kind_icon(&peer.kind), theme))
+                    .gap(px(14.))
+                    .child(
+                        gpui::img("visuals/type-computer.svg")
+                            .size(px(54.))
+                            .flex_shrink_0(),
+                    )
                     .child(
                         div()
                             .flex()
                             .min_w_0()
                             .flex_col()
-                            .gap(px(2.))
+                            .gap(px(3.))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(14.))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(peer.name.clone()),
-                                    )
-                                    .when(trusted, |el| {
-                                        el.child(status_text("Paired", theme.muted_foreground))
-                                    }),
+                                    .truncate()
+                                    .text_size(px(15.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(peer.name.clone()),
                             )
-                            .child(muted(
-                                format!("{} · {}", kind_label(&peer.kind), peer.ip),
-                                12.,
-                                theme,
-                            )),
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{} · {}", kind_label(&peer.kind), peer.ip)),
+                            ),
                     ),
             )
             .child(
@@ -83,10 +81,10 @@ impl TransferPage {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        window_action_button(
+                        crate::ui::window_icon_tool_button(
                             SharedString::from(format!("text-{ip}")),
-                            "Text",
-                            false,
+                            "visuals/clipboard.svg",
+                            "Send text",
                             theme,
                             cx,
                             move |page, window, cx| {
@@ -103,49 +101,55 @@ impl TransferPage {
                         )
                         .debug_selector(|| "peer-text".into()),
                     )
-                    .when(!trusted, |el| {
-                        el.child(action_button(
-                            SharedString::from(format!("pair-{ip}")),
-                            "Pair",
-                            false,
-                            theme,
-                            cx,
-                            move |page, cx| {
-                                let lan = page.lan.clone();
-                                let ip = ip_pair.clone();
-                                crate::ui::run_async(
-                                    cx,
-                                    async move { lan::start_pair(&lan, &ip, Some(port)).await },
-                                    |page, result, cx| {
-                                        match result {
-                                            Ok(_) => page.error = None,
-                                            Err(err) => page.error = Some(err.into()),
-                                        }
-                                        page.reload();
-                                        cx.notify();
-                                    },
-                                );
-                            },
-                        ))
-                    })
-                    .child(action_button(
-                        SharedString::from(format!("files-{ip}")),
-                        icon_label("icons/file.svg", "Files"),
-                        true,
-                        theme,
-                        cx,
-                        move |page, cx| page.send_files(ip_files.clone(), port, false, cx),
-                    ))
                     .child(
-                        action_button(
+                        crate::ui::icon_tool_button(
                             SharedString::from(format!("folder-{ip}")),
-                            icon_label("icons/folder-open.svg", "Folder"),
-                            false,
+                            "icons/folder-open.svg",
+                            "Send folder",
                             theme,
                             cx,
                             move |page, cx| page.send_files(ip_folder.clone(), port, true, cx),
                         )
                         .debug_selector(|| "send-folder".into()),
+                    )
+                    .when(!trusted, |el| {
+                        el.child(
+                            action_button(
+                                SharedString::from(format!("pair-{ip}")),
+                                icon_label("visuals/link.svg", "Pair"),
+                                false,
+                                theme,
+                                cx,
+                                move |page, cx| {
+                                    let lan = page.lan.clone();
+                                    let ip = ip_pair.clone();
+                                    crate::ui::run_async(
+                                        cx,
+                                        async move { lan::start_pair(&lan, &ip, Some(port)).await },
+                                        |page, result, cx| {
+                                            match result {
+                                                Ok(_) => page.error = None,
+                                                Err(err) => page.error = Some(err.into()),
+                                            }
+                                            page.reload();
+                                            cx.notify();
+                                        },
+                                    );
+                                },
+                            )
+                            .debug_selector(|| "peer-pair".into()),
+                        )
+                    })
+                    .child(
+                        action_button(
+                            SharedString::from(format!("files-{ip}")),
+                            icon_label("icons/up.svg", "Send files"),
+                            true,
+                            theme,
+                            cx,
+                            move |page, cx| page.send_files(ip_files.clone(), port, false, cx),
+                        )
+                        .debug_selector(|| "send-files".into()),
                     ),
             )
             .into_any_element()
@@ -182,7 +186,7 @@ impl TransferPage {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .py(px(8.)).border_t_1().border_color(theme.border)
+            .py(px(12.))
             .child(
                 div()
                     .flex()
@@ -200,7 +204,7 @@ impl TransferPage {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_size(px(14.))
+                                    .text_size(px(12.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .truncate()
                                     .child(prompt.name.clone()),
@@ -224,7 +228,7 @@ impl TransferPage {
                             )
                             .child(
                                 div()
-                                    .text_size(px(17.))
+                                    .text_size(px(14.))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme.accent_text)
                                     .child(format_code(&prompt.code)),
@@ -343,9 +347,7 @@ impl TransferPage {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .py(px(8.))
-            .border_t_1()
-            .border_color(theme.border)
+            .py(px(12.))
             .child(
                 div()
                     .flex()
@@ -363,7 +365,7 @@ impl TransferPage {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_size(px(14.))
+                                    .text_size(px(12.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .truncate()
                                     .child(offer.from_name.clone()),
@@ -601,8 +603,8 @@ impl TransferPage {
         let destination = transfer.destination.clone();
         let finished = transfer_finished(transfer);
         let (direction, dir_icon) = match transfer.direction.as_str() {
-            "send" => ("Sending to", "icons/up.svg"),
-            "receive" => ("Receiving from", "icons/down.svg"),
+            "send" => ("To", "icons/up.svg"),
+            "receive" => ("From", "icons/down.svg"),
             other => (other, "icons/transfer.svg"),
         };
         let color = if transfer.error.is_some() || transfer.status == "failed" {
@@ -615,32 +617,70 @@ impl TransferPage {
             theme.accent_text
         };
 
+        let percent = (fraction * 100.).round() as u32;
+        let peer_kind = self
+            .peers
+            .iter()
+            .find(|peer| peer.ip == transfer.peer_ip)
+            .map(|peer| kind_label(&peer.kind))
+            .unwrap_or("LAN");
+        let title = if transfer.current_file.is_empty() {
+            format!("{direction} {}", transfer.peer_name)
+        } else {
+            transfer.current_file.clone()
+        };
+        let detail = format!("{direction} {} · {peer_kind}", transfer.peer_name);
+        let remaining = transfer
+            .total_bytes
+            .saturating_sub(transfer.transferred_bytes);
+        let eta = if !finished && transfer.speed_bps > 0 && remaining > 0 {
+            let secs = remaining / transfer.speed_bps;
+            if secs >= 60 {
+                format!("{}m {}s left", secs / 60, secs % 60)
+            } else {
+                format!("{secs}s left")
+            }
+        } else {
+            String::new()
+        };
+
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .py(px(8.))
-            .border_t_1()
-            .border_color(theme.border)
+            .gap(px(if finished { 8. } else { 0. }))
+            .when(finished, |el| el.py(px(10.)))
+            .when(!finished, |el| el.pt(px(20.)).pb(px(18.)))
+            .min_w(px(0.))
+            .min_h(px(if finished { 56. } else { 0. }))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .child(
                         div()
                             .flex()
                             .flex_1()
-                            .min_w(px(0.))
+                            .min_w(px(150.))
                             .items_center()
-                            .gap(px(8.))
-                            .child(
-                                crate::ui::row_icon(dir_icon, theme)
-                                    .size(px(16.))
-                                    .text_color(color),
-                            )
+                            .gap(px(if finished { 10. } else { 14. }))
+                            .when(transfer.current_file.is_empty(), |el| {
+                                el.child(crate::ui::icon_badge(
+                                    dir_icon,
+                                    if finished { 36. } else { 50. },
+                                    theme,
+                                ))
+                            })
+                            .when(!transfer.current_file.is_empty(), |el| {
+                                el.child(crate::ui::file_art(
+                                    &transfer.current_file,
+                                    "icons/file.svg",
+                                    if finished { 36. } else { 50. },
+                                    theme,
+                                ))
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -651,90 +691,153 @@ impl TransferPage {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(14.))
+                                            .text_size(px(if finished { 14. } else { 15.5 }))
                                             .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(format!("{direction} {}", transfer.peer_name)),
+                                            .text_color(theme.foreground)
+                                            .child(title),
                                     )
-                                    .child(muted(
-                                        format!(
-                                            "{}, {} / {}, {}",
-                                            transfer.status,
-                                            format_bytes(transfer.transferred_bytes),
-                                            format_bytes(transfer.total_bytes),
-                                            format_speed(transfer.speed_bps),
-                                        ),
-                                        12.,
-                                        theme,
-                                    ))
-                                    .when(!transfer.current_file.is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(12.))
-                                                .text_color(theme.muted_foreground)
-                                                .child(transfer.current_file.clone()),
-                                        )
-                                    }),
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(13.))
+                                            .text_color(theme.muted_foreground)
+                                            .child(detail),
+                                    ),
                             ),
                     )
-                    .when(!finished, |el| {
-                        el.child(
-                            crate::ui::stop_button(
-                                SharedString::from(format!("transfer-cancel-{id}")),
-                                icon_label("icons/stop-circle.svg", "Cancel"),
-                                theme,
-                                cx,
-                                move |page, cx| {
-                                    lan::cancel_transfer(&page.lan, &id);
-                                    page.reload();
-                                    cx.notify();
-                                },
-                            )
-                            .debug_selector(|| "cancel-transfer".into()),
-                        )
-                    })
-                    .when(
-                        finished && transfer.status == "completed" && !destination.is_empty(),
-                        |el| {
-                            el.child(action_button(
-                                SharedString::from(format!("transfer-open-{id_open}")),
-                                icon_label("icons/folder-open.svg", "Open folder"),
-                                false,
-                                theme,
-                                cx,
-                                move |page, cx| {
-                                    match platform::open_path(&destination) {
-                                        Ok(()) => page.error = None,
-                                        Err(message) => page.error = Some(message.into()),
-                                    }
-                                    cx.notify();
-                                },
-                            ))
-                        },
-                    ),
-            )
-            .child(
-                div()
-                    .h(px(4.))
-                    .rounded(px(crate::ui::PROGRESS_RADIUS))
-                    .overflow_hidden()
-                    .bg(theme.muted)
                     .child(
                         div()
-                            .h_full()
-                            .rounded(px(crate::ui::PROGRESS_RADIUS))
-                            .bg(color)
-                            .with_spring(
-                                SharedString::from(format!("transfer-progress-{}", transfer.id)),
-                                SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(fraction),
-                                |el, value| {
-                                    el.w(gpui::Length::Definite(gpui::DefiniteLength::Fraction(
-                                        value.clamp(0.0, 1.0),
-                                    )))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(10.))
+                            .when(!finished, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(theme.accent_text)
+                                        .child(format!("{percent}%")),
+                                )
+                            })
+                            .when(!finished, |el| {
+                                el.child(
+                                    crate::ui::ghost_icon_button(
+                                        SharedString::from(format!("transfer-cancel-{id}")),
+                                        "icons/close.svg",
+                                        "Cancel transfer",
+                                        theme,
+                                        cx,
+                                        move |page, cx| {
+                                            lan::cancel_transfer(&page.lan, &id);
+                                            page.reload();
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "cancel-transfer".into()),
+                                )
+                            })
+                            .when(finished, |el| {
+                                el.child(status_text(
+                                    if transfer.status == "completed" {
+                                        "Completed"
+                                    } else if transfer.status == "failed" {
+                                        "Failed"
+                                    } else {
+                                        "Stopped"
+                                    },
+                                    color,
+                                ))
+                            })
+                            .when(
+                                finished
+                                    && transfer.status == "completed"
+                                    && !destination.is_empty(),
+                                |el| {
+                                    el.child(
+                                        action_button(
+                                            SharedString::from(format!("transfer-open-{id_open}")),
+                                            icon_label("icons/folder-open.svg", "Open folder"),
+                                            false,
+                                            theme,
+                                            cx,
+                                            move |page, cx| {
+                                                match platform::open_path(&destination) {
+                                                    Ok(()) => page.error = None,
+                                                    Err(message) => {
+                                                        page.error = Some(message.into())
+                                                    }
+                                                }
+                                                cx.notify();
+                                            },
+                                        )
+                                        .h(px(32.)),
+                                    )
                                 },
                             ),
                     ),
             )
+            .when(!finished, |el| {
+                el.child(
+                    div()
+                        .mt(px(13.))
+                        .h(px(6.))
+                        .rounded(px(crate::ui::PROGRESS_RADIUS))
+                        .overflow_hidden()
+                        .bg(theme.progress_track)
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded(px(crate::ui::PROGRESS_RADIUS))
+                                .bg(gpui::linear_gradient(
+                                    90.,
+                                    gpui::linear_color_stop(
+                                        gpui::Hsla::from(gpui::rgb(0x3097ff)),
+                                        0.,
+                                    ),
+                                    gpui::linear_color_stop(theme.chart_5, 1.),
+                                ))
+                                .with_spring(
+                                    SharedString::from(format!(
+                                        "transfer-progress-{}",
+                                        transfer.id
+                                    )),
+                                    SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(fraction),
+                                    |el, value| {
+                                        el.w(gpui::Length::Definite(
+                                            gpui::DefiniteLength::Fraction(value.clamp(0.0, 1.0)),
+                                        ))
+                                    },
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(13.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "{} of {}",
+                            format_bytes(transfer.transferred_bytes),
+                            format_bytes(transfer.total_bytes)
+                        ))
+                        .child(div().flex_1())
+                        .child(format_speed(transfer.speed_bps))
+                        .when(!eta.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .size(px(2.5))
+                                    .rounded_full()
+                                    .bg(theme.muted_foreground.opacity(0.8)),
+                            )
+                            .child(eta)
+                        }),
+                )
+            })
             .when_some(transfer.error.clone(), |el, err| {
                 el.child(crate::ui::error_line(err.into(), theme))
             })

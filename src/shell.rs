@@ -3,8 +3,10 @@
 use gpui::{
     AnimationExt as _, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
     IntoElement, KeyBinding, ParentElement, Render, SharedString, SpringAnimation,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px,
+    svg,
 };
+use gpui_component::InteractiveElementExt as _;
 #[cfg(test)]
 use siphon_core::lan::LanState;
 
@@ -19,6 +21,9 @@ gpui::actions!(
         NavigateLibrary,
         NavigateSettings,
         FocusLinkInput,
+        OpenTorrentFile,
+        DownloadHistory,
+        ToggleSidebar,
         FocusSearch,
     ]
 );
@@ -33,11 +38,22 @@ use crate::speedtest_page::SpeedTestPage;
 use crate::theme::{Palette, palette};
 use crate::transfer_page::TransferPage;
 
-const RAIL_WIDTH: f32 = 48.;
-const SIDEBAR_WIDTH: f32 = 168.;
+const RAIL_WIDTH: f32 = 78.;
+const SIDEBAR_WIDTH: f32 = 226.;
+const TAB_HEIGHT: f32 = 41.;
 
-fn nav_width(window: &Window) -> f32 {
-    if window.viewport_size().width < px(1060.) {
+const SIDEBAR_BREAKPOINT: f32 = 1060.;
+const ACTIVITY_HEIGHT: f32 = 690.;
+
+pub(crate) fn shows_sidebar_activity(window: &Window, cx: &gpui::App) -> bool {
+    window.viewport_size().height >= px(ACTIVITY_HEIGHT)
+        && window.root::<Shell>().flatten().is_some_and(|shell| {
+            nav_width(window, shell.read(cx).sidebar_collapsed) == SIDEBAR_WIDTH
+        })
+}
+
+fn nav_width(window: &Window, collapsed: bool) -> f32 {
+    if collapsed || window.viewport_size().width < px(SIDEBAR_BREAKPOINT) {
         RAIL_WIDTH
     } else {
         SIDEBAR_WIDTH
@@ -45,10 +61,10 @@ fn nav_width(window: &Window) -> f32 {
 }
 
 /// Pages also render standalone in the visual test harness.
-pub(crate) fn workspace_width(window: &Window) -> gpui::Pixels {
+pub(crate) fn workspace_width(window: &Window, cx: &gpui::App) -> gpui::Pixels {
     let width = window.viewport_size().width;
-    if window.root::<Shell>().flatten().is_some() {
-        width - px(nav_width(window))
+    if let Some(shell) = window.root::<Shell>().flatten() {
+        width - px(nav_width(window, shell.read(cx).sidebar_collapsed))
     } else {
         width
     }
@@ -70,9 +86,9 @@ impl Route {
         Route::Downloads,
         Route::Transfer,
         Route::Share,
+        Route::Library,
         Route::Networks,
         Route::SpeedTest,
-        Route::Library,
         Route::Settings,
     ];
 
@@ -90,13 +106,13 @@ impl Route {
 
     fn icon(self) -> &'static str {
         match self {
-            Route::Downloads => "icons/download.svg",
-            Route::Transfer => "icons/transfer.svg",
-            Route::Share => "icons/share.svg",
-            Route::Networks => "icons/networks.svg",
-            Route::SpeedTest => "icons/speedtest.svg",
-            Route::Library => "icons/library.svg",
-            Route::Settings => "icons/settings.svg",
+            Route::Downloads => "visuals/downloads.svg",
+            Route::Transfer => "visuals/transfer.svg",
+            Route::Share => "visuals/share.svg",
+            Route::Networks => "visuals/networks.svg",
+            Route::SpeedTest => "visuals/speed.svg",
+            Route::Library => "visuals/library.svg",
+            Route::Settings => "visuals/settings.svg",
         }
     }
 }
@@ -105,9 +121,9 @@ pub struct Shell {
     backend: Backend,
     focus_handle: FocusHandle,
     navigation_focus: FocusHandle,
+    sidebar_collapsed: bool,
     tab_focus: [FocusHandle; Route::ALL.len()],
     route: Route,
-    last_titlebar_dark: Option<bool>,
     pending_transfers: usize,
     downloads: Entity<DownloadsPage>,
     library: Entity<LibraryPage>,
@@ -140,20 +156,32 @@ impl Shell {
         let transfer = cx.new(|cx| TransferPage::new(window, cx, backend.lan.clone()));
         let settings = cx.new(|cx| SettingsPage::new(window, cx, backend.clone()));
 
+        let sidebar_collapsed = downloads.read(cx).is_table();
+        let mut table = sidebar_collapsed;
         let mut active = downloads.read(cx).active_count();
-        cx.observe(&downloads, move |_, page, cx| {
-            let count = page.read(cx).active_count();
-            if count != active {
+        cx.observe(&downloads, move |shell, page, cx| {
+            let page = page.read(cx);
+            let count = page.active_count();
+            if table != page.is_table() {
+                table = page.is_table();
+                shell.sidebar_collapsed = table;
+                cx.notify();
+            }
+            if count != active || !shell.sidebar_collapsed {
                 active = count;
                 cx.notify();
             }
         })
         .detach();
-        let mut sharing = share.read(cx).running();
+        let mut sharing = {
+            let page = share.read(cx);
+            (page.running(), page.pending_upload_count())
+        };
         cx.observe(&share, move |_, page, cx| {
-            let running = page.read(cx).running();
-            if running != sharing {
-                sharing = running;
+            let page = page.read(cx);
+            let state = (page.running(), page.pending_upload_count());
+            if state != sharing {
+                sharing = state;
                 cx.notify();
             }
         })
@@ -178,17 +206,15 @@ impl Shell {
             KeyBinding::new("ctrl-7", NavigateSettings, None),
             KeyBinding::new("ctrl-f", FocusSearch, None),
             KeyBinding::new("ctrl-l", FocusLinkInput, None),
+            KeyBinding::new("ctrl-o", OpenTorrentFile, None),
+            KeyBinding::new("ctrl-h", DownloadHistory, None),
+            KeyBinding::new("ctrl-b", ToggleSidebar, None),
         ]);
 
-        let weak_shell = cx.weak_entity();
         window
             .observe_window_appearance(move |window, cx| {
-                // GPUI unconditionally calls configure_dwm_dark_mode after this
-                // observer on WM_SETTINGCHANGE, which can flip caption glyphs
-                // when Siphon forces dark mode. Force re-tint.
-                let _ = weak_shell.update(cx, |shell, _| {
-                    shell.last_titlebar_dark = None;
-                });
+                #[cfg(windows)]
+                crate::theme::sync_motion(cx);
                 window.refresh();
             })
             .detach();
@@ -219,9 +245,9 @@ impl Shell {
             backend,
             focus_handle,
             navigation_focus: cx.focus_handle(),
+            sidebar_collapsed,
             tab_focus: Route::ALL.map(|_| cx.focus_handle()),
             route: Route::Downloads,
-            last_titlebar_dark: None,
             pending_transfers,
             downloads,
             library,
@@ -277,26 +303,140 @@ impl Shell {
         }
     }
 
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.viewport_size().width >= px(SIDEBAR_BREAKPOINT) {
+            self.sidebar_collapsed = !self.sidebar_collapsed;
+            cx.notify();
+        }
+    }
+
     fn sidebar(
         &self,
         window: &Window,
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let compact = nav_width(window) == RAIL_WIDTH;
-        div()
+        let width = nav_width(window, self.sidebar_collapsed);
+        let compact = width == RAIL_WIDTH;
+        let forced_rail = window.viewport_size().width < px(SIDEBAR_BREAKPOINT);
+        let expanded_target = !self.sidebar_collapsed;
+        let tall = window.viewport_size().height >= px(ACTIVITY_HEIGHT);
+        let group = |name: &'static str| {
+            div()
+                .pl(px(12.))
+                .text_size(px(12.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.sidebar_dim)
+                .mb(px(4.))
+                .child(name)
+        };
+        let can_toggle = window.viewport_size().width >= px(SIDEBAR_BREAKPOINT);
+        let collapsed = self.sidebar_collapsed;
+        let toggle_label = if collapsed {
+            "Expand sidebar"
+        } else {
+            "Collapse sidebar"
+        };
+        let toggle_icon = if collapsed {
+            "visuals/sidebar-right.svg"
+        } else {
+            "visuals/sidebar-left.svg"
+        };
+        let toggle_ink = theme.sidebar_icon;
+        let toggle_accent = theme.sidebar_accent_foreground;
+        let toggle_wash = theme.sidebar_accent;
+        let ring = theme.ring;
+        let sidebar_toggle = div()
+            .id("toggle-sidebar")
+            .debug_selector(|| "toggle-sidebar".into())
+            .role(gpui::Role::Button)
+            .aria_label(toggle_label)
+            .aria_expanded(!collapsed)
+            .tab_index(0)
+            .cursor_pointer()
+            .group("sidebar-toggle")
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .size(px(34.))
+            .rounded(px(9.))
+            .hover(move |style| style.bg(toggle_wash))
+            .active(move |style| style.bg(toggle_wash))
+            .focus_visible(move |style| {
+                style.shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), ring.opacity(0.35)).spread_radius(px(2.)),
+                    gpui::BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)),
+                ])
+            })
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(format!("{toggle_label}   Ctrl+B"))
+                    .build(window, cx)
+            })
+            .on_click(cx.listener(|shell, _, window, cx| shell.toggle_sidebar(window, cx)))
+            .child(
+                svg()
+                    .path(toggle_icon)
+                    .size(px(if collapsed { 20. } else { 18. }))
+                    .text_color(toggle_ink)
+                    .group_hover("sidebar-toggle", move |style| {
+                        style.text_color(toggle_accent)
+                    }),
+            );
+        let navigation = div()
             .id("navigation")
             .role(gpui::Role::TabList)
             .aria_label("Navigation")
             .track_focus(&self.navigation_focus)
             .tab_group()
+            .relative()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .w(px(nav_width(window)))
-            .px(px(6.))
-            .py(px(8.))
-            .gap(px(4.))
+            .h_full()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .pt(px(if tall { 0. } else { 10. }))
+            .pb(px(15.))
+            .gap(px(3.))
+            .child(
+                div()
+                    .debug_selector(|| "sidebar-brand".into())
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(if tall { 91. } else { 43. }))
+                    .when(compact, |el| el.justify_center())
+                    .when(!compact, |el| el.pl(px(9.)).pr(px(4.)))
+                    .child(
+                        div()
+                            .id("brand-drag")
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(10.))
+                            .when(compact, |el| el.justify_center())
+                            .window_control_area(WindowControlArea::Drag)
+                            .child(gpui::img("visuals/siphon.svg").size(px(34.)))
+                            .when(!compact, |el| {
+                                el.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(21.))
+                                        .text_color(theme.foreground)
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child("Siphon"),
+                                )
+                            }),
+                    ),
+            )
+            .when(!compact && tall, |el| el.child(group("Files").mt(px(8.))))
             .children(
                 Route::ALL
                     .into_iter()
@@ -308,16 +448,51 @@ impl Shell {
                             .flex_col()
                             .flex_shrink_0()
                             .when(r == Route::Networks, |el| {
-                                el.child(div().h(px(1.)).mx(px(8.)).my(px(8.)).bg(theme.border))
+                                if compact || !tall {
+                                    el.child(
+                                        div().h(px(1.)).mx(px(8.)).my(px(10.)).bg(theme.border),
+                                    )
+                                } else {
+                                    el.child(group("Tools").mt(px(18.)))
+                                }
                             })
                             .child(tab)
-                            .into_any_element()
-                    })
-                    .collect::<Vec<_>>(),
+                    }),
             )
             .child(div().flex_1())
-            .child(div().h(px(1.)).mx(px(4.)).bg(theme.control_border))
-            .child(self.tab(Route::Settings, compact, theme, cx))
+            .when(!compact && tall, |el| {
+                el.child(self.downloads.read(cx).sidebar_activity(theme))
+            })
+            .child(div().h(px(1.)).mx(px(8.)).mb(px(10.)).bg(theme.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .when(compact, |el| el.flex_col())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .when(!compact, |el| el.flex_1())
+                            .when(compact, |el| el.w_full())
+                            .child(self.tab(Route::Settings, compact, theme, cx)),
+                    )
+                    .when(can_toggle, |el| el.child(sidebar_toggle)),
+            );
+        navigation.with_spring(
+            "sidebar-spring",
+            SpringAnimation::new(crate::ui::SMOOTH_SPRING).to(expanded_target),
+            move |el, phase| {
+                let expanded = if forced_rail {
+                    0.0
+                } else {
+                    phase.0.clamp(0.0, 1.0)
+                };
+                let width = RAIL_WIDTH + (SIDEBAR_WIDTH - RAIL_WIDTH) * expanded;
+                let padding = 9. + 3. * expanded;
+                el.w(px(width)).px(px(padding))
+            },
+        )
     }
 
     fn tab(
@@ -331,25 +506,16 @@ impl Shell {
         let count = match route {
             Route::Transfer => self.pending_transfers,
             Route::Downloads => self.downloads.read(cx).active_count(),
+            Route::Share => self.share.read(cx).pending_upload_count(),
             _ => 0,
         };
         let live = (route == Route::Share && self.share.read(cx).running())
             || (route == Route::Networks && self.networks.read(cx).enabled_count() >= 2);
         let active_bg = theme.sidebar_accent;
-        let fg_off = if live {
-            theme.success
-        } else if count > 0 {
-            theme.accent_text
-        } else {
-            theme.muted_foreground
-        };
-        let fg_on = theme.accent_text;
-        let icon_off = fg_off;
-        let icon_on = if live {
-            theme.success
-        } else {
-            theme.accent_text
-        };
+        let fg_off = theme.sidebar_foreground;
+        let fg_on = theme.sidebar_accent_foreground;
+        let icon_off = theme.sidebar_icon;
+        let icon_on = theme.sidebar_accent_foreground;
         let tab = div()
             .id(SharedString::from(route.label()))
             .debug_selector(|| route.label().to_owned())
@@ -357,16 +523,17 @@ impl Shell {
             .aria_label(match route {
                 Route::Downloads if count > 0 => format!("Downloads, {count} active"),
                 Route::Transfer if count > 0 => format!("Transfer, {count} pending"),
+                Route::Share if count > 0 => format!("Share, {count} pending uploads"),
                 Route::Share if live => "Share, server running".to_owned(),
                 Route::Networks if live => "Networks, merging".to_owned(),
                 _ => route.label().to_owned(),
             })
             .aria_selected(active)
-            .track_focus(&self.tab_focus[route as usize])
+            .track_focus(&self.tab_focus[Route::ALL.iter().position(|r| *r == route).unwrap()])
             .tab_index(0)
             .on_key_down(
                 cx.listener(move |shell, event: &gpui::KeyDownEvent, window, cx| {
-                    let index = route as usize;
+                    let index = Route::ALL.iter().position(|r| *r == route).unwrap();
                     let last = Route::ALL.len() - 1;
                     match event.keystroke.key.as_str() {
                         "up" => {
@@ -383,33 +550,61 @@ impl Shell {
             )
             .focus_visible(|style| {
                 style.shadow(vec![
-                    gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(2.)),
+                    gpui::BoxShadow::new(px(0.), px(0.), theme.ring.opacity(0.35))
+                        .spread_radius(px(2.)),
+                    gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)),
                 ])
             })
             .cursor_pointer()
             .relative()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(11.))
             .w_full()
-            .when(compact, |el| {
-                el.justify_center().tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(route.label()).build(window, cx)
-                })
+            .when(compact, |el| el.justify_center())
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(format!(
+                    "{}   Ctrl+{}",
+                    route.label(),
+                    route as usize + 1
+                ))
+                .build(window, cx)
             })
-            .when(!compact, |el| el.px(px(11.)))
-            .h(px(36.))
+            .when(!compact, |el| el.px(px(12.)))
+            .h(px(if compact { 46. } else { TAB_HEIGHT }))
             .flex_shrink_0()
             .rounded(px(crate::ui::CONTROL_RADIUS))
-            .text_size(px(13.))
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_size(px(15.))
+            .font_weight(if active {
+                gpui::FontWeight::SEMIBOLD
+            } else {
+                gpui::FontWeight::NORMAL
+            })
             .whitespace_nowrap()
             .when(!active, |el| {
-                el.hover(|style| style.bg(theme.card).text_color(theme.foreground))
-                    .active(|style| style.bg(theme.muted))
+                el.hover(|style| {
+                    style
+                        .bg(theme.sidebar_accent)
+                        .text_color(theme.sidebar_accent_foreground)
+                })
+                .active(|style| {
+                    style
+                        .bg(theme.sidebar_accent)
+                        .text_color(theme.sidebar_accent_foreground)
+                })
             })
             .on_click(cx.listener(move |shell, _, window, cx| shell.navigate(route, window, cx)));
 
+        let badge = if active {
+            theme.primary
+        } else {
+            theme.selection
+        };
+        let label = if active {
+            theme.primary_foreground
+        } else {
+            theme.sidebar_foreground
+        };
         tab.with_spring(
             ("tab-spring", route as usize),
             SpringAnimation::new(crate::ui::SNAPPY_SPRING).to(active),
@@ -420,7 +615,7 @@ impl Shell {
                     .child(
                         svg()
                             .path(route.icon())
-                            .size(px(16.))
+                            .size(px(20.))
                             .flex_shrink_0()
                             .text_color(crate::ui::blend_color(icon_off, icon_on, p)),
                     )
@@ -439,8 +634,13 @@ impl Shell {
                     .when(count > 0 && !compact, |el| {
                         el.child(div().flex_1()).child(
                             div()
-                                .text_size(px(11.))
-                                .text_color(icon_on)
+                                .text_size(px(12.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .px(px(7.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .bg(badge)
+                                .text_color(label)
                                 .child(if count > 99 {
                                     "99+".to_owned()
                                 } else {
@@ -453,28 +653,216 @@ impl Shell {
     }
 }
 
-#[cfg(not(test))]
-fn color_to_rgb(color: gpui::Hsla) -> (u8, u8, u8) {
-    let rgba = color.to_rgb();
-    (
-        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-    )
+/// Native Windows 11 caption buttons are 48 × 32 DIP rectangles flush to the
+/// top-right corner, so Siphon fills its 35 DIP strip edge-to-edge instead of
+/// using inset pills.
+const CAPTION_BUTTON_WIDTH: f32 = 48.;
+const CAPTION_GLYPH_SIZE: f32 = 10.;
+
+#[derive(Clone, Copy)]
+enum CaptionAction {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(Clone, Copy)]
+enum CaptionGlyph {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+impl CaptionGlyph {
+    /// Private-use codepoints shared by Segoe Fluent Icons and Segoe MDL2 Assets.
+    fn icon(self) -> &'static str {
+        match self {
+            CaptionGlyph::Minimize => "\u{e921}",
+            CaptionGlyph::Maximize => "\u{e922}",
+            CaptionGlyph::Restore => "\u{e923}",
+            CaptionGlyph::Close => "\u{e8bb}",
+        }
+    }
+
+    fn asset(self) -> &'static str {
+        match self {
+            CaptionGlyph::Minimize => "visuals/caption-min.svg",
+            CaptionGlyph::Maximize => "visuals/caption-max.svg",
+            CaptionGlyph::Restore => "visuals/caption-restore.svg",
+            CaptionGlyph::Close => "visuals/caption-close.svg",
+        }
+    }
+}
+
+/// Renders one caption glyph with the native Windows icon font when present,
+/// falling back to the bundled 10 DIP SVG outlines elsewhere.
+fn caption_glyph(
+    glyph: CaptionGlyph,
+    ink: gpui::Hsla,
+    hover_ink: Option<gpui::Hsla>,
+    group: &'static str,
+) -> gpui::AnyElement {
+    if let Some(family) = crate::fonts::caption_icon_font() {
+        let layer = |color: gpui::Hsla| {
+            div()
+                .font_family(family)
+                .text_size(px(CAPTION_GLYPH_SIZE))
+                .line_height(px(CAPTION_GLYPH_SIZE))
+                .text_color(color)
+                .child(glyph.icon())
+        };
+        // Shaped text fixes its color during layout, so a `group_hover` color
+        // refinement never reaches it. Stack a pre-colored hover layer and
+        // reveal it with a paint-time opacity refinement instead.
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(layer(ink))
+            .when_some(hover_ink, move |el, hover_ink| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(0.)
+                        .group_hover(group, |style| style.opacity(1.))
+                        .child(layer(hover_ink)),
+                )
+            })
+            .into_any_element()
+    } else {
+        svg()
+            .path(glyph.asset())
+            .size(px(CAPTION_GLYPH_SIZE))
+            .text_color(ink)
+            .when_some(hover_ink, move |el, hover_ink| {
+                el.group_hover(group, move |style| style.text_color(hover_ink))
+            })
+            .into_any_element()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn caption_control(
+    id: &'static str,
+    label: &'static str,
+    area: WindowControlArea,
+    glyph: CaptionGlyph,
+    group: &'static str,
+    action: CaptionAction,
+    theme: &Palette,
+) -> impl IntoElement {
+    let close = matches!(glyph, CaptionGlyph::Close);
+    let hover_bg = if close {
+        theme.caption_close_hover
+    } else {
+        theme.caption_hover
+    };
+    let active_bg = if close {
+        theme.caption_close_pressed
+    } else {
+        theme.caption_pressed
+    };
+    let hover_ink = close.then_some(theme.caption_close_foreground);
+    div()
+        .id(id)
+        .debug_selector(move || label.to_owned())
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .group(group)
+        .window_control_area(area)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .w(px(CAPTION_BUTTON_WIDTH))
+        .h_full()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg))
+        .active(move |style| style.bg(active_bg))
+        .when(cfg!(not(target_os = "windows")), |el| {
+            el.on_click(move |_, window, _| match action {
+                CaptionAction::Minimize => window.minimize_window(),
+                CaptionAction::Maximize => window.zoom_window(),
+                CaptionAction::Close => window.remove_window(),
+            })
+        })
+        .child(caption_glyph(
+            glyph,
+            theme.caption_foreground,
+            hover_ink,
+            group,
+        ))
+}
+
+impl Shell {
+    fn caption(&self, window: &Window, theme: &Palette) -> impl IntoElement {
+        let maximized = window.is_maximized();
+        div()
+            .id("caption")
+            .debug_selector(|| "caption".into())
+            .flex()
+            .items_center()
+            .justify_end()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(35.))
+            .child(
+                div()
+                    .id("titlebar-drag")
+                    .debug_selector(|| "titlebar-drag".into())
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag)
+                    .when(cfg!(not(target_os = "windows")), |el| {
+                        el.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            window.start_window_move();
+                        })
+                        .on_double_click(|_, window, _| window.zoom_window())
+                    }),
+            )
+            .child(caption_control(
+                "caption-minimize",
+                "Minimize",
+                WindowControlArea::Min,
+                CaptionGlyph::Minimize,
+                "caption-minimize-btn",
+                CaptionAction::Minimize,
+                theme,
+            ))
+            .child(caption_control(
+                "caption-toggle-maximize",
+                if maximized { "Restore" } else { "Maximize" },
+                WindowControlArea::Max,
+                if maximized {
+                    CaptionGlyph::Restore
+                } else {
+                    CaptionGlyph::Maximize
+                },
+                "caption-maximize-btn",
+                CaptionAction::Maximize,
+                theme,
+            ))
+            .child(caption_control(
+                "caption-close",
+                "Close",
+                WindowControlArea::Close,
+                CaptionGlyph::Close,
+                "caption-close-btn",
+                CaptionAction::Close,
+                theme,
+            ))
+    }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = palette();
-        if self.last_titlebar_dark != Some(true) {
-            self.last_titlebar_dark = Some(true);
-            #[cfg(not(test))]
-            siphon_core::platform::style_native_titlebar(
-                true,
-                color_to_rgb(theme.sidebar),
-                color_to_rgb(theme.sidebar_foreground),
-            );
-        }
 
         div()
             .id("shell-root")
@@ -489,6 +877,17 @@ impl Render for Shell {
             .on_key_down(
                 cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
                     let key = &event.keystroke;
+                    if key.key == "v"
+                        && key.modifiers == gpui::Modifiers::control()
+                        && shell.route == Route::Downloads
+                        && shell.focus_handle.is_focused(window)
+                    {
+                        shell
+                            .downloads
+                            .update(cx, |page, cx| page.paste_from_keyboard(window, cx));
+                        cx.stop_propagation();
+                        return;
+                    }
                     if key.key == "tab"
                         && key.modifiers.is_subset_of(&gpui::Modifiers::shift())
                         && (shell.focus_handle.is_focused(window)
@@ -516,6 +915,9 @@ impl Render for Shell {
                     }
                 }),
             )
+            .on_action(cx.listener(|shell, _: &ToggleSidebar, window, cx| {
+                shell.toggle_sidebar(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &NavigateDownloads, window, cx| {
                 shell.navigate(Route::Downloads, window, cx)
             }))
@@ -548,6 +950,18 @@ impl Render for Shell {
                     _ => cx.propagate(),
                 }
             }))
+            .on_action(cx.listener(|shell, _: &DownloadHistory, window, cx| {
+                shell.navigate(Route::Downloads, window, cx);
+                shell
+                    .downloads
+                    .update(cx, |page, cx| page.open_history(window, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &OpenTorrentFile, window, cx| {
+                shell.navigate(Route::Downloads, window, cx);
+                shell
+                    .downloads
+                    .update(cx, |page, cx| page.open_from_keyboard(window, cx));
+            }))
             .on_action(cx.listener(|shell, _: &FocusLinkInput, window, cx| {
                 shell.navigate(Route::Downloads, window, cx);
                 shell
@@ -564,24 +978,47 @@ impl Render for Shell {
                         div()
                             .debug_selector(|| "workspace".to_owned())
                             .relative()
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_h_0()
                             .min_w_0()
                             .overflow_hidden()
                             .bg(theme.background)
                             .text_color(theme.foreground)
-                            .child(crate::ui::fade_in_view(
-                                ("route-stage", self.route as usize),
-                                div().size_full().child(match self.route {
-                                    Route::Downloads => self.downloads.clone().into_any_element(),
-                                    Route::Transfer => self.transfer.clone().into_any_element(),
-                                    Route::Share => self.share.clone().into_any_element(),
-                                    Route::Networks => self.networks.clone().into_any_element(),
-                                    Route::SpeedTest => self.speedtest.clone().into_any_element(),
-                                    Route::Library => self.library.clone().into_any_element(),
-                                    Route::Settings => self.settings.clone().into_any_element(),
-                                }),
-                            )),
+                            .child(self.caption(window, theme))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(crate::ui::fade_in_view(
+                                        ("route-stage", self.route as usize),
+                                        div().size_full().child(match self.route {
+                                            Route::Downloads => {
+                                                self.downloads.clone().into_any_element()
+                                            }
+                                            Route::Transfer => {
+                                                self.transfer.clone().into_any_element()
+                                            }
+                                            Route::Share => self.share.clone().into_any_element(),
+                                            Route::Networks => {
+                                                self.networks.clone().into_any_element()
+                                            }
+                                            Route::SpeedTest => {
+                                                self.speedtest.clone().into_any_element()
+                                            }
+                                            Route::Library => {
+                                                self.library.clone().into_any_element()
+                                            }
+                                            Route::Settings => {
+                                                self.settings.clone().into_any_element()
+                                            }
+                                        }),
+                                    )),
+                            ),
                     ),
             )
             .child(self.settings.read(cx).updater.clone())
@@ -593,12 +1030,28 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
 
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn step_sidebar(cx: &mut VisualTestContext, millis: u64) {
+        draw(cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(millis));
+        draw(cx);
+    }
+
+    fn settle_sidebar(cx: &mut VisualTestContext) {
+        step_sidebar(cx, 800);
+    }
+
     #[test]
-    fn main_window_uses_native_caption_and_keeps_resize_controls() {
+    fn main_window_uses_custom_caption_and_keeps_resize_controls() {
         let options = crate::window_options(gpui::Bounds::default());
         let caption = options.titlebar.unwrap();
-        assert!(!caption.appears_transparent);
+        assert!(caption.appears_transparent);
         assert_eq!(caption.title.as_deref(), Some("Siphon"));
+        assert!(options.app_owns_titlebar_drag);
         assert!(options.is_movable && options.is_minimizable && options.is_resizable);
         assert_eq!(
             options.window_min_size,
@@ -645,11 +1098,13 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             assert_eq!(shell.read_with(&cx, |shell, _| shell.route), route);
             let workspace = cx.debug_bounds("workspace").unwrap();
-            assert_eq!(workspace.left(), px(RAIL_WIDTH));
-            assert_eq!(workspace.top(), px(0.));
-            assert_eq!(workspace.size.width, px(712.));
-            assert_eq!(workspace.bottom(), px(520.));
-            assert_eq!(workspace.right(), px(760.));
+            let close_to =
+                |actual: gpui::Pixels, expected: f32| (f32::from(actual) - expected).abs() <= 0.5;
+            assert!(close_to(workspace.left(), RAIL_WIDTH));
+            assert!(close_to(workspace.top(), 0.));
+            assert!(close_to(workspace.size.width, 760. - RAIL_WIDTH));
+            assert!(close_to(workspace.bottom(), 520.));
+            assert!(close_to(workspace.right(), 760.));
         }
     }
 
@@ -679,13 +1134,18 @@ mod tests {
                 shell.navigate(Route::Downloads, window, cx);
             });
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            let name = cx.debug_bounds("queue-Name").unwrap();
-            assert!(
-                name.size.width >= px(150.),
-                "name column at {width}: {name:?}"
-            );
-            assert!(cx.debug_bounds("queue-Download").unwrap().right() <= px(width));
-            assert_eq!(cx.debug_bounds("queue-Upload").is_some(), width >= 1180.);
+            let landing = cx.debug_bounds("download-landing").unwrap();
+            let composer = cx.debug_bounds("link-composer").unwrap();
+            let paste = cx.debug_bounds("empty-link").unwrap();
+            let submit = cx.debug_bounds("download-button").unwrap();
+            assert!(composer.bottom() <= landing.top());
+            assert!(composer.left() >= landing.left() && composer.right() <= landing.right());
+            assert!(submit.right() <= composer.right() && submit.bottom() <= composer.bottom());
+            assert!(landing.contains(&paste.center()));
+            let clipboard = cx.debug_bounds("paste-link").unwrap();
+            assert!(composer.contains(&clipboard.center()) && clipboard.right() < submit.left());
+            assert!(cx.debug_bounds("queue-File name").is_none());
+            assert!(cx.debug_bounds("downloads-filters").is_none());
 
             shell.update_in(&mut cx, |shell, window, cx| {
                 shell.navigate(Route::SpeedTest, window, cx);
@@ -693,7 +1153,7 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let action = cx.debug_bounds("speedtest-action").unwrap();
             let metrics = cx.debug_bounds("speedtest-metrics").unwrap();
-            assert!(action.size.height >= px(38.));
+            assert!(action.size.height >= px(32.));
             assert!(
                 action.bottom() <= metrics.top(),
                 "action at {height}: {action:?}, {metrics:?}"
@@ -765,6 +1225,17 @@ mod tests {
         cx.simulate_keystrokes("ctrl-f");
         let after = cx.update(|window, cx| window.focused(cx));
         assert!(after.is_some() && after != before);
+
+        cx.simulate_keystrokes("ctrl-h");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            shell.read_with(&cx, |shell, cx| shell.route == Route::Downloads
+                && shell.downloads.read(cx).is_history_open_for_test())
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(!shell.read_with(&cx, |shell, cx| {
+            shell.downloads.read(cx).is_history_open_for_test()
+        }));
     }
 
     #[gpui::test]
@@ -814,8 +1285,11 @@ mod tests {
         cx.simulate_scale_factor_change(1.25);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let workspace = cx.debug_bounds("workspace").unwrap();
+        let caption = cx.debug_bounds("caption").unwrap();
+        // The custom caption owns the top strip of the workspace; click just
+        // inside the page scrim beneath it.
         cx.simulate_click(
-            workspace.origin + gpui::point(px(20.), px(20.)),
+            gpui::point(workspace.left() + px(20.), caption.bottom() + px(18.)),
             Default::default(),
         );
         assert!(shell.read_with(&cx, |shell, cx| {
@@ -938,6 +1412,118 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn layout_and_appearance_switch_independently(cx: &mut TestAppContext) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| Shell::new(window, cx, LanState::default()))
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let shell = window.root(&mut cx).unwrap();
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        draw(&mut cx);
+        let initial_mode = crate::theme::dark_mode();
+        assert_eq!(
+            cx.debug_bounds("workspace").unwrap().left(),
+            px(SIDEBAR_WIDTH)
+        );
+        assert!(cx.debug_bounds("toggle-theme").is_none());
+
+        let toggle = cx.debug_bounds("toggle-sidebar").unwrap();
+        cx.simulate_click(toggle.center(), Default::default());
+        settle_sidebar(&mut cx);
+        assert_eq!(cx.debug_bounds("workspace").unwrap().left(), px(RAIL_WIDTH));
+        assert_eq!(crate::theme::dark_mode(), initial_mode);
+
+        let toggle = cx.debug_bounds("toggle-sidebar").unwrap();
+        cx.simulate_click(toggle.center(), Default::default());
+        settle_sidebar(&mut cx);
+        assert_eq!(
+            cx.debug_bounds("workspace").unwrap().left(),
+            px(SIDEBAR_WIDTH)
+        );
+        assert_eq!(crate::theme::dark_mode(), initial_mode);
+
+        shell.update_in(&mut cx, |shell, window, cx| {
+            shell.navigate(Route::Settings, window, cx);
+        });
+        draw(&mut cx);
+        let switch = cx.debug_bounds("settings-control-Dark mode").unwrap();
+        cx.simulate_click(switch.center(), Default::default());
+        draw(&mut cx);
+        assert_eq!(crate::theme::dark_mode(), !initial_mode);
+        assert_eq!(
+            cx.debug_bounds("workspace").unwrap().left(),
+            px(SIDEBAR_WIDTH)
+        );
+        let switch = cx.debug_bounds("settings-control-Dark mode").unwrap();
+        cx.simulate_click(switch.center(), Default::default());
+        draw(&mut cx);
+        assert_eq!(crate::theme::dark_mode(), initial_mode);
+        assert_eq!(
+            cx.debug_bounds("workspace").unwrap().left(),
+            px(SIDEBAR_WIDTH)
+        );
+    }
+
+    #[gpui::test]
+    async fn sidebar_collapse_animates_between_rail_and_sidebar(cx: &mut TestAppContext) {
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| Shell::new(window, cx, LanState::default()))
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        draw(&mut cx);
+        let expanded = cx.debug_bounds("workspace").unwrap();
+        assert_eq!(expanded.left(), px(SIDEBAR_WIDTH));
+
+        let toggle = cx.debug_bounds("toggle-sidebar").unwrap();
+        cx.simulate_click(toggle.center(), Default::default());
+        step_sidebar(&mut cx, 40);
+        let mid = cx.debug_bounds("workspace").unwrap().left();
+        assert!(
+            mid > px(RAIL_WIDTH) && mid < px(SIDEBAR_WIDTH),
+            "collapsed abruptly to {mid:?}"
+        );
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(800));
+        draw(&mut cx);
+        assert_eq!(cx.debug_bounds("workspace").unwrap().left(), px(RAIL_WIDTH));
+        let rail_brand = cx.debug_bounds("sidebar-brand").unwrap();
+        let rail_toggle = cx.debug_bounds("toggle-sidebar").unwrap();
+        let rail_settings = cx.debug_bounds(Route::Settings.label()).unwrap();
+        assert_eq!(rail_brand.size.height, px(91.));
+        assert_eq!(rail_brand.top(), px(0.));
+        assert!(rail_brand.right() <= px(RAIL_WIDTH));
+        assert_eq!(rail_toggle.bottom(), px(745.));
+        assert!(rail_toggle.top() >= rail_settings.bottom());
+        assert!(rail_toggle.left() >= px(0.) && rail_toggle.right() <= px(RAIL_WIDTH));
+
+        let toggle = cx.debug_bounds("toggle-sidebar").unwrap();
+        cx.simulate_click(toggle.center(), Default::default());
+        step_sidebar(&mut cx, 40);
+        let mid = cx.debug_bounds("workspace").unwrap().left();
+        assert!(
+            mid > px(RAIL_WIDTH) && mid < px(SIDEBAR_WIDTH),
+            "expanded abruptly to {mid:?}"
+        );
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(800));
+        draw(&mut cx);
+        assert_eq!(cx.debug_bounds("workspace").unwrap(), expanded);
+    }
+
+    #[gpui::test]
     async fn sidebar_keeps_routes_aligned_and_caption_clear(cx: &mut TestAppContext) {
         let window = cx
             .update(|cx| {
@@ -951,37 +1537,105 @@ mod tests {
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         let shell = window.root(&mut cx).unwrap();
 
-        for width in [760., 920., 939., 940., 1020., 1079., 1080., 1180., 1920.] {
+        for width in [
+            760., 920., 939., 940., 1020., 1059., 1060., 1079., 1080., 1180., 1920.,
+        ] {
             cx.simulate_resize(gpui::size(px(width), px(640.)));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            draw(&mut cx);
 
             let bounds = Route::ALL.map(|route| cx.debug_bounds(route.label()).unwrap());
             let workspace = cx.debug_bounds("workspace").unwrap();
             let settings_rect = cx.debug_bounds(Route::Settings.label()).unwrap();
-            assert_eq!(workspace.left(), px(if width < 1060. { 48. } else { 168. }));
-            assert_eq!(bounds[0].top(), px(8.));
+            assert_eq!(
+                workspace.left(),
+                px(if width < SIDEBAR_BREAKPOINT {
+                    RAIL_WIDTH
+                } else {
+                    SIDEBAR_WIDTH
+                })
+            );
+            let brand = cx.debug_bounds("sidebar-brand").unwrap();
+            assert_eq!(brand.size.height, px(43.));
+            assert_eq!(brand.top(), px(10.));
+            assert!(brand.right() <= workspace.left());
+            assert!(bounds[0].top() > brand.bottom());
+            assert!(brand.top() < settings_rect.top());
+            let toggle = cx.debug_bounds("toggle-sidebar");
+            assert_eq!(toggle.is_some(), width >= SIDEBAR_BREAKPOINT);
+            if let Some(toggle) = toggle {
+                assert_eq!(toggle.size, gpui::size(px(34.), px(34.)));
+                assert!(toggle.right() <= brand.right() && toggle.right() < workspace.left());
+                assert!(toggle.top() >= settings_rect.top());
+                assert!(toggle.left() >= settings_rect.right());
+                assert!(toggle.bottom() <= workspace.bottom() - px(12.));
+            }
+            let rail = width < SIDEBAR_BREAKPOINT;
             for rect in bounds {
-                assert_eq!(rect.size.height, px(36.));
-                assert_eq!(rect.left(), px(6.));
+                assert_eq!(rect.size.height, px(if rail { 46. } else { TAB_HEIGHT }));
+                assert_eq!(rect.left(), px(if rail { 9. } else { 12. }));
                 assert!(rect.right() < workspace.left());
+            }
+            let caption = cx.debug_bounds("caption").unwrap();
+            assert_eq!(caption.top(), workspace.top());
+            assert_eq!(caption.left(), workspace.left());
+            assert_eq!(caption.right(), workspace.right());
+            assert_eq!(caption.size.height, px(35.));
+            for selector in ["titlebar-drag", "Minimize", "Maximize", "Close"] {
+                let control = cx.debug_bounds(selector).unwrap();
+                assert!(caption.contains(&control.center()), "{selector} at {width}");
+            }
+            let drag = cx.debug_bounds("titlebar-drag").unwrap();
+            let minimize = cx.debug_bounds("Minimize").unwrap();
+            let maximize = cx.debug_bounds("Maximize").unwrap();
+            let close = cx.debug_bounds("Close").unwrap();
+            assert_eq!(drag.left(), caption.left());
+            assert!(drag.left() >= caption.left() && drag.right() <= minimize.left());
+            // Native caption controls are flush 48 DIP rectangles with no gaps
+            // between them and the window edge.
+            assert_eq!(minimize.size.width, px(CAPTION_BUTTON_WIDTH));
+            assert_eq!(maximize.size.width, px(CAPTION_BUTTON_WIDTH));
+            assert_eq!(close.size.width, px(CAPTION_BUTTON_WIDTH));
+            assert_eq!(minimize.right(), maximize.left());
+            assert_eq!(maximize.right(), close.left());
+            assert_eq!(close.right(), caption.right());
+            for control in [minimize, maximize, close] {
+                assert_eq!(control.top(), caption.top());
+                assert_eq!(control.bottom(), caption.bottom());
             }
             for pair in bounds.windows(2) {
                 assert!(pair[0].bottom() < pair[1].top());
             }
-            assert_eq!(settings_rect.bottom(), workspace.bottom() - px(8.));
-            for selector in ["titlebar-drag", "Minimize", "Maximize", "Close"] {
-                assert!(cx.debug_bounds(selector).is_none());
+            assert!(settings_rect.bottom() <= workspace.bottom() - px(12.));
+            if let Some(button) = toggle {
+                cx.simulate_click(button.center(), Default::default());
+                settle_sidebar(&mut cx);
+                assert_eq!(cx.debug_bounds("workspace").unwrap().left(), px(RAIL_WIDTH));
+                cx.simulate_keystrokes("ctrl-b");
+                settle_sidebar(&mut cx);
+                assert_eq!(cx.debug_bounds("workspace").unwrap(), workspace);
             }
             // Switching active tab never shifts sidebar geometry at this width.
             shell.update_in(&mut cx, |shell, window, cx| {
                 shell.navigate(Route::Settings, window, cx);
             });
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            draw(&mut cx);
             let after_nav = Route::ALL.map(|route| cx.debug_bounds(route.label()).unwrap());
             assert_eq!(after_nav, bounds, "tabs shifted on navigate at {width}");
             shell.update_in(&mut cx, |shell, window, cx| {
                 shell.navigate(Route::Downloads, window, cx);
             });
         }
+
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        draw(&mut cx);
+        let brand = cx.debug_bounds("sidebar-brand").unwrap();
+        let first = cx.debug_bounds(Route::Downloads.label()).unwrap();
+        assert_eq!(brand.size.height, px(91.));
+        assert_eq!(brand.top(), px(0.));
+        assert!(first.top() > brand.bottom());
+        assert_eq!(
+            cx.debug_bounds("workspace").unwrap().left(),
+            px(SIDEBAR_WIDTH)
+        );
     }
 }

@@ -55,6 +55,8 @@ pub struct HistoryRecord {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Prefs {
+    pub download_view: DownloadView,
+    pub dark_mode: bool,
     pub device_name: String,
     pub port: u16,
     pub download_dir: String,
@@ -77,6 +79,14 @@ pub struct Prefs {
     pub start_with_windows: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DownloadView {
+    #[default]
+    List,
+    Table,
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         let device_name = std::env::var("COMPUTERNAME")
@@ -84,6 +94,8 @@ impl Default for Prefs {
             .filter(|s| valid_device_name(s))
             .unwrap_or_else(|| "Windows PC".to_string());
         Self {
+            download_view: DownloadView::List,
+            dark_mode: false,
             device_name,
             port: 47321,
             download_dir: default_download_dir().to_string_lossy().to_string(),
@@ -414,5 +426,19 @@ mod tests {
         ];
         retain_enabled_adapters(&mut disabled, "luid:0001", "192.168.1.5");
         assert_eq!(disabled, vec!["Wi-Fi|192.168.1.6".to_string()]);
+    }
+
+    #[test]
+    fn presentation_preferences_round_trip_and_upgrade() {
+        let mut prefs: Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.download_view, DownloadView::List);
+        assert!(!prefs.dark_mode);
+        let draft = Settings::from(&prefs);
+        prefs.download_view = DownloadView::Table;
+        prefs.dark_mode = true;
+        draft.apply(&mut prefs);
+        let reopened: Prefs = serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+        assert_eq!(reopened.download_view, DownloadView::Table);
+        assert!(reopened.dark_mode);
     }
 }

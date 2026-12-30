@@ -114,15 +114,7 @@ fn button<T: 'static>(
     let theme = palette();
     action_button(id, label, primary, theme, cx, action)
         .debug_selector(move || id.to_string())
-        .h(px(32.))
         .tab_index(0)
-        .focus_visible(|style| {
-            style.border_color(theme.ring).shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(0.), theme.ring)
-                    .blur_radius(px(0.))
-                    .spread_radius(px(2.)),
-            ])
-        })
 }
 
 impl Render for Updater {
@@ -144,9 +136,9 @@ impl Render for Updater {
             .p(px(16.))
             .rounded(px(crate::ui::CARD_RADIUS))
             .shadow_lg()
-            .bg(theme.sidebar)
-            .text_color(theme.sidebar_foreground)
-            .text_size(px(14.))
+            .bg(theme.card)
+            .text_color(theme.foreground)
+            .text_size(px(12.))
             .child(
                 div()
                     .id("update-notice-text")
@@ -193,7 +185,7 @@ impl SettingsPage {
         let check_label = if state.failed { "Retry" } else { "Check now" };
         let checking = state.checking;
         Self::setting_row(
-            concat!("Siphon v", env!("CARGO_PKG_VERSION")),
+            "App updates",
             Some(status),
             div()
                 .flex()

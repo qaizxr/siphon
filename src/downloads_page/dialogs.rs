@@ -21,7 +21,7 @@ impl DownloadsPage {
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        card(theme)
+        crate::ui::modal_card(theme)
             .id("media-options-card")
             .debug_selector(|| "media-options-card".into())
             .shadow_lg()
@@ -104,7 +104,6 @@ impl DownloadsPage {
                                     },
                                 )
                                 .debug_selector(move || format!("media-format-{value}"))
-                                .h(px(32.))
                             })),
                     ),
                 )
@@ -131,7 +130,6 @@ impl DownloadsPage {
                                         },
                                     )
                                     .debug_selector(move || format!("media-quality-{value}"))
-                                    .h(px(32.))
                                 },
                             )),
                     ),
@@ -157,7 +155,6 @@ impl DownloadsPage {
                                     },
                                 )
                                 .debug_selector(move || format!("media-subtitles-{value}"))
-                                .h(px(32.))
                             })),
                     ),
                 )
@@ -166,12 +163,12 @@ impl DownloadsPage {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .min_h(px(36.))
+                        .min_h(px(28.))
                         .child(
                             div()
                                 .relative()
                                 .top(crate::ui::text_offset())
-                                .text_size(px(14.))
+                                .text_size(px(12.))
                                 .child("Download full playlist"),
                         )
                         .child(toggle(
@@ -195,12 +192,12 @@ impl DownloadsPage {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .min_h(px(32.))
+                        .min_h(px(28.))
                         .child(
                             div()
                                 .relative()
                                 .top(crate::ui::text_offset())
-                                .text_size(px(14.))
+                                .text_size(px(12.))
                                 .child("Embed metadata"),
                         )
                         .child(toggle(
@@ -221,12 +218,12 @@ impl DownloadsPage {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .min_h(px(32.))
+                        .min_h(px(28.))
                         .child(
                             div()
                                 .relative()
                                 .top(crate::ui::text_offset())
-                                .text_size(px(14.))
+                                .text_size(px(12.))
                                 .child("Save thumbnail"),
                         )
                         .child(toggle(
@@ -251,7 +248,7 @@ impl DownloadsPage {
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        card(theme)
+        crate::ui::modal_card(theme)
             .id("torrent-options-card")
             .debug_selector(|| "torrent-options-card".into())
             .shadow_lg()
@@ -328,7 +325,7 @@ impl DownloadsPage {
                             .min_w(px(0.))
                             .flex_col()
                             .gap(px(2.))
-                            .child(div().text_size(px(14.)).child("Download folder"))
+                            .child(div().text_size(px(12.)).child("Download folder"))
                             .child(
                                 div()
                                     .truncate()
@@ -369,12 +366,12 @@ impl DownloadsPage {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .min_h(px(36.))
+                    .min_h(px(28.))
                     .child(
                         div()
                             .relative()
                             .top(crate::ui::text_offset())
-                            .text_size(px(14.))
+                            .text_size(px(12.))
                             .child("Start paused"),
                     )
                     .child(toggle(
@@ -463,7 +460,7 @@ impl DownloadsPage {
                                 .flex()
                                 .items_center()
                                 .gap(px(12.))
-                                .min_h(px(32.))
+                                .min_h(px(28.))
                                 .px(px(8.))
                                 .py(px(3.))
                                 .rounded(px(crate::ui::SEGMENT_RADIUS))
@@ -519,12 +516,12 @@ impl DownloadsPage {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .min_h(px(36.))
+                    .min_h(px(28.))
                     .child(
                         div()
                             .relative()
                             .top(crate::ui::text_offset())
-                            .text_size(px(14.))
+                            .text_size(px(12.))
                             .child("Sequential download"),
                     )
                     .child(toggle(
@@ -633,7 +630,7 @@ impl DownloadsPage {
                                         .flex()
                                         .items_center()
                                         .gap(px(12.))
-                                        .min_h(px(32.))
+                                        .min_h(px(28.))
                                         .px(px(8.))
                                         .py(px(4.))
                                         .rounded(px(crate::ui::SEGMENT_RADIUS))
