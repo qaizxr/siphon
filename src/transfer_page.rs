@@ -128,7 +128,6 @@ impl TransferPage {
         subscribe_events(
             cx,
             &[
-                "peers-updated",
                 "pairing-updated",
                 "offers-updated",
                 "transfers-updated",
@@ -139,10 +138,20 @@ impl TransferPage {
                 cx.notify();
             },
         );
+        subscribe_events(cx, &["peers-updated"], |page, _payload, cx| {
+            page.reload();
+            page.refresh_adapters(cx);
+            cx.notify();
+        });
+        subscribe_events(cx, &["adapters-updated"], |page, _payload, cx| {
+            page.refresh_adapters(cx);
+            cx.notify();
+        });
         subscribe_events(cx, &["prefs-updated"], |page, _payload, cx| {
             let snap = prefs::snapshot();
             page.device_name = snap.device_name;
             page.disabled_adapters = snap.disabled_adapters;
+            page.reload();
             page.refresh_adapters(cx);
             cx.notify();
         });

@@ -372,7 +372,11 @@ async fn measure_upload(
     cancel_rx: watch::Receiver<bool>,
     mut report: impl FnMut(f64, f64, f64),
 ) -> Result<f64, String> {
-    let ul_bytes = Arc::new(AtomicU64::new(0));
+    // Only bytes from requests that completed successfully are counted. Bytes
+    // yielded into a request body are tracked per-request and committed (or
+    // discarded) once the server accepts the request; buffered/in-flight bytes
+    // from stalled or failed requests can therefore never inflate the result.
+    let committed_bytes = Arc::new(AtomicU64::new(0));
     let completed_requests = Arc::new(AtomicU64::new(0));
     let ul_start = Instant::now();
     let ul_deadline = ul_start + duration;
@@ -380,26 +384,27 @@ async fn measure_upload(
     for _ in 0..3 {
         let c = client.clone();
         let url = url.to_owned();
-        let counter = ul_bytes.clone();
+        let counter = committed_bytes.clone();
         let completed = completed_requests.clone();
         let stop = cancel_rx.clone();
         workers.spawn(async move {
-            // Stream each upload in 16 KiB slices so in-flight bytes are counted
-            // continuously; rely on `workers.abort_all()` at deadline/cancel so
-            // HTTP/1.1 bodies never end short of their declared Content-Length.
+            // Stream each upload in 16 KiB slices; rely on `workers.abort_all()`
+            // at deadline/cancel so HTTP/1.1 bodies never end short of their
+            // declared Content-Length.
             const SLICE_BYTES: usize = 16 * 1024;
             let mut size = 64 * 1024;
             while Instant::now() < ul_deadline && !*stop.borrow() {
                 let started = Instant::now();
-                let counter_stream = counter.clone();
+                let request_bytes = Arc::new(AtomicU64::new(0));
+                let request_counter = request_bytes.clone();
                 let body_stream = futures_util::stream::unfold(size, move |remaining| {
-                    let counter_stream = counter_stream.clone();
+                    let request_counter = request_counter.clone();
                     async move {
                         if remaining == 0 {
                             return None;
                         }
                         let take = remaining.min(SLICE_BYTES);
-                        counter_stream.fetch_add(take as u64, Ordering::Relaxed);
+                        request_counter.fetch_add(take as u64, Ordering::Relaxed);
                         Some((
                             Ok::<Vec<u8>, std::io::Error>(vec![0u8; take]),
                             remaining - take,
@@ -412,6 +417,7 @@ async fn measure_upload(
                     .send()
                     .await?
                     .error_for_status()?;
+                counter.fetch_add(request_bytes.load(Ordering::Relaxed), Ordering::Relaxed);
                 completed.fetch_add(1, Ordering::Relaxed);
                 let elapsed = started.elapsed();
                 if elapsed < Duration::from_millis(300) {
@@ -442,7 +448,7 @@ async fn measure_upload(
                 Err(err) => failure = Some(err.to_string()),
             }
         }
-        let total = ul_bytes.load(Ordering::Relaxed);
+        let total = committed_bytes.load(Ordering::Relaxed);
         let inst = bytes_to_mbps(
             total.saturating_sub(ul_last_bytes),
             now.duration_since(ul_last_tick),
@@ -466,8 +472,9 @@ async fn measure_upload(
         }
     }
     workers.abort_all();
-    let total = ul_bytes.load(Ordering::Relaxed);
-    if total == 0 || (completed_requests.load(Ordering::Relaxed) == 0 && failure.is_some()) {
+    let total = committed_bytes.load(Ordering::Relaxed);
+    let completed = completed_requests.load(Ordering::Relaxed);
+    if completed == 0 || total == 0 {
         let reason = failure.unwrap_or_else(|| "no request completed before the timeout".into());
         return Err(format!("Upload test failed: {reason}"));
     }
@@ -477,6 +484,11 @@ async fn measure_upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn test_client() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
 
     #[tokio::test]
     async fn failed_upload_is_not_a_zero_speed_result() {
@@ -484,7 +496,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
         let result = measure_upload(
-            reqwest::Client::builder().no_proxy().build().unwrap(),
+            test_client(),
             &url,
             Duration::from_millis(250),
             watch::channel(false).1,
@@ -492,6 +504,68 @@ mod tests {
         )
         .await;
         assert!(result.is_err(), "unexpected result: {result:?}");
+    }
+
+    #[tokio::test]
+    async fn upload_with_zero_completed_requests_fails_and_reports_zero() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                // Accept request bytes into the OS buffer but never respond.
+                held.push(stream);
+            }
+        });
+        let mut last_reported = 0.0f64;
+        let result = measure_upload(
+            test_client(),
+            &url,
+            Duration::from_millis(300),
+            watch::channel(false).1,
+            |_, average, _| last_reported = average,
+        )
+        .await;
+        server.abort();
+        assert!(result.is_err(), "unexpected result: {result:?}");
+        assert_eq!(last_reported, 0.0);
+    }
+
+    #[tokio::test]
+    async fn upload_http_errors_fail_without_counting_streamed_bytes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        let mut last_reported = 0.0f64;
+        let result = measure_upload(
+            test_client(),
+            &url,
+            Duration::from_millis(300),
+            watch::channel(false).1,
+            |_, average, _| last_reported = average,
+        )
+        .await;
+        server.abort();
+        assert!(result.is_err(), "unexpected result: {result:?}");
+        assert_eq!(last_reported, 0.0);
     }
 
     #[tokio::test]

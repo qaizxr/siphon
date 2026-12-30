@@ -47,13 +47,13 @@ impl SelectItem for ServerOption {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct AdapterOption(Option<Adapter>);
 
-// Keep a selection across DHCP changes while replacing the address used for the next test.
+// Distinguish secondary IPv4 addresses that share the same physical adapter ID.
 impl PartialEq for AdapterOption {
     fn eq(&self, other: &Self) -> bool {
-        self.0.as_ref().map(|a| &a.id) == other.0.as_ref().map(|a| &a.id)
+        self.0.as_ref().map(|a| (&a.id, &a.ip)) == other.0.as_ref().map(|a| (&a.id, &a.ip))
     }
 }
 
@@ -73,7 +73,10 @@ impl SelectItem for AdapterOption {
     }
 
     fn render(&self, _: &mut Window, _: &mut gpui::App) -> impl IntoElement {
-        let id = self.0.as_ref().map_or("auto", |a| a.id.as_str());
+        let id = self
+            .0
+            .as_ref()
+            .map_or_else(|| "auto".to_string(), |a| format!("{}-{}", a.id, a.ip));
         div()
             .id(SharedString::from(format!("speed-adapter-{id}")))
             .flex()
@@ -98,6 +101,7 @@ fn update_adapter_options(
     window: &mut Window,
     cx: &mut Context<SelectState<Vec<AdapterOption>>>,
 ) {
+    let previous = picker.selected_value().cloned();
     let mut options = vec![AdapterOption(None)];
     options.extend(
         adapters
@@ -105,9 +109,37 @@ fn update_adapter_options(
             .filter(|a| !adapters::is_disabled(a, disabled))
             .map(|a| AdapterOption(Some(a))),
     );
+    // Keep a selection across DHCP changes when the adapter ID still maps to a
+    // single address; exact (id, ip) matches are retained by set_items itself.
+    let replacement = previous.as_ref().and_then(|prev| {
+        let old = prev.0.as_ref()?;
+        if options.iter().any(|option| option == prev) {
+            return None;
+        }
+        let matches: Vec<usize> = options
+            .iter()
+            .enumerate()
+            .filter_map(|(index, option)| {
+                option
+                    .0
+                    .as_ref()
+                    .is_some_and(|adapter| adapter.id == old.id)
+                    .then_some(index)
+            })
+            .collect();
+        if matches.len() == 1 {
+            matches.first().copied()
+        } else {
+            None
+        }
+    });
     picker.set_items(options, window, cx);
     if picker.selected_value().is_none() {
-        picker.set_selected_index(Some(IndexPath::new(0)), window, cx);
+        picker.set_selected_index(
+            Some(IndexPath::new(replacement.unwrap_or(0))),
+            window,
+            cx,
+        );
     }
 }
 
@@ -267,6 +299,9 @@ impl SpeedTestPage {
             }
         });
         subscribe_events(cx, &["prefs-updated"], |page, _payload, cx| {
+            page.refresh_adapters(cx);
+        });
+        subscribe_events(cx, &["adapters-updated"], |page, _payload, cx| {
             page.refresh_adapters(cx);
         });
         let history_focus = cx.focus_handle();
@@ -1379,6 +1414,63 @@ mod tests {
             let disabled = vec![adapter.ip.clone()];
             update_adapter_options(picker, vec![adapter], &disabled, window, cx);
             assert!(picker.selected_value().unwrap().0.is_none());
+        });
+    }
+
+    #[test]
+    fn adapter_option_compares_id_and_ip() {
+        let primary = Adapter {
+            id: "luid:1".into(),
+            name: "Ethernet".into(),
+            ip: "10.0.0.2".into(),
+            prefix: 24,
+            speed: 0,
+            speed_label: "Unknown".into(),
+            kind: "ethernet".into(),
+            broadcast: "10.0.0.255".into(),
+        };
+        let mut secondary = primary.clone();
+        secondary.ip = "10.0.0.3".into();
+        assert_ne!(
+            AdapterOption(Some(primary.clone())),
+            AdapterOption(Some(secondary))
+        );
+        assert_eq!(
+            AdapterOption(Some(primary.clone())),
+            AdapterOption(Some(primary))
+        );
+    }
+
+    #[gpui::test]
+    fn secondary_ipv4_on_same_adapter_is_individually_selectable(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (page, cx) = cx.add_window_view(SpeedTestPage::new);
+        let picker = page.read_with(cx, |page, _| page.adapter_picker.clone());
+        picker.update_in(cx, |picker, window, cx| {
+            let primary = Adapter {
+                id: "luid:1".into(),
+                name: "Ethernet".into(),
+                ip: "10.0.0.2".into(),
+                prefix: 24,
+                speed: 0,
+                speed_label: "Unknown".into(),
+                kind: "ethernet".into(),
+                broadcast: "10.0.0.255".into(),
+            };
+            let mut secondary = primary.clone();
+            secondary.ip = "10.0.0.3".into();
+            let adapters = vec![primary, secondary];
+            update_adapter_options(picker, adapters.clone(), &[], window, cx);
+            picker.set_selected_index(Some(IndexPath::new(2)), window, cx);
+            assert_eq!(
+                picker.selected_value().unwrap().0.as_ref().unwrap().ip,
+                "10.0.0.3"
+            );
+            update_adapter_options(picker, adapters, &[], window, cx);
+            assert_eq!(
+                picker.selected_value().unwrap().0.as_ref().unwrap().ip,
+                "10.0.0.3"
+            );
         });
     }
 

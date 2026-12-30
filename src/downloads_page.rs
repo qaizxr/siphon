@@ -1219,6 +1219,7 @@ impl DownloadsPage {
 
     fn close_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.history_open = false;
+        self.error = None;
         if self.queue_is_empty() {
             self.focus_link(window, cx);
         } else {
@@ -1337,6 +1338,7 @@ impl Render for DownloadsPage {
         let queue_width = workspace - 2. * inset;
         let inline = self.is_table() || empty;
         let show_panel = self.composer_open && !inline && self.can_add();
+        let modal_open = history_open || !matches!(self.dialog, AddDialog::Closed);
         let short_toolbar = compact && inline;
         let main_pane = crate::ui::pane()
             .id("downloads-pane")
@@ -1386,9 +1388,12 @@ impl Render for DownloadsPage {
                 }
                 cx.notify();
             }))
-            .when_some(self.error.clone().filter(|_| !show_panel), |el, error| {
-                el.child(error_line(error, theme))
-            })
+            .when_some(
+                self.error
+                    .clone()
+                    .filter(|_| !show_panel && !modal_open),
+                |el, error| el.child(error_line(error, theme)),
+            )
             .when_some(self.completion_banner.clone(), |el, banner| {
                 el.child(
                     div()

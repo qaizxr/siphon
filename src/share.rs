@@ -468,27 +468,47 @@ impl ShareState {
 
     pub fn add_files(&self, paths: Vec<String>) -> Result<ShareStatus, String> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        let mut errors = Vec::new();
         for raw in paths {
             let path = PathBuf::from(&raw);
-            let Ok(file) = fs::File::open(&path) else {
-                continue;
+            let file = match fs::File::open(&path) {
+                Ok(file) => file,
+                Err(err) => {
+                    errors.push(format!("Cannot open {raw}: {err}"));
+                    continue;
+                }
             };
-            let Ok(meta) = file.metadata() else {
-                continue;
+            let meta = match file.metadata() {
+                Ok(meta) => meta,
+                Err(err) => {
+                    errors.push(format!("Cannot read {raw}: {err}"));
+                    continue;
+                }
             };
             if !meta.is_file() {
+                errors.push(format!("Not a file: {raw}"));
                 continue;
             }
-            if guard.files.iter().any(|f| f.path == raw) {
-                continue;
-            }
-            let Ok(identity) = file_identity(&file, &meta) else {
-                continue;
+            let identity = match file_identity(&file, &meta) {
+                Ok(identity) => identity,
+                Err(err) => {
+                    errors.push(format!("Cannot verify {raw}: {err}"));
+                    continue;
+                }
             };
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "file".to_string());
+            if let Some(index) = guard.files.iter().position(|f| f.path == raw) {
+                let id = guard.files[index].id.clone();
+                guard.file_identities.insert(id, identity);
+                guard.files[index].name = name;
+                guard.files[index].size = meta.len();
+                changed = true;
+                continue;
+            }
             let id = random_id();
             guard.file_identities.insert(id.clone(), identity);
             guard.files.push(ShareFile {
@@ -497,9 +517,14 @@ impl ShareState {
                 path: raw,
                 size: meta.len(),
             });
+            changed = true;
         }
         drop(guard);
-        events::emit("share-updated", ());
+        if changed {
+            events::emit("share-updated", ());
+        } else if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
         Ok(self.status())
     }
 

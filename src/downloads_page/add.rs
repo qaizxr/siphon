@@ -33,6 +33,7 @@ impl DownloadsPage {
             AddDialog::Closed => {}
         }
         self.dialog = AddDialog::Closed;
+        self.error = None;
         self.open_next_incoming_torrent(window, cx);
         self.return_to_queue(window, cx);
         cx.notify();

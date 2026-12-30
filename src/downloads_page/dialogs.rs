@@ -42,6 +42,9 @@ impl DownloadsPage {
                 options_scroll("media-options-scroll")
                     .child(self.media_options(&pending, theme, cx)),
             )
+            .when_some(self.error.clone(), |el, error| {
+                el.child(error_line(error, theme))
+            })
             .child(
                 crate::ui::modal_footer(theme)
                     .child(window_action_button(
@@ -269,6 +272,9 @@ impl DownloadsPage {
                 options_scroll("torrent-options-scroll")
                     .child(self.torrent_options(&pending, theme, cx)),
             )
+            .when_some(self.error.clone(), |el, error| {
+                el.child(error_line(error, theme))
+            })
             .child(
                 crate::ui::modal_footer(theme)
                     .child(window_action_button(

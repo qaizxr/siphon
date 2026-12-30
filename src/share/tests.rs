@@ -139,6 +139,63 @@ async fn replacement_after_existing_download_is_rejected() {
 }
 
 #[tokio::test]
+async fn re_adding_replaced_file_refreshes_identity_and_size() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("shared.bin");
+    fs::write(&path, b"original").unwrap();
+    let state = ShareState::default();
+    let file_id = add_test_file(&state, &path);
+    let token = share_token(&state);
+
+    let raw = send_request(&state, "GET", &format!("/s/{token}/download/{file_id}"), "").await;
+    let (headers, _) = split_response(&raw);
+    assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
+
+    let replacement_bytes = b"replaced with a longer payload";
+    replace_with_same_size_file(&path, replacement_bytes);
+    let raw = send_request(&state, "GET", &format!("/s/{token}/download/{file_id}"), "").await;
+    let (headers, _) = split_response(&raw);
+    assert!(headers.starts_with("HTTP/1.1 409 Conflict"), "{headers}");
+
+    let status = state
+        .add_files(vec![path.to_string_lossy().into_owned()])
+        .unwrap();
+    let file = status
+        .files
+        .iter()
+        .find(|file| file.path == path.to_string_lossy())
+        .expect("file remains registered");
+    assert_eq!(file.id, file_id);
+    assert_eq!(file.size, replacement_bytes.len() as u64);
+
+    let raw = send_request(&state, "GET", &format!("/s/{token}/download/{file_id}"), "").await;
+    let (headers, body) = split_response(&raw);
+    assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
+    assert!(
+        headers.contains(&format!("Content-Length: {}", replacement_bytes.len())),
+        "{headers}"
+    );
+    assert_eq!(body, replacement_bytes);
+}
+
+#[tokio::test]
+async fn adding_missing_or_directory_path_returns_error() {
+    let root = tempfile::tempdir().unwrap();
+    let state = ShareState::default();
+
+    let missing = root.path().join("missing.bin");
+    let err = state
+        .add_files(vec![missing.to_string_lossy().into_owned()])
+        .unwrap_err();
+    assert!(err.contains("missing.bin"), "{err}");
+
+    let dir = root.path().to_string_lossy().into_owned();
+    let err = state.add_files(vec![dir.clone()]).unwrap_err();
+    assert!(err.contains(&dir), "{err}");
+    assert!(state.status().files.is_empty());
+}
+
+#[tokio::test]
 async fn deleted_shared_file_is_not_served() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("shared.bin");

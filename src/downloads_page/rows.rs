@@ -450,6 +450,9 @@ impl DownloadsPage {
                 cx,
                 Self::close_history,
             ))
+            .when_some(self.error.clone(), |el, error| {
+                el.child(error_line(error, theme))
+            })
             .when(total == 0, |el| {
                 el.child(empty_state(
                     "No history yet",

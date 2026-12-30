@@ -161,6 +161,22 @@ impl DownloadManager {
             .and_then(|folders| folders.iter().find(|folder| folder.root == root).cloned())
     }
 
+    fn owned_folders_for(&self, id: &str) -> Vec<OwnedFolder> {
+        self.owned_folders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn remove_owned_media_sidecars(&self, id: &str) -> Result<(), String> {
+        for folder in self.owned_folders_for(id) {
+            files::remove_owned_files(&folder)?;
+        }
+        Ok(())
+    }
+
     fn remove_output(
         &self,
         id: &str,
@@ -556,6 +572,10 @@ impl DownloadManager {
             } else {
                 Ok(())
             };
+            let mut result = result;
+            if result.is_ok() && !playlist && removed.item.media.is_some() {
+                result = self.remove_owned_media_sidecars(id);
+            }
             if let Err(message) = result {
                 if removed.item.status != DownloadStatus::Completed {
                     removed.item.status = DownloadStatus::Failed;

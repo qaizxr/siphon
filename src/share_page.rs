@@ -54,7 +54,12 @@ impl SharePage {
         let status = state.status();
         subscribe_events(
             cx,
-            &["share-updated", "history-updated", "prefs-updated"],
+            &[
+                "share-updated",
+                "history-updated",
+                "prefs-updated",
+                "adapters-updated",
+            ],
             |page, _payload, cx| {
                 page.status = page.state.status();
                 if page.selected_url >= page.status.urls.len() {

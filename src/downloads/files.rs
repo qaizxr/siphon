@@ -540,6 +540,92 @@ fn cleanup_owned_directory(
     }
 }
 
+/// Removes only the tracked, unchanged files listed in `owned.files`, leaving
+/// every other file in the directory untouched. Used for sidecar outputs stored
+/// directly in a user-chosen download folder.
+pub(super) fn remove_owned_files(owned: &OwnedFolder) -> Result<(), String> {
+    let root = &owned.root;
+    let metadata = match fs::symlink_metadata(root) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("Could not inspect {}: {err}", root.display())),
+    };
+    if is_redirect(&metadata) || !metadata.is_dir() {
+        return Err(format!(
+            "Retained {}: it is no longer a directory created by this download",
+            root.display()
+        ));
+    }
+    let mut retained = Vec::new();
+    let mut errors = Vec::new();
+    let mut entries: Vec<_> = owned.files.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    for (relative, owned_file) in entries {
+        let path = root.join(relative);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                errors.push(format!("Could not inspect {}: {err}", path.display()));
+                continue;
+            }
+        };
+        if is_redirect(&meta) {
+            retained.push(RetainedEntry {
+                relative: relative.clone(),
+                reason: "link or reparse point",
+            });
+            continue;
+        }
+        if !meta.is_file() {
+            retained.push(RetainedEntry {
+                relative: relative.clone(),
+                reason: "modified or replaced",
+            });
+            continue;
+        }
+        let unchanged = meta.len() == owned_file.size
+            && file_fingerprint(&path)
+                .is_ok_and(|(size, digest)| size == owned_file.size && digest == owned_file.digest);
+        if !unchanged {
+            retained.push(RetainedEntry {
+                relative: relative.clone(),
+                reason: "modified or replaced",
+            });
+            continue;
+        }
+        if let Err(err) = fs::remove_file(&path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            errors.push(format!("Could not delete {}: {err}", path.display()));
+        }
+    }
+    if retained.is_empty() && errors.is_empty() {
+        return Ok(());
+    }
+    let mut parts = Vec::new();
+    if !retained.is_empty() {
+        retained.sort_by(|a, b| a.relative.cmp(&b.relative));
+        let details = retained
+            .iter()
+            .map(|entry| format!("{} ({})", entry.relative.display(), entry.reason))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(format!(
+            "retained {} item(s) not owned by this download: {details}",
+            retained.len()
+        ));
+    }
+    if !errors.is_empty() {
+        parts.extend(errors);
+    }
+    Err(format!(
+        "Could not delete {}: {}",
+        root.display(),
+        parts.join("; ")
+    ))
+}
+
 /// Removes only the tracked, unchanged files owned by a download inside
 /// `root`. Unrelated additions, replaced files and non-empty folders are kept
 /// and reported instead of recursively deleting user data.

@@ -490,11 +490,17 @@ pub(super) fn sanitize_peer_name(raw: &str, fallback: &str) -> String {
     }
 }
 
+/// Resolves when the peer disconnects or sends anything before an approval decision.
+///
+/// Both the offer and pairing protocols wait for local user approval before the
+/// responder sends its decision; legitimate peers send nothing on the stream in
+/// the meantime. Any already-buffered byte left after reading the control line
+/// must therefore end the wait immediately instead of spinning forever, or a
+/// peer that pipelines one extra byte and closes would pin the offer/pair slot
+/// until the timeout. `fill_buf` returns immediately for buffered bytes,
+/// resolves on EOF/error, and otherwise wakes when new data arrives.
 pub(super) async fn wait_disconnect<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) {
-    match reader.fill_buf().await {
-        Ok(&[]) | Err(_) => {}
-        Ok(_) => std::future::pending::<()>().await,
-    }
+    let _ = reader.fill_buf().await;
 }
 
 // ---------------------------------------------------------------------------
@@ -776,6 +782,64 @@ mod tests {
         );
         assert_eq!(long, b"56789");
         assert!(read_control_line(&mut &b"{}"[..], 3).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn wait_disconnect_stops_on_pipelined_byte_before_close() {
+        let (reader_io, mut writer_io) = tokio::io::duplex(128);
+        let mut reader = BufReader::new(reader_io);
+        writer_io
+            .write_all(b"{\"type\":\"offer\"}\nextra")
+            .await
+            .unwrap();
+        drop(writer_io);
+        let first = read_control_line(&mut reader, MAX_SMALL_CONTROL_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(str_field(&first, "type"), "offer");
+        tokio::time::timeout(Duration::from_millis(250), wait_disconnect(&mut reader))
+            .await
+            .expect("wait_disconnect stalled on buffered pipelined data");
+    }
+
+    #[tokio::test]
+    async fn pipelined_offer_byte_and_disconnect_releases_pending_offer() {
+        let dir = tempfile::tempdir().unwrap();
+        let bob = test_state("Bob-PC", dir.path(), false);
+        let (client_io, server_io) = tokio::io::duplex(1024);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let (_client_read, mut client_write) = tokio::io::split(client_io);
+        let first = serde_json::json!({
+            "type": "offer",
+            "transferId": "send-test",
+            "fromName": "Alice-PC",
+            "items": [{"name": "file.bin", "size": 4, "dir": false}],
+            "totalBytes": 4,
+        });
+        let peer_info = tls::TlsPeerInfo {
+            cert_fingerprint: "a".repeat(64),
+            pair_exporter: [0u8; 32],
+        };
+        let bob_srv = bob.clone();
+        let srv_task = tokio::spawn(async move {
+            handle_offer_incoming(
+                &bob_srv,
+                BufReader::new(server_read),
+                server_write,
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 55556)),
+                first,
+                peer_info,
+            )
+            .await
+        });
+        client_write.write_all(b"X").await.unwrap();
+        drop(client_write);
+        let result = tokio::time::timeout(Duration::from_secs(2), srv_task)
+            .await
+            .expect("incoming offer stayed pending after pipelined byte + close")
+            .unwrap();
+        assert!(result.is_ok());
+        assert!(offers_list(&bob).is_empty());
     }
 
     #[test]
