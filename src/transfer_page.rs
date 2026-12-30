@@ -1,7 +1,7 @@
 //! Transfer page: nearby devices, pairing, offers, transfers and text
 //! snippets.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AnimationExt as _, AnyElement, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths,
@@ -64,6 +64,7 @@ fn kind_label(kind: &str) -> &'static str {
     match kind {
         "wifi" => "Wi-Fi",
         "mobile" => "Mobile",
+        "network" => "Network",
         "thunderbolt" => "Thunderbolt",
         _ => "Ethernet",
     }
@@ -197,6 +198,11 @@ impl TransferPage {
         self.peers = lan::peers_list(&self.lan);
         self.pairs = lan::pairs_list(&self.lan);
         self.offers = lan::offers_list(&self.lan);
+        let offer_ids: HashSet<&str> = self.offers.iter().map(|offer| offer.id.as_str()).collect();
+        self.offer_destinations
+            .retain(|id, _| offer_ids.contains(id.as_str()));
+        self.offer_policies
+            .retain(|id, _| offer_ids.contains(id.as_str()));
         self.transfers = lan::transfers_list(&self.lan);
         self.snippets = lan::snippets_list(&self.lan);
     }

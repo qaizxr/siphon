@@ -43,6 +43,8 @@ function uploadOne(file, row) {{
           : req.status === 429 ? 'Too many requests'
           : req.status === 413 ? 'Too large'
           : req.status === 400 ? 'Invalid file'
+          : req.status === 404 ? 'Link expired'
+          : req.status === 500 || req.status === 501 ? 'Server error'
           : 'Declined';
         state.textContent = msg;
         state.classList.add('err');

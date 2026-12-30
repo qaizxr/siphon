@@ -79,11 +79,12 @@ async fn read_bounded_line(
     Ok(Some(String::from_utf8_lossy(&out).to_string()))
 }
 
-pub(super) async fn send_simple(
+async fn send_simple_response(
     writer: &mut (impl AsyncWriteExt + Unpin),
     status: &str,
     content_type: &str,
     body: &[u8],
+    head_only: bool,
 ) -> Result<(), std::io::Error> {
     let header = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
@@ -91,11 +92,45 @@ pub(super) async fn send_simple(
     );
     tokio::time::timeout(HEADER_TIMEOUT, async {
         writer.write_all(header.as_bytes()).await?;
-        writer.write_all(body).await?;
+        if !head_only {
+            writer.write_all(body).await?;
+        }
         writer.flush().await
     })
     .await
     .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "write timed out"))?
+}
+
+pub(super) async fn send_simple(
+    writer: &mut (impl AsyncWriteExt + Unpin),
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<(), std::io::Error> {
+    send_simple_response(writer, status, content_type, body, false).await
+}
+
+async fn send_simple_head(
+    writer: &mut (impl AsyncWriteExt + Unpin),
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<(), std::io::Error> {
+    send_simple_response(writer, status, content_type, body, true).await
+}
+
+async fn send_simple_for_method(
+    writer: &mut (impl AsyncWriteExt + Unpin),
+    is_head: bool,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<(), std::io::Error> {
+    if is_head {
+        send_simple_head(writer, status, content_type, body).await
+    } else {
+        send_simple(writer, status, content_type, body).await
+    }
 }
 
 pub(super) async fn handle_http(
@@ -128,6 +163,7 @@ pub(super) async fn handle_http(
     };
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
+    let is_head = method == "HEAD";
     let raw_path = parts.next().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or("/");
 
@@ -146,10 +182,11 @@ pub(super) async fn handle_http(
         .await
         {
             Ok(Ok(Some(l))) => l,
-            Ok(Ok(None)) => break,
+            Ok(Ok(None)) => return Ok(()),
             Ok(Err(err)) if err.kind() == std::io::ErrorKind::InvalidData => {
-                return send_simple(
+                return send_simple_for_method(
                     &mut write_half,
+                    is_head,
                     "431 Request Header Fields Too Large",
                     "text/plain",
                     b"Header line too long",
@@ -163,8 +200,9 @@ pub(super) async fn handle_http(
         }
         header_count += 1;
         if header_count > MAX_HEADERS {
-            return send_simple(
+            return send_simple_for_method(
                 &mut write_half,
+                is_head,
                 "431 Request Header Fields Too Large",
                 "text/plain",
                 b"Too many headers",
@@ -176,8 +214,9 @@ pub(super) async fn handle_http(
             let val = v.trim();
             if key == "content-length" {
                 if content_length.is_some() {
-                    return send_simple(
+                    return send_simple_for_method(
                         &mut write_half,
+                        is_head,
                         "400 Bad Request",
                         "text/plain",
                         b"Duplicate Content-Length",
@@ -185,8 +224,9 @@ pub(super) async fn handle_http(
                     .await;
                 }
                 let Ok(parsed) = val.parse::<u64>() else {
-                    return send_simple(
+                    return send_simple_for_method(
                         &mut write_half,
+                        is_head,
                         "400 Bad Request",
                         "text/plain",
                         b"Invalid Content-Length",
@@ -211,8 +251,9 @@ pub(super) async fn handle_http(
     }
 
     if chunked_or_te {
-        return send_simple(
+        return send_simple_for_method(
             &mut write_half,
+            is_head,
             "501 Not Implemented",
             "text/plain",
             b"Transfer-Encoding not supported",
@@ -221,8 +262,9 @@ pub(super) async fn handle_http(
     }
 
     if is_bad_token_limited(&state, client_ip) {
-        return send_simple(
+        return send_simple_for_method(
             &mut write_half,
+            is_head,
             "429 Too Many Requests",
             "text/plain",
             b"Too many invalid requests",
@@ -232,7 +274,14 @@ pub(super) async fn handle_http(
 
     // Standard browser background probes must not trip bad-token rate limiting.
     if path == "/favicon.ico" || path == "/robots.txt" || path.starts_with("/apple-touch-icon") {
-        return send_simple(&mut write_half, "404 Not Found", "text/plain", b"Not found").await;
+        return send_simple_for_method(
+            &mut write_half,
+            is_head,
+            "404 Not Found",
+            "text/plain",
+            b"Not found",
+        )
+        .await;
     }
 
     let (token, files, file_identities, upload_dir) = {
@@ -254,30 +303,45 @@ pub(super) async fn handle_http(
             };
             if !lan::ct_eq(req_token, &token) {
                 if !check_and_record_bad_token(&state, client_ip) {
-                    return send_simple(
+                    return send_simple_for_method(
                         &mut write_half,
+                        is_head,
                         "429 Too Many Requests",
                         "text/plain",
                         b"Too many invalid requests",
                     )
                     .await;
                 }
-                return send_simple(&mut write_half, "404 Not Found", "text/plain", b"Not found")
-                    .await;
+                return send_simple_for_method(
+                    &mut write_half,
+                    is_head,
+                    "404 Not Found",
+                    "text/plain",
+                    b"Not found",
+                )
+                .await;
             }
             tail.unwrap_or("")
         }
         None => {
             if !check_and_record_bad_token(&state, client_ip) {
-                return send_simple(
+                return send_simple_for_method(
                     &mut write_half,
+                    is_head,
                     "429 Too Many Requests",
                     "text/plain",
                     b"Too many invalid requests",
                 )
                 .await;
             }
-            return send_simple(&mut write_half, "404 Not Found", "text/plain", b"Not found").await;
+            return send_simple_for_method(
+                &mut write_half,
+                is_head,
+                "404 Not Found",
+                "text/plain",
+                b"Not found",
+            )
+            .await;
         }
     };
 
@@ -337,7 +401,14 @@ pub(super) async fn handle_http(
         };
     }
 
-    send_simple(&mut write_half, "404 Not Found", "text/plain", b"Not found").await
+    send_simple_for_method(
+        &mut write_half,
+        is_head,
+        "404 Not Found",
+        "text/plain",
+        b"Not found",
+    )
+    .await
 }
 
 enum ByteRange {
@@ -388,8 +459,9 @@ async fn deliver_file(
     range_header: Option<&str>,
 ) -> std::io::Result<()> {
     let Some(entry) = files.into_iter().find(|f| f.id == file_id) else {
-        return send_simple(
+        return send_simple_for_method(
             &mut write_half,
+            head_only,
             "404 Not Found",
             "text/plain",
             b"File not found",
@@ -397,8 +469,9 @@ async fn deliver_file(
         .await;
     };
     let Some(expected_identity) = file_identities.get(&entry.id) else {
-        return send_simple(
+        return send_simple_for_method(
             &mut write_half,
+            head_only,
             "409 Conflict",
             "text/plain",
             b"Shared file is no longer registered",
@@ -406,8 +479,9 @@ async fn deliver_file(
         .await;
     };
     let Ok(mut file) = tokio::fs::File::open(&entry.path).await else {
-        return send_simple(
+        return send_simple_for_method(
             &mut write_half,
+            head_only,
             "404 Not Found",
             "text/plain",
             b"File no longer exists",
@@ -417,8 +491,9 @@ async fn deliver_file(
     let metadata = match file.metadata().await {
         Ok(metadata) => metadata,
         Err(_) => {
-            return send_simple(
+            return send_simple_for_method(
                 &mut write_half,
+                head_only,
                 "500 Internal Server Error",
                 "text/plain",
                 b"Could not read shared file metadata",
@@ -427,8 +502,9 @@ async fn deliver_file(
         }
     };
     if !metadata.is_file() {
-        return send_simple(
+        return send_simple_for_method(
             &mut write_half,
+            head_only,
             "404 Not Found",
             "text/plain",
             b"File no longer exists",
@@ -438,8 +514,9 @@ async fn deliver_file(
     let opened_identity = match file_identity(&file, &metadata) {
         Ok(identity) => identity,
         Err(_) => {
-            return send_simple(
+            return send_simple_for_method(
                 &mut write_half,
+                head_only,
                 "409 Conflict",
                 "text/plain",
                 b"Could not verify shared file",
@@ -448,8 +525,9 @@ async fn deliver_file(
         }
     };
     if opened_identity != *expected_identity {
-        return send_simple(
+        return send_simple_for_method(
             &mut write_half,
+            head_only,
             "409 Conflict",
             "text/plain",
             b"Shared file was replaced; re-add it to share",

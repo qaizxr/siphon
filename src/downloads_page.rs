@@ -291,6 +291,7 @@ pub struct DownloadsPage {
     files_target: Option<FilesTarget>,
     dialog: AddDialog,
     pending_incoming_torrents: VecDeque<String>,
+    batch_submitting: bool,
 
     media_items: Entity<InputState>,
     torrent_trackers: Entity<InputState>,
@@ -549,6 +550,7 @@ impl DownloadsPage {
             files_target: None,
             dialog: AddDialog::Closed,
             pending_incoming_torrents: VecDeque::new(),
+            batch_submitting: false,
 
             media_items,
             torrent_trackers,
@@ -691,7 +693,11 @@ impl DownloadsPage {
         self.view == DownloadView::Table
     }
 
-    pub fn sidebar_activity(&self, theme: &Palette) -> gpui::Stateful<gpui::Div> {
+    pub fn sidebar_activity(
+        &self,
+        theme: &Palette,
+        focus: &gpui::FocusHandle,
+    ) -> gpui::Stateful<gpui::Div> {
         let (down, up) = self.live_throughput();
         let speed = format_speed(down);
         let (value, unit) = speed.split_once(' ').unwrap_or((&speed, ""));
@@ -701,6 +707,7 @@ impl DownloadsPage {
         div()
             .id("sidebar-activity")
             .debug_selector(|| "sidebar-activity".into())
+            .track_focus(focus)
             .role(gpui::Role::Button)
             .aria_label("Network activity")
             .tab_index(0)

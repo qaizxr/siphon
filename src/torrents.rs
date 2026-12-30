@@ -971,9 +971,13 @@ impl TorrentManager {
 
     pub async fn pause_all(&self) -> Result<usize, String> {
         let _mutation = self.mutation.lock().await;
-        let Some(session) = self.session.lock().await.clone() else {
-            return Ok(0);
-        };
+        {
+            let guard = self.session.lock().await;
+            if guard.is_none() && !has_persisted_torrents() {
+                return Ok(0);
+            }
+        }
+        let session = self.session().await?;
         let targets: Vec<(usize, Arc<librqbit::ManagedTorrent>)> = session.with_torrents(|iter| {
             iter.filter(|(_, handle)| {
                 let stats = handle.stats();
@@ -1007,9 +1011,13 @@ impl TorrentManager {
 
     pub async fn resume_all(&self) -> Result<usize, String> {
         let _mutation = self.mutation.lock().await;
-        let Some(session) = self.session.lock().await.clone() else {
-            return Ok(0);
-        };
+        {
+            let guard = self.session.lock().await;
+            if guard.is_none() && !has_persisted_torrents() {
+                return Ok(0);
+            }
+        }
+        let session = self.session().await?;
         let dont_seed = prefs::snapshot().dont_seed_torrents;
         let targets: Vec<(usize, Arc<librqbit::ManagedTorrent>)> = session.with_torrents(|iter| {
             iter.filter(|(_, handle)| {

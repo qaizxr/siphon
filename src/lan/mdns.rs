@@ -1462,6 +1462,18 @@ impl MdnsRuntime {
         }
 
         // Handle incoming mDNS query.
+        // Ignore our own browse queries looped back over multicast so query
+        // ticks don't trigger redundant self-announcements.
+        let self_originated_browse = all_adapters
+            .iter()
+            .any(|adapter| adapter.ip.parse::<Ipv4Addr>().ok() == Some(from_ip))
+            && packet.questions.iter().any(|q| {
+                matches!(q.qtype, DNS_TYPE_PTR | DNS_TYPE_ANY)
+                    && normalize_dns_name(&q.name) == SERVICE_TYPE
+            });
+        if self_originated_browse {
+            return;
+        }
         if is_blocked_by_disabled_adapters(from_ip, &all_adapters, &prefs_now.disabled_adapters) {
             return;
         }
