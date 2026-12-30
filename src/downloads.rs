@@ -987,7 +987,9 @@ mod remove_stop_reset_tests {
 
         let err = manager.remove("abc", false).await.unwrap_err();
         assert!(err.contains("recovery"), "{err}");
-        let task = manager.get("abc").expect("task should remain after failure");
+        let task = manager
+            .get("abc")
+            .expect("task should remain after failure");
         assert_eq!(task.status, DownloadStatus::Failed);
 
         fs::remove_dir(&record_path).unwrap();

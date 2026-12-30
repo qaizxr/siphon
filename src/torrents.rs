@@ -553,11 +553,7 @@ impl TorrentManager {
             // Provide a dummy output folder so librqbit skips its own
             // default-subfolder validation of info.name; Siphon validates
             // file paths and sanitizes the folder name itself.
-            output_folder: Some(
-                std::env::temp_dir()
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
+            output_folder: Some(std::env::temp_dir().to_string_lossy().into_owned()),
             ..Default::default()
         };
         let response =

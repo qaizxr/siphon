@@ -135,11 +135,7 @@ fn update_adapter_options(
     });
     picker.set_items(options, window, cx);
     if picker.selected_value().is_none() {
-        picker.set_selected_index(
-            Some(IndexPath::new(replacement.unwrap_or(0))),
-            window,
-            cx,
-        );
+        picker.set_selected_index(Some(IndexPath::new(replacement.unwrap_or(0))), window, cx);
     }
 }
 

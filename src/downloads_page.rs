@@ -1397,9 +1397,7 @@ impl Render for DownloadsPage {
                 cx.notify();
             }))
             .when_some(
-                self.error
-                    .clone()
-                    .filter(|_| !show_panel && !modal_open),
+                self.error.clone().filter(|_| !show_panel && !modal_open),
                 |el, error| el.child(error_line(error, theme)),
             )
             .when_some(self.completion_banner.clone(), |el, banner| {

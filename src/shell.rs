@@ -922,9 +922,9 @@ impl Render for Shell {
                         } else if shell.focus_handle.is_focused(window) && !shift {
                             shell.tab_focus[0].focus(window, cx);
                         } else if let Some(index) = index {
-                            if activity_visible && !shift && index == speedtest {
-                                shell.sidebar_activity_focus.focus(window, cx);
-                            } else if activity_visible && shift && index == settings {
+                            if activity_visible
+                                && ((!shift && index == speedtest) || (shift && index == settings))
+                            {
                                 shell.sidebar_activity_focus.focus(window, cx);
                             } else if let Some(next) = index
                                 .checked_add_signed(if shift { -1 } else { 1 })

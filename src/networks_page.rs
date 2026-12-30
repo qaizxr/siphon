@@ -233,9 +233,7 @@ impl NetworksPage {
         let mut seen = HashSet::new();
         self.adapters
             .iter()
-            .filter(|adapter| {
-                !enabled_only || !is_disabled(adapter, &self.prefs.disabled_adapters)
-            })
+            .filter(|adapter| !enabled_only || !is_disabled(adapter, &self.prefs.disabled_adapters))
             .filter(|adapter| seen.insert(adapter.id.as_str()))
             .count()
     }
@@ -803,8 +801,12 @@ mod tests {
             let list = cx.debug_bounds("networks-list").unwrap();
             let first = cx.debug_bounds("adapter-row-b-192.168.100.102").unwrap();
             let second = cx.debug_bounds("adapter-row-a-192.168.100.101").unwrap();
-            let traffic = cx.debug_bounds("adapter-traffic-a-192.168.100.101").unwrap();
-            let status = cx.debug_bounds("adapter-throughput-a-192.168.100.101").unwrap();
+            let traffic = cx
+                .debug_bounds("adapter-traffic-a-192.168.100.101")
+                .unwrap();
+            let status = cx
+                .debug_bounds("adapter-throughput-a-192.168.100.101")
+                .unwrap();
             let link = cx.debug_bounds("adapter-link-a-192.168.100.101").unwrap();
             let switch_a = cx.debug_bounds("switch-a-192.168.100.101").unwrap();
             let switch_b = cx.debug_bounds("switch-b-192.168.100.102").unwrap();
@@ -974,13 +976,14 @@ mod tests {
         for pair in bounds.windows(2) {
             assert!(pair[0].bottom() <= pair[1].top());
         }
-        assert!(cx.debug_bounds("adapter-row-only-192.168.100.101").is_none());
+        assert!(
+            cx.debug_bounds("adapter-row-only-192.168.100.101")
+                .is_none()
+        );
     }
 
     #[gpui::test]
-    fn multi_ipv4_adapter_counts_once_and_matches_rates_by_address(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn multi_ipv4_adapter_counts_once_and_matches_rates_by_address(cx: &mut gpui::TestAppContext) {
         let luid = "luid:0000000000000001";
         let primary = adapter_with_ip(luid, "192.168.1.10", "ethernet");
         let secondary = adapter_with_ip(luid, "10.0.0.5", "ethernet");
@@ -1037,17 +1040,21 @@ mod tests {
 
         cx.simulate_resize(gpui::size(px(1180.), px(760.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(cx
-            .debug_bounds("adapter-row-luid:0000000000000001-192.168.1.10")
-            .is_some());
-        assert!(cx
-            .debug_bounds("adapter-row-luid:0000000000000001-10.0.0.5")
-            .is_some());
-        assert!(cx
-            .debug_bounds("switch-luid:0000000000000001-192.168.1.10")
-            .is_some());
-        assert!(cx
-            .debug_bounds("switch-luid:0000000000000001-10.0.0.5")
-            .is_some());
+        assert!(
+            cx.debug_bounds("adapter-row-luid:0000000000000001-192.168.1.10")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("adapter-row-luid:0000000000000001-10.0.0.5")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("switch-luid:0000000000000001-192.168.1.10")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("switch-luid:0000000000000001-10.0.0.5")
+                .is_some()
+        );
     }
 }

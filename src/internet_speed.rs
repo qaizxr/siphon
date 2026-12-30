@@ -185,19 +185,22 @@ async fn run_test(
 ) -> Result<(), String> {
     let (ping_url, down_url, up_url) = server.endpoints();
     // 1. Ping & jitter phase
-    emit(latest, SpeedTestProgress {
-        run_id,
-        phase: "ping".to_string(),
-        current_mbps: 0.0,
-        ping_ms: None,
-        jitter_ms: None,
-        download_mbps: None,
-        upload_mbps: None,
-        progress: 0.0,
-        error: None,
-        adapter_label: label.to_string(),
-        timestamp: prefs::now_secs(),
-    });
+    emit(
+        latest,
+        SpeedTestProgress {
+            run_id,
+            phase: "ping".to_string(),
+            current_mbps: 0.0,
+            ping_ms: None,
+            jitter_ms: None,
+            download_mbps: None,
+            upload_mbps: None,
+            progress: 0.0,
+            error: None,
+            adapter_label: label.to_string(),
+            timestamp: prefs::now_secs(),
+        },
+    );
 
     let mut samples: Vec<f64> = Vec::with_capacity(6);
     for i in 0..6 {
@@ -233,19 +236,22 @@ async fn run_test(
             let diffs: f64 = samples.windows(2).map(|w| (w[1] - w[0]).abs()).sum();
             diffs / (samples.len() - 1) as f64
         });
-        emit(latest, SpeedTestProgress {
-            run_id,
-            phase: "ping".to_string(),
-            current_mbps: 0.0,
-            ping_ms: samples.last().copied(),
-            jitter_ms: running_jitter,
-            download_mbps: None,
-            upload_mbps: None,
-            progress: (i + 1) as f64 / 6.0,
-            error: None,
-            adapter_label: label.to_string(),
-            timestamp: prefs::now_secs(),
-        });
+        emit(
+            latest,
+            SpeedTestProgress {
+                run_id,
+                phase: "ping".to_string(),
+                current_mbps: 0.0,
+                ping_ms: samples.last().copied(),
+                jitter_ms: running_jitter,
+                download_mbps: None,
+                upload_mbps: None,
+                progress: (i + 1) as f64 / 6.0,
+                error: None,
+                adapter_label: label.to_string(),
+                timestamp: prefs::now_secs(),
+            },
+        );
     }
 
     let jitter_ms = if samples.len() > 1 {
@@ -321,19 +327,22 @@ async fn run_test(
         last_tick = now;
         let pct = (now.duration_since(dl_start).as_secs_f64() / PHASE_DURATION.as_secs_f64())
             .clamp(0.0, 1.0);
-        emit(latest, SpeedTestProgress {
-            run_id,
-            phase: "download".to_string(),
-            current_mbps: smooth_mbps,
-            ping_ms: Some(ping_ms),
-            jitter_ms: Some(jitter_ms),
-            download_mbps: Some(bytes_to_mbps(total, now.duration_since(dl_start))),
-            upload_mbps: None,
-            progress: pct,
-            error: None,
-            adapter_label: label.to_string(),
-            timestamp: prefs::now_secs(),
-        });
+        emit(
+            latest,
+            SpeedTestProgress {
+                run_id,
+                phase: "download".to_string(),
+                current_mbps: smooth_mbps,
+                ping_ms: Some(ping_ms),
+                jitter_ms: Some(jitter_ms),
+                download_mbps: Some(bytes_to_mbps(total, now.duration_since(dl_start))),
+                upload_mbps: None,
+                progress: pct,
+                error: None,
+                adapter_label: label.to_string(),
+                timestamp: prefs::now_secs(),
+            },
+        );
         if now >= dl_deadline || dl_handles.is_empty() {
             break;
         }
@@ -351,36 +360,42 @@ async fn run_test(
         PHASE_DURATION,
         cancel_rx,
         |ul_smooth, average, pct| {
-            emit(latest, SpeedTestProgress {
-                run_id,
-                phase: "upload".to_string(),
-                current_mbps: ul_smooth,
-                ping_ms: Some(ping_ms),
-                jitter_ms: Some(jitter_ms),
-                download_mbps: Some(download_mbps),
-                upload_mbps: Some(average),
-                progress: pct,
-                error: None,
-                adapter_label: label.to_string(),
-                timestamp: prefs::now_secs(),
-            });
+            emit(
+                latest,
+                SpeedTestProgress {
+                    run_id,
+                    phase: "upload".to_string(),
+                    current_mbps: ul_smooth,
+                    ping_ms: Some(ping_ms),
+                    jitter_ms: Some(jitter_ms),
+                    download_mbps: Some(download_mbps),
+                    upload_mbps: Some(average),
+                    progress: pct,
+                    error: None,
+                    adapter_label: label.to_string(),
+                    timestamp: prefs::now_secs(),
+                },
+            );
         },
     )
     .await?;
 
-    emit(latest, SpeedTestProgress {
-        run_id,
-        phase: "done".to_string(),
-        current_mbps: 0.0,
-        ping_ms: Some(ping_ms),
-        jitter_ms: Some(jitter_ms),
-        download_mbps: Some(download_mbps),
-        upload_mbps: Some(upload_mbps),
-        progress: 1.0,
-        error: None,
-        adapter_label: label.to_string(),
-        timestamp: prefs::now_secs(),
-    });
+    emit(
+        latest,
+        SpeedTestProgress {
+            run_id,
+            phase: "done".to_string(),
+            current_mbps: 0.0,
+            ping_ms: Some(ping_ms),
+            jitter_ms: Some(jitter_ms),
+            download_mbps: Some(download_mbps),
+            upload_mbps: Some(upload_mbps),
+            progress: 1.0,
+            error: None,
+            adapter_label: label.to_string(),
+            timestamp: prefs::now_secs(),
+        },
+    );
     Ok(())
 }
 
