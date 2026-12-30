@@ -32,7 +32,9 @@ fn extracted_task(dir: &tempfile::TempDir, archive: &Path) -> DownloadItem {
 
 fn insert_task(manager: &DownloadManager, item: DownloadItem) {
     let playlist = item.media.as_ref().is_some_and(|options| options.playlist);
-    let published = (item.status == DownloadStatus::Completed && !playlist)
+    let tracks_single_output =
+        !playlist && (item.status == DownloadStatus::Completed || item.media.is_some());
+    let published = tracks_single_output
         .then_some(item.dest_path.as_deref())
         .flatten()
         .and_then(|path| published::PublishedOutput::capture(Path::new(path)).ok());
@@ -288,6 +290,114 @@ async fn removing_failed_single_media_file_keeps_file_deletion_behavior() {
     assert!(!output.exists());
     assert!(!staging.exists());
     assert!(manager.get("abc").is_none());
+}
+
+#[tokio::test]
+async fn removing_failed_single_media_file_preserves_replaced_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("video.mp4");
+    fs::write(&output, b"owned").unwrap();
+    let mut item = base_task(&dir);
+    item.status = DownloadStatus::Failed;
+    item.dest_path = Some(output.to_string_lossy().into_owned());
+    item.media = Some(MediaOptions::new("mp4", "best"));
+    let staging = MediaOptions::staging_dir(&item);
+    fs::create_dir_all(&staging).unwrap();
+    fs::write(staging.join("temp.frag"), b"staging").unwrap();
+
+    let manager = DownloadManager::default();
+    insert_task(&manager, item);
+    // Same size as the original failed output to prove identity is checked.
+    fs::remove_file(&output).unwrap();
+    fs::write(&output, b"mine!").unwrap();
+
+    let error = manager.remove("abc", true).await.unwrap_err();
+    assert!(
+        error.contains("no longer the published regular file"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&output).unwrap(), b"mine!");
+    assert!(!staging.exists(), "staging cleanup must stay unchanged");
+    assert!(manager.get("abc").is_some());
+}
+
+#[tokio::test]
+async fn removing_failed_single_media_file_preserves_substituted_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("video.mp4");
+    fs::write(&output, b"partial").unwrap();
+    let mut item = base_task(&dir);
+    item.status = DownloadStatus::Failed;
+    item.dest_path = Some(output.to_string_lossy().into_owned());
+    item.media = Some(MediaOptions::new("mp4", "best"));
+
+    let manager = DownloadManager::default();
+    insert_task(&manager, item);
+    fs::remove_file(&output).unwrap();
+    fs::create_dir(&output).unwrap();
+    fs::write(output.join("keep.txt"), b"keep").unwrap();
+
+    let error = manager.remove("abc", true).await.unwrap_err();
+    assert!(
+        error.contains("no longer the published regular file"),
+        "{error}"
+    );
+    assert_eq!(fs::read(output.join("keep.txt")).unwrap(), b"keep");
+    assert!(manager.get("abc").is_some());
+}
+
+#[tokio::test]
+async fn queued_failed_single_media_keeps_identity_for_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("video.mp4");
+    fs::write(&output, b"owned").unwrap();
+    let mut item = base_task(&dir);
+    item.status = DownloadStatus::Failed;
+    item.dest_path = Some(output.to_string_lossy().into_owned());
+    item.media = Some(MediaOptions::new("mp4", "best"));
+    let manager = DownloadManager::default();
+    insert_task(&manager, item);
+    {
+        let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        let _rx = tasks.get_mut("abc").unwrap().queue();
+    }
+    assert_eq!(manager.get("abc").unwrap().status, DownloadStatus::Queued);
+
+    manager.remove("abc", true).await.unwrap();
+    assert!(!output.exists());
+    assert!(manager.get("abc").is_none());
+}
+
+#[tokio::test]
+async fn removing_failed_single_media_without_identity_preserves_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("video.mp4");
+    fs::write(&output, b"existing").unwrap();
+    let mut item = base_task(&dir);
+    item.status = DownloadStatus::Failed;
+    item.dest_path = Some(output.to_string_lossy().into_owned());
+    item.media = Some(MediaOptions::new("mp4", "best"));
+    let manager = DownloadManager::default();
+    manager
+        .tasks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            item.id.clone(),
+            DownloadTask {
+                item,
+                recovery: None,
+                worker: Arc::default(),
+                publishing: false,
+                published: None,
+                stop_tx: watch::channel(StopKind::Running).0,
+            },
+        );
+
+    let error = manager.remove("abc", true).await.unwrap_err();
+    assert!(error.contains("identity is unavailable"), "{error}");
+    assert_eq!(fs::read(&output).unwrap(), b"existing");
+    assert!(manager.get("abc").is_some());
 }
 
 #[tokio::test]

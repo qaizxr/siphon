@@ -777,6 +777,74 @@ pub(super) fn finish_staging(item: &DownloadItem, status: DownloadStatus) {
     }
 }
 
+fn record_task_published_output(
+    manager: &DownloadManager,
+    id: &str,
+    rx: &watch::Receiver<StopKind>,
+    path: &Path,
+) {
+    let published = published::record_published_output(path);
+    let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(task) = tasks.get_mut(id)
+        && task.stop_tx.subscribe().same_channel(rx)
+    {
+        task.published = published;
+    }
+}
+
+/// A stopped single-media run may leave a path reported by yt-dlp without
+/// reaching the normal completion/failure bookkeeping. Record identity only
+/// for outputs classified as produced by that run; clear any unowned path.
+fn settle_stopped_single_output(
+    manager: &DownloadManager,
+    id: &str,
+    rx: &watch::Receiver<StopKind>,
+    produced: &HashSet<String>,
+) {
+    let owned_path = {
+        let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(task) = tasks.get_mut(id) else {
+            return;
+        };
+        if !task.stop_tx.subscribe().same_channel(rx) {
+            return;
+        }
+        let Some(path) = task.item.dest_path.clone() else {
+            task.published = None;
+            return;
+        };
+        if !produced.contains(&path) {
+            task.item.dest_path = None;
+            task.published = None;
+            return;
+        }
+        path
+    };
+    record_task_published_output(manager, id, rx, Path::new(&owned_path));
+}
+
+fn begin_media_run(
+    manager: &DownloadManager,
+    id: &str,
+    rx: &watch::Receiver<StopKind>,
+    format: &str,
+) {
+    let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(task) = tasks.get_mut(id)
+        && task.stop_tx.subscribe().same_channel(rx)
+        && current_stop(rx) == StopKind::Running
+    {
+        task.item.status = DownloadStatus::Downloading;
+        task.item.filename = format!("Preparing {}…", format.to_uppercase());
+        task.item.dest_path = None;
+        task.item.error = None;
+        task.item.speed_bps = 0;
+        task.item.total_bytes = 0;
+        task.item.downloaded_bytes = 0;
+        task.published = None;
+    }
+}
+
 pub(super) async fn run(
     manager: &DownloadManager,
     item: &DownloadItem,
@@ -794,15 +862,7 @@ pub(super) async fn run(
             f(&mut task.item);
         }
     };
-    update(&mut |i| {
-        i.status = DownloadStatus::Downloading;
-        i.filename = format!("Preparing {}…", options.format.to_uppercase());
-        i.dest_path = None;
-        i.error = None;
-        i.speed_bps = 0;
-        i.total_bytes = 0;
-        i.downloaded_bytes = 0;
-    });
+    begin_media_run(manager, &item.id, &rx, &options.format);
     events::emit("downloads-updated", ());
     let started = Instant::now();
     let mut reported_files = HashSet::new();
@@ -836,6 +896,16 @@ pub(super) async fn run(
     let completed_run = match exec_result {
         Ok(true) => Ok(()),
         Ok(false) => {
+            let outputs = classify_media_outputs(
+                &reported_files,
+                &expected_files,
+                &options.format,
+                &prior_outputs,
+                false,
+            );
+            if !options.playlist {
+                settle_stopped_single_output(manager, &item.id, &rx, &outputs.produced);
+            }
             if current_stop(&rx) == StopKind::Cancel {
                 finish_staging(item, DownloadStatus::Cancelled);
             }
@@ -952,6 +1022,7 @@ pub(super) async fn run(
         }
         finished = Some(i.clone());
     });
+    let stopped_before_finish = finished.is_none();
     if let Some(i) = finished {
         if options.playlist
             && let Some(dest) = i.dest_path.as_deref()
@@ -961,18 +1032,11 @@ pub(super) async fn run(
         }
         let success = i.status == DownloadStatus::Completed;
         finish_staging(item, i.status);
-        if success
-            && !options.playlist
+        if !options.playlist
             && let Some(path) = i.dest_path.as_deref()
             && produced.contains(path)
         {
-            let published = published::record_published_output(Path::new(path));
-            let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(task) = tasks.get_mut(&item.id)
-                && task.stop_tx.subscribe().same_channel(&rx)
-            {
-                task.published = published;
-            }
+            record_task_published_output(manager, &item.id, &rx, Path::new(path));
         }
         let skipped_only = success && produced.is_empty() && !skipped_files.is_empty();
         let detail = if skipped_only {
@@ -993,6 +1057,9 @@ pub(super) async fn run(
             duration_secs: started.elapsed().as_secs_f64(),
             when: prefs::now_secs(),
         });
+    }
+    if stopped_before_finish && !options.playlist {
+        settle_stopped_single_output(manager, &item.id, &rx, &produced);
     }
 }
 
@@ -1226,6 +1293,174 @@ mod tests {
         assert_eq!(fs::read(&existing).unwrap(), b"existing");
         assert!(!produced_file.exists());
         assert!(manager.get("abc").is_some());
+    }
+
+    #[tokio::test]
+    async fn stopped_single_media_records_owned_output_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("video.mp4");
+        fs::write(&output, b"owned").unwrap();
+        let output_string = output.to_string_lossy().into_owned();
+        let item = DownloadItem {
+            id: "abc".into(),
+            url: "https://example.org/video".into(),
+            filename: "video.mp4".into(),
+            directory: dir.path().to_string_lossy().into_owned(),
+            dest_path: Some(output_string.clone()),
+            total_bytes: 5,
+            downloaded_bytes: 5,
+            speed_bps: 0,
+            status: DownloadStatus::Paused,
+            error: None,
+            extracted_to: None,
+            created_at: 1,
+            merge: false,
+            extract_zip: false,
+            media: Some(MediaOptions::default()),
+        };
+        let manager = DownloadManager::default();
+        let (stop_tx, stop_rx) = watch::channel(StopKind::Pause);
+        manager
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "abc".into(),
+                DownloadTask {
+                    item,
+                    recovery: None,
+                    worker: Arc::default(),
+                    publishing: false,
+                    published: None,
+                    stop_tx,
+                },
+            );
+
+        settle_stopped_single_output(&manager, "abc", &stop_rx, &HashSet::from([output_string]));
+        assert!(
+            manager
+                .tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get("abc")
+                .unwrap()
+                .published
+                .is_some()
+        );
+
+        fs::remove_file(&output).unwrap();
+        fs::write(&output, b"mine!").unwrap();
+        let error = manager.remove("abc", true).await.unwrap_err();
+        assert!(
+            error.contains("no longer the published regular file"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"mine!");
+        let task = manager.get("abc").unwrap();
+        assert_eq!(task.status, DownloadStatus::Failed);
+        assert!(task.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn stopped_single_media_clears_unowned_dest_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing.mp4");
+        fs::write(&existing, b"existing").unwrap();
+        let item = DownloadItem {
+            id: "abc".into(),
+            url: "https://example.org/video".into(),
+            filename: "existing.mp4".into(),
+            directory: dir.path().to_string_lossy().into_owned(),
+            dest_path: Some(existing.to_string_lossy().into_owned()),
+            total_bytes: 8,
+            downloaded_bytes: 8,
+            speed_bps: 0,
+            status: DownloadStatus::Paused,
+            error: None,
+            extracted_to: None,
+            created_at: 1,
+            merge: false,
+            extract_zip: false,
+            media: Some(MediaOptions::default()),
+        };
+        let manager = DownloadManager::default();
+        let (stop_tx, stop_rx) = watch::channel(StopKind::Pause);
+        manager
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "abc".into(),
+                DownloadTask {
+                    item,
+                    recovery: None,
+                    worker: Arc::default(),
+                    publishing: false,
+                    published: None,
+                    stop_tx,
+                },
+            );
+
+        settle_stopped_single_output(&manager, "abc", &stop_rx, &HashSet::new());
+        assert!(manager.get("abc").unwrap().dest_path.is_none());
+        manager.remove("abc", true).await.unwrap();
+        assert_eq!(fs::read(&existing).unwrap(), b"existing");
+        assert!(manager.get("abc").is_none());
+    }
+
+    #[tokio::test]
+    async fn queued_single_media_keeps_identity_until_run_clears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("video.mp4");
+        fs::write(&output, b"owned").unwrap();
+        let item = DownloadItem {
+            id: "abc".into(),
+            url: "https://example.org/video".into(),
+            filename: "video.mp4".into(),
+            directory: dir.path().to_string_lossy().into_owned(),
+            dest_path: Some(output.to_string_lossy().into_owned()),
+            total_bytes: 5,
+            downloaded_bytes: 5,
+            speed_bps: 0,
+            status: DownloadStatus::Paused,
+            error: None,
+            extracted_to: None,
+            created_at: 1,
+            merge: false,
+            extract_zip: false,
+            media: Some(MediaOptions::default()),
+        };
+        let manager = DownloadManager::default();
+        let rx = {
+            let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let mut task = DownloadTask {
+                item,
+                recovery: None,
+                worker: Arc::default(),
+                publishing: false,
+                published: Some(published::PublishedOutput::capture(&output).unwrap()),
+                stop_tx: watch::channel(StopKind::Running).0,
+            };
+            let rx = task.queue();
+            tasks.insert("abc".into(), task);
+            rx
+        };
+        assert!(
+            manager
+                .tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get("abc")
+                .unwrap()
+                .published
+                .is_some()
+        );
+
+        begin_media_run(&manager, "abc", &rx, "mp4");
+        let tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        let task = tasks.get("abc").unwrap();
+        assert!(task.item.dest_path.is_none());
+        assert!(task.published.is_none());
     }
 
     #[test]

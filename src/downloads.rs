@@ -180,6 +180,22 @@ impl DownloadManager {
         }
     }
 
+    fn remove_single_output(
+        &self,
+        path: &Path,
+        expected: Option<&published::PublishedOutput>,
+    ) -> Result<(), String> {
+        match published::check_published_output(path, expected) {
+            Ok(false) => Ok(()),
+            Ok(true) => match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(format!("Could not delete {}: {err}", path.display())),
+            },
+            Err(message) => Err(message),
+        }
+    }
+
     fn forget_owned_folders(&self, id: &str) {
         self.owned_folders
             .lock()
@@ -512,61 +528,39 @@ impl DownloadManager {
                 .media
                 .as_ref()
                 .is_some_and(|options| options.playlist);
-            if removed.item.status == DownloadStatus::Completed {
+            let result = if removed.item.status == DownloadStatus::Completed {
+                let mut result = Ok(());
                 if let Some(dest) = removed.item.dest_path.clone() {
                     let path = PathBuf::from(&dest);
-                    if playlist {
-                        if let Err(message) = self.remove_output(id, &path, true, &protected) {
-                            removed.item.error = Some(message.clone());
-                            self.tasks
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .insert(id.to_owned(), removed);
-                            return Err(message);
-                        }
+                    result = if playlist {
+                        self.remove_output(id, &path, true, &protected)
                     } else {
-                        match published::check_published_output(&path, removed.published.as_ref()) {
-                            Ok(false) => {}
-                            Ok(true) => {
-                                if let Err(err) = fs::remove_file(&path)
-                                    && err.kind() != std::io::ErrorKind::NotFound
-                                {
-                                    let message =
-                                        format!("Could not delete {}: {err}", path.display());
-                                    removed.item.error = Some(message.clone());
-                                    self.tasks
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .insert(id.to_owned(), removed);
-                                    return Err(message);
-                                }
-                            }
-                            Err(message) => {
-                                removed.item.error = Some(message.clone());
-                                self.tasks
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .insert(id.to_owned(), removed);
-                                return Err(message);
-                            }
-                        }
-                    }
+                        self.remove_single_output(&path, removed.published.as_ref())
+                    };
                 }
-                if let Some(extracted) = removed.item.extracted_to.clone()
-                    && let Err(message) =
-                        self.remove_output(id, Path::new(&extracted), true, &protected)
+                if result.is_ok()
+                    && let Some(extracted) = removed.item.extracted_to.clone()
                 {
-                    removed.item.error = Some(message.clone());
-                    self.tasks
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(id.to_owned(), removed);
-                    return Err(message);
+                    result = self.remove_output(id, Path::new(&extracted), true, &protected);
                 }
+                result
             } else if removed.item.media.is_some()
-                && let Some(dest) = removed.item.dest_path.as_deref()
-                && let Err(message) = self.remove_output(id, Path::new(dest), playlist, &protected)
+                && let Some(dest) = removed.item.dest_path.clone()
             {
+                let path = PathBuf::from(&dest);
+                if playlist {
+                    self.remove_output(id, &path, true, &protected)
+                } else {
+                    self.remove_single_output(&path, removed.published.as_ref())
+                }
+            } else {
+                Ok(())
+            };
+            if let Err(message) = result {
+                if removed.item.status != DownloadStatus::Completed {
+                    removed.item.status = DownloadStatus::Failed;
+                    removed.item.speed_bps = 0;
+                }
                 removed.item.error = Some(message.clone());
                 self.tasks
                     .lock()
