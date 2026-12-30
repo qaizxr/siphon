@@ -1482,6 +1482,10 @@ mod tests {
             .await
             .unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
+        // Shell syncs the OS animation preference when the window appears. Pin
+        // motion on so this test exercises interpolation even on runners with
+        // Windows animations disabled.
+        cx.update(|_, cx| cx.set_reduce_motion(false));
         cx.simulate_resize(gpui::size(px(1180.), px(760.)));
         draw(&mut cx);
         let expanded = cx.debug_bounds("workspace").unwrap();
