@@ -291,6 +291,7 @@ pub struct DownloadsPage {
     files_target: Option<FilesTarget>,
     dialog: AddDialog,
     pending_incoming_torrents: VecDeque<String>,
+    batch_submitting: bool,
 
     media_items: Entity<InputState>,
     torrent_trackers: Entity<InputState>,
@@ -425,6 +426,7 @@ impl DownloadsPage {
             let snap = prefs::snapshot();
             page.download_dir = snap.download_dir;
             page.disabled_adapters = snap.disabled_adapters;
+            page.history = snap.history;
             page.refresh_adapters(cx);
             let torrents = page.torrents.clone();
             run_async(
@@ -548,6 +550,7 @@ impl DownloadsPage {
             files_target: None,
             dialog: AddDialog::Closed,
             pending_incoming_torrents: VecDeque::new(),
+            batch_submitting: false,
 
             media_items,
             torrent_trackers,
@@ -690,7 +693,11 @@ impl DownloadsPage {
         self.view == DownloadView::Table
     }
 
-    pub fn sidebar_activity(&self, theme: &Palette) -> gpui::Stateful<gpui::Div> {
+    pub fn sidebar_activity(
+        &self,
+        theme: &Palette,
+        focus: &gpui::FocusHandle,
+    ) -> gpui::Stateful<gpui::Div> {
         let (down, up) = self.live_throughput();
         let speed = format_speed(down);
         let (value, unit) = speed.split_once(' ').unwrap_or((&speed, ""));
@@ -700,6 +707,7 @@ impl DownloadsPage {
         div()
             .id("sidebar-activity")
             .debug_selector(|| "sidebar-activity".into())
+            .track_focus(focus)
             .role(gpui::Role::Button)
             .aria_label("Network activity")
             .tab_index(0)
@@ -1219,6 +1227,7 @@ impl DownloadsPage {
 
     fn close_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.history_open = false;
+        self.error = None;
         if self.queue_is_empty() {
             self.focus_link(window, cx);
         } else {
@@ -1337,6 +1346,7 @@ impl Render for DownloadsPage {
         let queue_width = workspace - 2. * inset;
         let inline = self.is_table() || empty;
         let show_panel = self.composer_open && !inline && self.can_add();
+        let modal_open = history_open || !matches!(self.dialog, AddDialog::Closed);
         let short_toolbar = compact && inline;
         let main_pane = crate::ui::pane()
             .id("downloads-pane")
@@ -1386,9 +1396,10 @@ impl Render for DownloadsPage {
                 }
                 cx.notify();
             }))
-            .when_some(self.error.clone().filter(|_| !show_panel), |el, error| {
-                el.child(error_line(error, theme))
-            })
+            .when_some(
+                self.error.clone().filter(|_| !show_panel && !modal_open),
+                |el, error| el.child(error_line(error, theme)),
+            )
             .when_some(self.completion_banner.clone(), |el, banner| {
                 el.child(
                     div()

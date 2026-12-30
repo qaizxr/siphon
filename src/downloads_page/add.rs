@@ -33,6 +33,7 @@ impl DownloadsPage {
             AddDialog::Closed => {}
         }
         self.dialog = AddDialog::Closed;
+        self.error = None;
         self.open_next_incoming_torrent(window, cx);
         self.return_to_queue(window, cx);
         cx.notify();
@@ -60,6 +61,7 @@ impl DownloadsPage {
             return;
         }
         self.composer_open = false;
+        self.history_open = false;
         self.dialog = AddDialog::Torrent(PendingTorrent::new(source));
         self.torrent_trackers
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -165,6 +167,10 @@ impl DownloadsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.batch_submitting {
+            return;
+        }
+        self.batch_submitting = true;
         let downloads = self.downloads.clone();
         let torrents = self.torrents.clone();
         let extract_zip = prefs::snapshot().extract_zip;
@@ -209,6 +215,7 @@ impl DownloadsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.batch_submitting = false;
         self.items = self.downloads.list();
         if added > 0 {
             self.clear_queue_filters(window, cx);

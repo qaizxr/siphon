@@ -161,6 +161,22 @@ impl DownloadManager {
             .and_then(|folders| folders.iter().find(|folder| folder.root == root).cloned())
     }
 
+    fn owned_folders_for(&self, id: &str) -> Vec<OwnedFolder> {
+        self.owned_folders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn remove_owned_media_sidecars(&self, id: &str) -> Result<(), String> {
+        for folder in self.owned_folders_for(id) {
+            files::remove_owned_files(&folder)?;
+        }
+        Ok(())
+    }
+
     fn remove_output(
         &self,
         id: &str,
@@ -515,6 +531,10 @@ impl DownloadManager {
                 removed.item.speed_bps = 0;
             }
             removed.item.error = Some(message.clone());
+            // The task stays in the list after a failed removal; clear the
+            // Remove stop signal so subsequent operations (e.g. update_url)
+            // are not rejected as if removal were still in progress.
+            removed.stop_tx.send_replace(StopKind::Pause);
             self.tasks
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -556,12 +576,17 @@ impl DownloadManager {
             } else {
                 Ok(())
             };
+            let mut result = result;
+            if result.is_ok() && !playlist && removed.item.media.is_some() {
+                result = self.remove_owned_media_sidecars(id);
+            }
             if let Err(message) = result {
                 if removed.item.status != DownloadStatus::Completed {
                     removed.item.status = DownloadStatus::Failed;
                     removed.item.speed_bps = 0;
                 }
                 removed.item.error = Some(message.clone());
+                removed.stop_tx.send_replace(StopKind::Pause);
                 self.tasks
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -911,4 +936,68 @@ fn apply_publish_result(
     item.status = DownloadStatus::Completed;
     item.extracted_to = extracted_to;
     item.error = note;
+}
+
+#[cfg(test)]
+mod remove_stop_reset_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_removal_resets_stop_signal_and_allows_url_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let item = DownloadItem {
+            id: "abc".into(),
+            url: "https://example.org/file".into(),
+            filename: "file.bin".into(),
+            directory: dir.path().to_string_lossy().into_owned(),
+            dest_path: None,
+            total_bytes: 10,
+            downloaded_bytes: 0,
+            speed_bps: 0,
+            status: DownloadStatus::Paused,
+            error: None,
+            extracted_to: None,
+            created_at: 1,
+            merge: false,
+            extract_zip: false,
+            media: Some(MediaOptions::default()),
+        };
+        let record = Recovery::create(dir.path(), &item).unwrap();
+        let record_path = record.path.clone();
+        let manager = DownloadManager::default();
+        manager
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                item.id.clone(),
+                DownloadTask {
+                    item,
+                    recovery: Some(record),
+                    worker: Arc::default(),
+                    publishing: false,
+                    stop_tx: watch::channel(StopKind::Running).0,
+                    published: None,
+                },
+            );
+
+        // A directory cannot be removed as the recovery record file.
+        fs::remove_file(&record_path).unwrap();
+        fs::create_dir(&record_path).unwrap();
+
+        let err = manager.remove("abc", false).await.unwrap_err();
+        assert!(err.contains("recovery"), "{err}");
+        let task = manager
+            .get("abc")
+            .expect("task should remain after failure");
+        assert_eq!(task.status, DownloadStatus::Failed);
+
+        fs::remove_dir(&record_path).unwrap();
+        let updated = manager
+            .prepare_url_update("abc", "https://example.org/other", None)
+            .await
+            .expect("URL update should work after a failed removal");
+        assert_eq!(updated.item.url, "https://example.org/other");
+        assert_eq!(updated.item.status, DownloadStatus::Queued);
+    }
 }

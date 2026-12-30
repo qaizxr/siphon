@@ -15,6 +15,7 @@ impl TransferPage {
         let ip_drop = ip.clone();
         let name = peer.name.clone();
         let trusted = peer.trusted;
+        let pairing = self.pairs.iter().any(|pair| pair.ip == peer.ip);
 
         div()
             .id(SharedString::from(format!("peer-{ip}")))
@@ -112,7 +113,7 @@ impl TransferPage {
                         )
                         .debug_selector(|| "send-folder".into()),
                     )
-                    .when(!trusted, |el| {
+                    .when(!trusted && !pairing, |el| {
                         el.child(
                             action_button(
                                 SharedString::from(format!("pair-{ip}")),

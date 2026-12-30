@@ -80,8 +80,11 @@ fn format_limit(kbps: u64, unit: SpeedUnit) -> String {
     if kbps == 0 {
         return "0".into();
     }
+    if unit == SpeedUnit::Kb {
+        return kbps.to_string();
+    }
     let value = kbps as f64 / unit.factor();
-    let mut text = format!("{value:.6}");
+    let mut text = format!("{value:.12}");
     while text.ends_with('0') {
         text.pop();
     }
@@ -438,9 +441,18 @@ impl SettingsPage {
     }
 
     fn set_speed_unit(&mut self, unit: SpeedUnit, window: &mut Window, cx: &mut Context<Self>) {
-        let kbps = parse_limit(&self.speed_text, self.speed_unit).unwrap_or(0);
+        let kbps = match parse_limit(&self.speed_text, self.speed_unit) {
+            Ok(kbps) => kbps,
+            Err(message) => {
+                self.error = Some(message.into());
+                self.saved_message = None;
+                cx.notify();
+                return;
+            }
+        };
         self.speed_unit = unit;
         self.speed_text = format_limit(kbps, unit);
+        self.error = None;
         let text = self.speed_text.clone();
         self.speed_limit
             .update(cx, |state, cx| state.set_value(text, window, cx));
@@ -448,9 +460,18 @@ impl SettingsPage {
     }
 
     fn set_upload_unit(&mut self, unit: SpeedUnit, window: &mut Window, cx: &mut Context<Self>) {
-        let kbps = parse_limit(&self.upload_text, self.upload_unit).unwrap_or(0);
+        let kbps = match parse_limit(&self.upload_text, self.upload_unit) {
+            Ok(kbps) => kbps,
+            Err(message) => {
+                self.error = Some(message.into());
+                self.saved_message = None;
+                cx.notify();
+                return;
+            }
+        };
         self.upload_unit = unit;
         self.upload_text = format_limit(kbps, unit);
+        self.error = None;
         let text = self.upload_text.clone();
         self.upload_limit
             .update(cx, |state, cx| state.set_value(text, window, cx));

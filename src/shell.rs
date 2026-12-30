@@ -121,6 +121,7 @@ pub struct Shell {
     backend: Backend,
     focus_handle: FocusHandle,
     navigation_focus: FocusHandle,
+    sidebar_activity_focus: FocusHandle,
     sidebar_collapsed: bool,
     tab_focus: [FocusHandle; Route::ALL.len()],
     route: Route,
@@ -245,6 +246,7 @@ impl Shell {
             backend,
             focus_handle,
             navigation_focus: cx.focus_handle(),
+            sidebar_activity_focus: cx.focus_handle(),
             sidebar_collapsed,
             tab_focus: Route::ALL.map(|_| cx.focus_handle()),
             route: Route::Downloads,
@@ -461,7 +463,11 @@ impl Shell {
             )
             .child(div().flex_1())
             .when(!compact && tall, |el| {
-                el.child(self.downloads.read(cx).sidebar_activity(theme))
+                el.child(
+                    self.downloads
+                        .read(cx)
+                        .sidebar_activity(theme, &self.sidebar_activity_focus),
+                )
             })
             .child(div().h(px(1.)).mx(px(8.)).mb(px(10.)).bg(theme.border))
             .child(
@@ -891,22 +897,46 @@ impl Render for Shell {
                     if key.key == "tab"
                         && key.modifiers.is_subset_of(&gpui::Modifiers::shift())
                         && (shell.focus_handle.is_focused(window)
-                            || shell.navigation_focus.contains_focused(window, cx))
+                            || shell.navigation_focus.contains_focused(window, cx)
+                            || shell.sidebar_activity_focus.is_focused(window))
                     {
+                        let shift = key.modifiers.shift;
                         let index = shell
                             .tab_focus
                             .iter()
                             .position(|handle| handle.is_focused(window));
-                        if shell.focus_handle.is_focused(window) && !key.modifiers.shift {
+                        let speedtest = Route::ALL
+                            .iter()
+                            .position(|route| *route == Route::SpeedTest)
+                            .expect("SpeedTest is a route");
+                        let settings = Route::ALL
+                            .iter()
+                            .position(|route| *route == Route::Settings)
+                            .expect("Settings is a route");
+                        let activity_visible = !shell.sidebar_collapsed
+                            && window.viewport_size().width >= px(SIDEBAR_BREAKPOINT)
+                            && window.viewport_size().height >= px(ACTIVITY_HEIGHT);
+                        if shell.sidebar_activity_focus.is_focused(window) {
+                            let target = if shift { speedtest } else { settings };
+                            shell.tab_focus[target].focus(window, cx);
+                        } else if shell.focus_handle.is_focused(window) && !shift {
                             shell.tab_focus[0].focus(window, cx);
-                        } else if let Some(next) = index
-                            .and_then(|i| {
-                                i.checked_add_signed(if key.modifiers.shift { -1 } else { 1 })
-                            })
-                            .and_then(|i| shell.tab_focus.get(i))
-                        {
-                            next.focus(window, cx);
-                        } else if key.modifiers.shift {
+                        } else if let Some(index) = index {
+                            if activity_visible
+                                && ((!shift && index == speedtest) || (shift && index == settings))
+                            {
+                                shell.sidebar_activity_focus.focus(window, cx);
+                            } else if let Some(next) = index
+                                .checked_add_signed(if shift { -1 } else { 1 })
+                                .and_then(|i| shell.tab_focus.get(i))
+                            {
+                                next.focus(window, cx);
+                            } else if shift {
+                                window.focus_prev(cx);
+                            } else {
+                                window.focus_next(cx);
+                            }
+                        } else if shift {
                             window.focus_prev(cx);
                         } else {
                             window.focus_next(cx);

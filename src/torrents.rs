@@ -550,6 +550,10 @@ impl TorrentManager {
         let session = self.session().await?;
         let opts = AddTorrentOptions {
             list_only: true,
+            // Provide a dummy output folder so librqbit skips its own
+            // default-subfolder validation of info.name; Siphon validates
+            // file paths and sanitizes the folder name itself.
+            output_folder: Some(std::env::temp_dir().to_string_lossy().into_owned()),
             ..Default::default()
         };
         let response =
@@ -745,6 +749,9 @@ impl TorrentManager {
         // custom folders and existing files/active torrents are never clobbered.
         let preview_opts = AddTorrentOptions {
             list_only: true,
+            // As in inspect(), pass a non-empty placeholder so librqbit does
+            // not reject valid titles like "V: ..." before our sanitization.
+            output_folder: Some(directory.clone()),
             trackers: trackers.clone(),
             ..Default::default()
         };
@@ -819,7 +826,7 @@ impl TorrentManager {
             paused,
             overwrite,
             output_folder: Some(output_folder.to_string_lossy().into_owned()),
-            only_files,
+            only_files: only_files.or(list.only_files),
             ratelimits: Default::default(),
             trackers: merged_trackers,
             initial_peers: (!list.seen_peers.is_empty()).then_some(list.seen_peers),
@@ -960,9 +967,13 @@ impl TorrentManager {
 
     pub async fn pause_all(&self) -> Result<usize, String> {
         let _mutation = self.mutation.lock().await;
-        let Some(session) = self.session.lock().await.clone() else {
-            return Ok(0);
-        };
+        {
+            let guard = self.session.lock().await;
+            if guard.is_none() && !has_persisted_torrents() {
+                return Ok(0);
+            }
+        }
+        let session = self.session().await?;
         let targets: Vec<(usize, Arc<librqbit::ManagedTorrent>)> = session.with_torrents(|iter| {
             iter.filter(|(_, handle)| {
                 let stats = handle.stats();
@@ -996,9 +1007,13 @@ impl TorrentManager {
 
     pub async fn resume_all(&self) -> Result<usize, String> {
         let _mutation = self.mutation.lock().await;
-        let Some(session) = self.session.lock().await.clone() else {
-            return Ok(0);
-        };
+        {
+            let guard = self.session.lock().await;
+            if guard.is_none() && !has_persisted_torrents() {
+                return Ok(0);
+            }
+        }
+        let session = self.session().await?;
         let dont_seed = prefs::snapshot().dont_seed_torrents;
         let targets: Vec<(usize, Arc<librqbit::ManagedTorrent>)> = session.with_torrents(|iter| {
             iter.filter(|(_, handle)| {
@@ -1658,6 +1673,62 @@ mod tests {
                 "output folder was modified for {filename}"
             );
         }
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn drive_prefixed_torrent_name_is_sanitized_not_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let session_dir = root.path().join("default");
+        let custom_dir = root.path().join("custom");
+        fs::create_dir_all(&session_dir).unwrap();
+        fs::create_dir_all(&custom_dir).unwrap();
+
+        let opts = SessionOptions {
+            dht: None,
+            disable_trackers: true,
+            disable_local_service_discovery: true,
+            ..Default::default()
+        };
+        let session = Session::new_with_opts(session_dir.clone(), opts)
+            .await
+            .unwrap();
+        let manager = TorrentManager::default();
+        *manager.session.lock().await = Some(session);
+        *manager.session_dir.lock().unwrap() = Some(session_dir);
+
+        let files: &[(&[&str], u64)] = &[(&["episode1.mkv"], 4), (&["episode2.mkv"], 4)];
+        let torrent_file = root.path().join("drive-name.torrent");
+        fs::write(
+            &torrent_file,
+            crafted_torrent_bytes("V: The Complete Series", Some(files), None),
+        )
+        .unwrap();
+
+        let preview = manager
+            .inspect(torrent_file.to_str().unwrap())
+            .await
+            .expect("inspect should accept a drive-prefixed torrent name");
+        assert_eq!(preview.name, "V: The Complete Series");
+        assert_eq!(preview.files.len(), 2);
+
+        let item = manager
+            .add(
+                torrent_file.to_str().unwrap(),
+                Some(custom_dir.to_string_lossy().into_owned()),
+                true,
+                None,
+                None,
+                false,
+            )
+            .await
+            .expect("add should sanitize a drive-prefixed torrent name");
+        assert_eq!(item.name, "V: The Complete Series");
+        assert_eq!(
+            Path::new(&item.output_folder),
+            custom_dir.join("V_ The Complete Series")
+        );
+        assert!(Path::new(&item.output_folder).is_dir());
         manager.shutdown().await;
     }
 

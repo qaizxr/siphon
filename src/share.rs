@@ -96,6 +96,7 @@ struct ApprovedUpload {
 struct ShareInner {
     running: bool,
     generation: u64,
+    stop_epoch: u64,
     port: u16,
     token: String,
     files: Vec<ShareFile>,
@@ -116,6 +117,7 @@ impl Default for ShareInner {
         Self {
             running: false,
             generation: 0,
+            stop_epoch: 0,
             port: DEFAULT_PORT,
             token: random_token(),
             files: Vec::new(),
@@ -156,12 +158,22 @@ fn random_id() -> String {
 }
 
 fn normalize_upload_name(raw_name: &str) -> String {
-    let clean = downloads::clean_component(raw_name);
-    if clean.is_empty() {
-        "file".to_string()
-    } else {
-        clean
+    let mut clean = downloads::clean_component(raw_name);
+    if clean.is_empty() || clean == "." || clean == ".." {
+        clean = "file".to_string();
     }
+    if clean.len() > 180 {
+        let extension = Path::new(&clean)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.len() < 179)
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        let end = clean.floor_char_boundary(180 - extension.len());
+        clean.truncate(end);
+        clean = format!("{}{}", clean.trim_end_matches([' ', '.']), extension);
+    }
+    clean
 }
 
 fn sanitize_content_disposition_ascii(name: &str) -> String {
@@ -468,27 +480,47 @@ impl ShareState {
 
     pub fn add_files(&self, paths: Vec<String>) -> Result<ShareStatus, String> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        let mut errors = Vec::new();
         for raw in paths {
             let path = PathBuf::from(&raw);
-            let Ok(file) = fs::File::open(&path) else {
-                continue;
+            let file = match fs::File::open(&path) {
+                Ok(file) => file,
+                Err(err) => {
+                    errors.push(format!("Cannot open {raw}: {err}"));
+                    continue;
+                }
             };
-            let Ok(meta) = file.metadata() else {
-                continue;
+            let meta = match file.metadata() {
+                Ok(meta) => meta,
+                Err(err) => {
+                    errors.push(format!("Cannot read {raw}: {err}"));
+                    continue;
+                }
             };
             if !meta.is_file() {
+                errors.push(format!("Not a file: {raw}"));
                 continue;
             }
-            if guard.files.iter().any(|f| f.path == raw) {
-                continue;
-            }
-            let Ok(identity) = file_identity(&file, &meta) else {
-                continue;
+            let identity = match file_identity(&file, &meta) {
+                Ok(identity) => identity,
+                Err(err) => {
+                    errors.push(format!("Cannot verify {raw}: {err}"));
+                    continue;
+                }
             };
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "file".to_string());
+            if let Some(index) = guard.files.iter().position(|f| f.path == raw) {
+                let id = guard.files[index].id.clone();
+                guard.file_identities.insert(id, identity);
+                guard.files[index].name = name;
+                guard.files[index].size = meta.len();
+                changed = true;
+                continue;
+            }
             let id = random_id();
             guard.file_identities.insert(id.clone(), identity);
             guard.files.push(ShareFile {
@@ -497,9 +529,14 @@ impl ShareState {
                 path: raw,
                 size: meta.len(),
             });
+            changed = true;
         }
         drop(guard);
-        events::emit("share-updated", ());
+        if changed {
+            events::emit("share-updated", ());
+        } else if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
         Ok(self.status())
     }
 
@@ -561,7 +598,7 @@ impl ShareState {
 
     pub async fn start(&self) -> Result<ShareStatus, String> {
         let _start_guard = self.start_lock.lock().await;
-        let previous_task = {
+        let (expected_stop_epoch, previous_task) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.running {
                 drop(guard);
@@ -570,7 +607,10 @@ impl ShareState {
             if let Some(shutdown) = guard.shutdown.take() {
                 let _ = shutdown.send(true);
             }
-            guard.server_task.take()
+            let stop_epoch = guard.stop_epoch;
+            let previous_task = guard.server_task.take();
+            drop(guard);
+            (stop_epoch, previous_task)
         };
         if let Some(task) = previous_task {
             let _ = task.await;
@@ -604,6 +644,10 @@ impl ShareState {
 
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.stop_epoch != expected_stop_epoch {
+                drop(guard);
+                return Ok(self.status());
+            }
             if let Some(old) = guard.shutdown.replace(shutdown_tx) {
                 let _ = old.send(true);
             }
@@ -630,6 +674,7 @@ impl ShareState {
     pub fn stop(&self) -> ShareStatus {
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.stop_epoch = guard.stop_epoch.wrapping_add(1);
             if let Some(tx) = guard.shutdown.take() {
                 let _ = tx.send(true);
             }

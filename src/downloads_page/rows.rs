@@ -52,6 +52,17 @@ impl DownloadsPage {
         if event.keystroke.modifiers != gpui::Modifiers::none() {
             return;
         }
+        if matches!(key, "space" | "enter" | "delete") && self.selected.is_some() {
+            let visible = {
+                let rows = self.queue_rows(palette(), cx);
+                rows.iter().any(|row| row.is_selected(self))
+            };
+            if !visible {
+                self.selected = None;
+                cx.notify();
+                return;
+            }
+        }
         match key {
             "space" | "enter" if self.confirm_remove.is_none() => {
                 let Some(target) = self.selected.clone() else {
@@ -450,6 +461,9 @@ impl DownloadsPage {
                 cx,
                 Self::close_history,
             ))
+            .when_some(self.error.clone(), |el, error| {
+                el.child(error_line(error, theme))
+            })
             .when(total == 0, |el| {
                 el.child(empty_state(
                     "No history yet",
@@ -891,7 +905,18 @@ impl<'a> QueueRow<'a> {
     ) -> gpui::Div {
         let completed = self.completed();
         let paused = self.paused();
-        let speed = if completed {
+        let seeding = completed && self.status == "Seeding";
+        let speed = if seeding {
+            if self.up > 0 {
+                crate::ui::label(format!("↑ {}", format_speed(self.up)))
+                    .text_color(theme.accent_text)
+                    .into_any_element()
+            } else {
+                crate::ui::label("-")
+                    .text_color(theme.muted_foreground)
+                    .into_any_element()
+            }
+        } else if completed {
             crate::ui::label("-")
                 .text_color(theme.muted_foreground)
                 .into_any_element()
@@ -912,7 +937,24 @@ impl<'a> QueueRow<'a> {
         } else {
             crate::ui::status_text(self.status, self.color).into_any_element()
         };
-        let progress = if completed {
+        let progress = if seeding {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(self.color)
+                .child(
+                    svg()
+                        .path("visuals/done.svg")
+                        .size(px(17.))
+                        .flex_shrink_0()
+                        .text_color(self.color),
+                )
+                .child(crate::ui::label("Seeding"))
+                .into_any_element()
+        } else if completed {
             div()
                 .flex()
                 .items_center()

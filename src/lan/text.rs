@@ -196,8 +196,8 @@ pub(super) async fn handle_text_incoming<W: AsyncWrite + Unpin>(
         snippets.insert(0, snippet);
         snippets.truncate(MAX_SNIPPETS);
     }
+    state.emit("snippets-updated");
     write_json(&mut write_half, &serde_json::json!({ "ok": true })).await?;
     let _ = tokio::time::timeout(Duration::from_secs(5), write_half.shutdown()).await;
-    state.emit("snippets-updated");
     Ok(())
 }

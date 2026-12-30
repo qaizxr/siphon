@@ -1,6 +1,6 @@
 //! Live adapter selection, throughput and enable/disable list.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use gpui::{
     Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
@@ -78,10 +78,10 @@ impl NetworksPage {
                         let tp_changed = page
                             .throughput
                             .iter()
-                            .map(|entry| (&entry.id, entry.rx_bps, entry.tx_bps))
+                            .map(|entry| (&entry.id, &entry.ip, entry.rx_bps, entry.tx_bps))
                             .ne(throughput
                                 .iter()
-                                .map(|entry| (&entry.id, entry.rx_bps, entry.tx_bps)));
+                                .map(|entry| (&entry.id, &entry.ip, entry.rx_bps, entry.tx_bps)));
                         let meta_changed = page
                             .adapters
                             .iter()
@@ -121,7 +121,7 @@ impl NetworksPage {
             .filter_map(|adapter| {
                 self.throughput
                     .iter()
-                    .find(|sample| sample.id == adapter.id)
+                    .find(|sample| sample.id == adapter.id && sample.ip == adapter.ip)
             })
             .fold((0u64, 0u64), |(rx, tx), sample| {
                 (
@@ -224,16 +224,28 @@ impl NetworksPage {
                 .then(b.speed.cmp(&a.speed))
                 .then(a.name.cmp(&b.name))
                 .then(a.id.cmp(&b.id))
+                .then(a.ip.cmp(&b.ip))
         });
         sorted
     }
 
-    /// Number of currently enabled adapters participating in network merging.
-    pub fn enabled_count(&self) -> usize {
+    fn interface_count(&self, enabled_only: bool) -> usize {
+        let mut seen = HashSet::new();
         self.adapters
             .iter()
-            .filter(|adapter| !is_disabled(adapter, &self.prefs.disabled_adapters))
+            .filter(|adapter| !enabled_only || !is_disabled(adapter, &self.prefs.disabled_adapters))
+            .filter(|adapter| seen.insert(adapter.id.as_str()))
             .count()
+    }
+
+    /// Number of distinct enabled physical interfaces participating in network merging.
+    pub fn enabled_count(&self) -> usize {
+        self.interface_count(true)
+    }
+
+    /// Number of distinct physical interfaces, regardless of enabled state.
+    fn total_count(&self) -> usize {
+        self.interface_count(false)
     }
 }
 
@@ -325,10 +337,11 @@ fn adapter_row(
     } else {
         adapter.ip.clone()
     };
-    let row_id = format!("adapter-row-{}", adapter.id);
-    let traffic_id = format!("adapter-traffic-{}", adapter.id);
-    let throughput_id = format!("adapter-throughput-{}", adapter.id);
-    let link_id = format!("adapter-link-{}", adapter.id);
+    let row_key = format!("{}-{}", adapter.id, adapter.ip);
+    let row_id = format!("adapter-row-{row_key}");
+    let traffic_id = format!("adapter-traffic-{row_key}");
+    let throughput_id = format!("adapter-throughput-{row_key}");
+    let link_id = format!("adapter-link-{row_key}");
     let speed_label = adapter.speed_label.clone();
 
     let icon_bg = if active {
@@ -489,7 +502,7 @@ fn adapter_action(
     adapter: Adapter,
     cx: &mut Context<NetworksPage>,
 ) -> impl IntoElement {
-    let id = format!("switch-{}", adapter.id);
+    let id = format!("switch-{}-{}", adapter.id, adapter.ip);
     div()
         .id(SharedString::from(format!("action-{id}")))
         .debug_selector(|| id.clone())
@@ -523,11 +536,11 @@ impl Render for NetworksPage {
         let throughput: HashMap<_, _> = self
             .throughput
             .iter()
-            .map(|entry| (entry.id.as_str(), entry))
+            .map(|entry| ((entry.id.as_str(), entry.ip.as_str()), entry))
             .collect();
         let sorted = self.sorted_adapters();
         let enabled = self.enabled_count();
-        let total = sorted.len();
+        let total = self.total_count();
         let merging = enabled > 1;
         let (received, sent) = self.rates();
         let combined_bps = merging.then(|| received.saturating_add(sent));
@@ -642,7 +655,9 @@ impl Render for NetworksPage {
                 .into_iter()
                 .map(|adapter| {
                     let active = !is_disabled(&adapter, disabled);
-                    let sample = throughput.get(adapter.id.as_str()).copied();
+                    let sample = throughput
+                        .get(&(adapter.id.as_str(), adapter.ip.as_str()))
+                        .copied();
                     adapter_row(
                         adapter,
                         active,
@@ -716,17 +731,21 @@ mod tests {
     use super::*;
     use gpui::point;
 
-    fn adapter(id: &str, kind: &str) -> Adapter {
+    fn adapter_with_ip(id: &str, ip: &str, kind: &str) -> Adapter {
         Adapter {
             id: id.into(),
             name: "An unusually long network adapter name ".repeat(5),
-            ip: "192.168.100.101".into(),
+            ip: ip.into(),
             kind: kind.into(),
             prefix: 24,
             broadcast: "192.168.100.255".into(),
             speed: 1_000_000_000,
             speed_label: "1 Gbps".into(),
         }
+    }
+
+    fn adapter(id: &str, kind: &str) -> Adapter {
+        adapter_with_ip(id, "192.168.100.101", kind)
     }
 
     #[gpui::test]
@@ -739,7 +758,10 @@ mod tests {
         };
         let (page, cx) = cx.add_window_view(|_, _| NetworksPage {
             history: VecDeque::default(),
-            adapters: vec![adapter("a", "wifi"), adapter("b", "ethernet")],
+            adapters: vec![
+                adapter_with_ip("a", "192.168.100.101", "wifi"),
+                adapter_with_ip("b", "192.168.100.102", "ethernet"),
+            ],
             throughput: vec![
                 AdapterThroughput {
                     id: "a".into(),
@@ -777,13 +799,17 @@ mod tests {
                 assert_eq!(cx.debug_bounds(selector).is_some(), height >= 580.);
             }
             let list = cx.debug_bounds("networks-list").unwrap();
-            let first = cx.debug_bounds("adapter-row-b").unwrap();
-            let second = cx.debug_bounds("adapter-row-a").unwrap();
-            let traffic = cx.debug_bounds("adapter-traffic-a").unwrap();
-            let status = cx.debug_bounds("adapter-throughput-a").unwrap();
-            let link = cx.debug_bounds("adapter-link-a").unwrap();
-            let switch_a = cx.debug_bounds("switch-a").unwrap();
-            let switch_b = cx.debug_bounds("switch-b").unwrap();
+            let first = cx.debug_bounds("adapter-row-b-192.168.100.102").unwrap();
+            let second = cx.debug_bounds("adapter-row-a-192.168.100.101").unwrap();
+            let traffic = cx
+                .debug_bounds("adapter-traffic-a-192.168.100.101")
+                .unwrap();
+            let status = cx
+                .debug_bounds("adapter-throughput-a-192.168.100.101")
+                .unwrap();
+            let link = cx.debug_bounds("adapter-link-a-192.168.100.101").unwrap();
+            let switch_a = cx.debug_bounds("switch-a-192.168.100.101").unwrap();
+            let switch_b = cx.debug_bounds("switch-b-192.168.100.102").unwrap();
 
             // Rows stack in adapter order inside the list without overlap.
             assert!(first.bottom() <= second.top());
@@ -821,8 +847,8 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("networks-list").is_some());
-        assert!(cx.debug_bounds("adapter-row-b").is_some());
-        assert!(cx.debug_bounds("switch-b").is_some());
+        assert!(cx.debug_bounds("adapter-row-b-192.168.100.102").is_some());
+        assert!(cx.debug_bounds("switch-b-192.168.100.102").is_some());
 
         // Disabling all adapters keeps the list and per-adapter controls visible.
         page.update(cx, |page, cx| {
@@ -838,8 +864,8 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("networks-list").is_some());
-        assert!(cx.debug_bounds("adapter-row-a").is_some());
-        assert!(cx.debug_bounds("switch-a").is_some());
+        assert!(cx.debug_bounds("adapter-row-a-192.168.100.101").is_some());
+        assert!(cx.debug_bounds("switch-a-192.168.100.101").is_some());
 
         assert_eq!(traffic_label(256, Some(1024)), "256 B/s (25%)");
         assert_eq!(traffic_label(256, None), "256 B/s");
@@ -862,7 +888,7 @@ mod tests {
         assert!(cx.debug_bounds("network-Receiving").is_some());
 
         // Click the switch inside adapter "a" to turn it off.
-        let switch = cx.debug_bounds("switch-a").unwrap();
+        let switch = cx.debug_bounds("switch-a-192.168.100.101").unwrap();
         let click_pos = point(switch.right() - px(20.), switch.center().y);
         cx.simulate_click(click_pos, gpui::Modifiers::none());
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -871,18 +897,18 @@ mod tests {
         assert!(cx.debug_bounds("network-Receiving").is_some());
 
         // Turn off the remaining adapter: live totals hide while rows remain.
-        let switch = cx.debug_bounds("switch-b").unwrap();
+        let switch = cx.debug_bounds("switch-b-192.168.100.101").unwrap();
         let click_pos = point(switch.right() - px(20.), switch.center().y);
         cx.simulate_click(click_pos, gpui::Modifiers::none());
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         page.read_with(cx, |page, _| assert_eq!(page.enabled_count(), 0));
         assert!(cx.debug_bounds("network-Receiving").is_none());
-        assert!(cx.debug_bounds("adapter-row-a").is_some());
-        assert!(cx.debug_bounds("adapter-row-b").is_some());
+        assert!(cx.debug_bounds("adapter-row-a-192.168.100.101").is_some());
+        assert!(cx.debug_bounds("adapter-row-b-192.168.100.101").is_some());
 
         // Click again to re-enable adapter "a".
-        let switch = cx.debug_bounds("switch-a").unwrap();
+        let switch = cx.debug_bounds("switch-a-192.168.100.101").unwrap();
         let click_pos = point(switch.right() - px(20.), switch.center().y);
         cx.simulate_click(click_pos, gpui::Modifiers::none());
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -913,8 +939,8 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let list = cx.debug_bounds("networks-list").unwrap();
-        let single = cx.debug_bounds("adapter-row-only").unwrap();
-        let switch = cx.debug_bounds("switch-only").unwrap();
+        let single = cx.debug_bounds("adapter-row-only-192.168.100.101").unwrap();
+        let switch = cx.debug_bounds("switch-only-192.168.100.101").unwrap();
         assert!(single.left() >= list.left() && single.right() <= list.right());
         assert!(switch.right() <= single.right());
 
@@ -932,12 +958,12 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let selectors = [
-            "adapter-row-eth",
-            "adapter-row-tb",
-            "adapter-row-wifi",
-            "adapter-row-extra",
-            "adapter-row-mob",
-            "adapter-row-usb",
+            "adapter-row-eth-192.168.100.101",
+            "adapter-row-tb-192.168.100.101",
+            "adapter-row-wifi-192.168.100.101",
+            "adapter-row-extra-192.168.100.101",
+            "adapter-row-mob-192.168.100.101",
+            "adapter-row-usb-192.168.100.101",
         ];
         let bounds: Vec<_> = selectors
             .iter()
@@ -950,6 +976,85 @@ mod tests {
         for pair in bounds.windows(2) {
             assert!(pair[0].bottom() <= pair[1].top());
         }
-        assert!(cx.debug_bounds("adapter-row-only").is_none());
+        assert!(
+            cx.debug_bounds("adapter-row-only-192.168.100.101")
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn multi_ipv4_adapter_counts_once_and_matches_rates_by_address(cx: &mut gpui::TestAppContext) {
+        let luid = "luid:0000000000000001";
+        let primary = adapter_with_ip(luid, "192.168.1.10", "ethernet");
+        let secondary = adapter_with_ip(luid, "10.0.0.5", "ethernet");
+        let other = adapter_with_ip("luid:0000000000000002", "192.168.2.20", "wifi");
+        let (page, cx) = cx.add_window_view(|_, _| NetworksPage {
+            history: VecDeque::default(),
+            adapters: vec![primary, secondary, other],
+            throughput: vec![
+                AdapterThroughput {
+                    id: luid.into(),
+                    name: "Ethernet".into(),
+                    ip: "192.168.1.10".into(),
+                    kind: "ethernet".into(),
+                    rx_bps: 500,
+                    tx_bps: 100,
+                },
+                AdapterThroughput {
+                    id: luid.into(),
+                    name: "Ethernet".into(),
+                    ip: "10.0.0.5".into(),
+                    kind: "ethernet".into(),
+                    rx_bps: 0,
+                    tx_bps: 0,
+                },
+                AdapterThroughput {
+                    id: "luid:0000000000000002".into(),
+                    name: "Wi-Fi".into(),
+                    ip: "192.168.2.20".into(),
+                    kind: "wifi".into(),
+                    rx_bps: 250,
+                    tx_bps: 50,
+                },
+            ],
+            prefs: Prefs::default(),
+            saving: false,
+            error: None,
+        });
+
+        // Two IPv4 addresses on one NIC count as a single physical interface.
+        page.read_with(cx, |page, _| {
+            assert_eq!(page.enabled_count(), 2);
+            assert_eq!(page.total_count(), 2);
+            // Each address matches only its own throughput sample (no double counting).
+            assert_eq!(page.rates(), (750, 150));
+        });
+
+        // Disabling the NIC removes its rate once, not once per address.
+        page.update(cx, |page, cx| {
+            page.prefs.disabled_adapters.push(luid.into());
+            assert_eq!(page.enabled_count(), 1);
+            assert_eq!(page.rates(), (250, 50));
+            cx.notify();
+        });
+
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("adapter-row-luid:0000000000000001-192.168.1.10")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("adapter-row-luid:0000000000000001-10.0.0.5")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("switch-luid:0000000000000001-192.168.1.10")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("switch-luid:0000000000000001-10.0.0.5")
+                .is_some()
+        );
     }
 }

@@ -101,12 +101,16 @@ impl DownloadsPage {
         cx: &mut Context<Self>,
     ) {
         self.disarm_sleep();
+        let key = QueueKey::Download(id.clone());
         let downloads = self.downloads.clone();
         run_async(
             cx,
             async move { downloads.remove(&id, delete_file).await },
-            |page, result, cx| {
+            move |page, result, cx| {
                 page.confirm_remove = None;
+                if page.selected.as_ref() == Some(&key) {
+                    page.selected = None;
+                }
                 match result {
                     Ok(()) => page.error = None,
                     Err(message) => page.error = Some(message.into()),
@@ -119,12 +123,16 @@ impl DownloadsPage {
 
     pub(super) fn remove_torrent(&mut self, id: usize, delete_files: bool, cx: &mut Context<Self>) {
         self.disarm_sleep();
+        let key = QueueKey::Torrent(id);
         let torrents = self.torrents.clone();
         run_async(
             cx,
             async move { torrents.remove(id, delete_files).await },
-            |page, result, cx| {
+            move |page, result, cx| {
                 page.confirm_remove = None;
+                if page.selected.as_ref() == Some(&key) {
+                    page.selected = None;
+                }
                 match result {
                     Ok(()) => page.error = None,
                     Err(message) => page.error = Some(message.into()),

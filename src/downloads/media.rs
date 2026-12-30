@@ -652,14 +652,32 @@ fn final_expected_path(expected: &str, format: &str) -> String {
     }
 }
 
+fn is_task_owned_output(path: &Path, owned_folders: &[super::files::OwnedFolder]) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    owned_folders.iter().any(|folder| {
+        folder.root == parent
+            && folder.files.get(Path::new(name)).is_some_and(|owned| {
+                super::files::file_fingerprint(path)
+                    .is_ok_and(|(size, digest)| size == owned.size && digest == owned.digest)
+            })
+    })
+}
+
 fn record_prior_outputs(
     expected: &str,
     format: &str,
     prior: &mut HashMap<String, PriorOutputState>,
+    owned_folders: &[super::files::OwnedFolder],
 ) {
     let final_path = final_expected_path(expected, format);
     for candidate in [expected.to_owned(), final_path] {
         if !prior.contains_key(&candidate)
+            && !is_task_owned_output(Path::new(&candidate), owned_folders)
             && let Some(state) = PriorOutputState::capture(Path::new(&candidate))
         {
             prior.insert(candidate, state);
@@ -733,35 +751,200 @@ fn skipped_note(count: usize) -> String {
     }
 }
 
+const SIDECAR_IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp", "avif"];
+const SIDECAR_SUBTITLE_EXTENSIONS: &[&str] = &[
+    "srt", "vtt", "ass", "ssa", "lrc", "ttml", "json3", "sbv", "srv1", "srv2", "srv3", "mpl2",
+];
+
+fn valid_directory(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|meta| meta.is_dir() && !super::files::is_redirect(&meta))
+}
+
+/// A newly written sidecar must share the media output stem and use a known
+/// thumbnail or subtitle name shape (for example `Title.webp` or
+/// `Title.en-US.srt`). Anything else in the folder is never considered owned.
+fn is_sidecar_name(name: &str, stem_lower: &str) -> bool {
+    let lower = name.to_lowercase();
+    let Some(rest) = lower
+        .strip_prefix(stem_lower)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    let mut parts = rest.split('.');
+    let Some(ext) = parts.next_back() else {
+        return false;
+    };
+    if ext.is_empty() {
+        return false;
+    }
+    if SIDECAR_IMAGE_EXTENSIONS.contains(&ext) {
+        return parts.next().is_none();
+    }
+    if SIDECAR_SUBTITLE_EXTENSIONS.contains(&ext) {
+        return parts.all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        });
+    }
+    false
+}
+
+fn snapshot_directory(root: &Path, snapshots: &mut HashMap<PathBuf, HashSet<String>>) {
+    if snapshots.contains_key(root) {
+        return;
+    }
+    match fs::read_dir(root) {
+        Ok(entries) => {
+            let names = entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            snapshots.insert(root.to_owned(), names);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            snapshots.insert(root.to_owned(), HashSet::new());
+        }
+        Err(_) => {
+            // Without a trustworthy pre-run snapshot, never claim sidecars.
+        }
+    }
+}
+
+fn add_owned_output(
+    root: &Path,
+    raw: &str,
+    folder: &mut super::files::OwnedFolder,
+) -> Option<String> {
+    let path = Path::new(raw);
+    if path.parent() != Some(root)
+        || !path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && !super::files::is_redirect(&meta))
+    {
+        return None;
+    }
+    let name = path.file_name()?;
+    let (size, digest) = super::files::file_fingerprint(path).ok()?;
+    folder.files.insert(
+        PathBuf::from(name),
+        super::files::OwnedFile { size, digest },
+    );
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(|stem| stem.to_lowercase())
+}
+
+fn add_new_sidecars(
+    root: &Path,
+    stems: &[String],
+    snapshots: &HashMap<PathBuf, HashSet<String>>,
+    folder: &mut super::files::OwnedFolder,
+) {
+    let Some(preexisting) = snapshots.get(root) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name_os = entry.file_name();
+        let name = name_os.to_string_lossy();
+        if preexisting.contains(name.as_ref()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if !meta.is_file() || super::files::is_redirect(&meta) {
+            continue;
+        }
+        if !stems.iter().any(|stem| is_sidecar_name(&name, stem)) {
+            continue;
+        }
+        let Ok((size, digest)) = super::files::file_fingerprint(&path) else {
+            continue;
+        };
+        folder
+            .files
+            .entry(PathBuf::from(name.as_ref()))
+            .or_insert(super::files::OwnedFile { size, digest });
+    }
+}
+
+#[cfg(test)]
 pub(super) fn playlist_owned_folder(
     root: &Path,
     produced: &[String],
 ) -> Option<super::files::OwnedFolder> {
-    let meta = root.symlink_metadata().ok()?;
-    if !meta.is_dir() || super::files::is_redirect(&meta) {
+    if !valid_directory(root) {
         return None;
     }
     let mut folder = super::files::OwnedFolder::new(root.to_owned());
     for raw in produced {
-        let path = Path::new(raw);
-        if path.parent() != Some(root)
-            || !path
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file() && !super::files::is_redirect(&m))
-        {
-            continue;
-        }
-        let Some(name) = path.file_name() else {
-            continue;
-        };
-        let Ok((size, digest)) = super::files::file_fingerprint(path) else {
-            continue;
-        };
-        folder.files.insert(
-            PathBuf::from(name),
-            super::files::OwnedFile { size, digest },
-        );
+        add_owned_output(root, raw, &mut folder);
     }
+    (!folder.files.is_empty()).then_some(folder)
+}
+
+fn outputs_owned_folder(
+    root: &Path,
+    produced: &[String],
+    snapshots: &HashMap<PathBuf, HashSet<String>>,
+) -> Option<super::files::OwnedFolder> {
+    if !valid_directory(root) {
+        return None;
+    }
+    let mut folder = super::files::OwnedFolder::new(root.to_owned());
+    let mut stems = Vec::new();
+    for raw in produced {
+        if let Some(stem) = add_owned_output(root, raw, &mut folder) {
+            stems.push(stem);
+        }
+    }
+    if stems.is_empty() {
+        return None;
+    }
+    add_new_sidecars(root, &stems, snapshots, &mut folder);
+    (!folder.files.is_empty()).then_some(folder)
+}
+
+fn sidecars_owned_folder(
+    root: &Path,
+    produced: &[String],
+    snapshots: &HashMap<PathBuf, HashSet<String>>,
+) -> Option<super::files::OwnedFolder> {
+    if !valid_directory(root) {
+        return None;
+    }
+    let stems: Vec<String> = produced
+        .iter()
+        .filter_map(|raw| {
+            let path = Path::new(raw);
+            if path.parent() != Some(root)
+                || !path
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.is_file() && !super::files::is_redirect(&meta))
+            {
+                return None;
+            }
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(|stem| stem.to_lowercase())
+        })
+        .collect();
+    if stems.is_empty() {
+        return None;
+    }
+    let mut folder = super::files::OwnedFolder::new(root.to_owned());
+    add_new_sidecars(root, &stems, snapshots, &mut folder);
     (!folder.files.is_empty()).then_some(folder)
 }
 
@@ -823,6 +1006,100 @@ fn settle_stopped_single_output(
     record_task_published_output(manager, id, rx, Path::new(&owned_path));
 }
 
+fn record_single_sidecar_ownership(
+    manager: &DownloadManager,
+    id: &str,
+    rx: &watch::Receiver<StopKind>,
+    produced: &HashSet<String>,
+    snapshots: &HashMap<PathBuf, HashSet<String>>,
+) {
+    if produced.is_empty() {
+        return;
+    }
+    let owns = {
+        let tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks
+            .get(id)
+            .is_some_and(|task| task.stop_tx.subscribe().same_channel(rx))
+    };
+    if !owns {
+        return;
+    }
+    let produced_files: Vec<String> = produced.iter().cloned().collect();
+    let mut roots: Vec<PathBuf> = produced_files
+        .iter()
+        .filter_map(|path| Path::new(path).parent().map(Path::to_path_buf))
+        .collect();
+    roots.sort();
+    roots.dedup();
+    for root in roots {
+        if let Some(owned) = sidecars_owned_folder(&root, &produced_files, snapshots) {
+            manager.record_owned_folder(id, owned);
+        }
+    }
+}
+
+fn settle_stopped_playlist_output(
+    manager: &DownloadManager,
+    id: &str,
+    rx: &watch::Receiver<StopKind>,
+    produced: &HashSet<String>,
+    snapshots: &HashMap<PathBuf, HashSet<String>>,
+) {
+    let owns = {
+        let tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks
+            .get(id)
+            .is_some_and(|task| task.stop_tx.subscribe().same_channel(rx))
+    };
+    if !owns {
+        return;
+    }
+    let existing = manager.owned_folders_for(id);
+    let mut root = {
+        let mut roots: Vec<PathBuf> = produced
+            .iter()
+            .filter_map(|path| Path::new(path).parent().map(Path::to_path_buf))
+            .collect();
+        roots.sort();
+        roots.dedup();
+        roots.into_iter().find(|root| valid_directory(root))
+    };
+    if root.is_none() {
+        root = existing
+            .iter()
+            .filter(|folder| !folder.files.is_empty())
+            .map(|folder| folder.root.clone())
+            .find(|root| valid_directory(root))
+            .or_else(|| {
+                existing
+                    .iter()
+                    .filter(|folder| !folder.files.is_empty())
+                    .map(|folder| folder.root.clone())
+                    .next()
+            });
+    }
+    if let Some(root) = &root {
+        let produced_files: Vec<String> = produced.iter().cloned().collect();
+        if let Some(owned) = outputs_owned_folder(root, &produced_files, snapshots) {
+            manager.record_owned_folder(id, owned);
+        }
+    }
+    let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(task) = tasks.get_mut(id)
+        && task.stop_tx.subscribe().same_channel(rx)
+    {
+        if let Some(root) = root {
+            task.item.dest_path = Some(root.to_string_lossy().into_owned());
+            if let Some(name) = root.file_name() {
+                task.item.filename = name.to_string_lossy().into_owned();
+            }
+        } else {
+            task.item.dest_path = None;
+        }
+    }
+}
+
 fn begin_media_run(
     manager: &DownloadManager,
     id: &str,
@@ -865,6 +1142,8 @@ pub(super) async fn run(
     begin_media_run(manager, &item.id, &rx, &options.format);
     events::emit("downloads-updated", ());
     let started = Instant::now();
+    let previously_owned = manager.owned_folders_for(&item.id);
+    let mut directory_snapshots: HashMap<PathBuf, HashSet<String>> = HashMap::new();
     let mut reported_files = HashSet::new();
     let mut expected_files: Vec<String> = Vec::new();
     let mut prior_outputs: HashMap<String, PriorOutputState> = HashMap::new();
@@ -872,7 +1151,18 @@ pub(super) async fn run(
         if let Some(data) = line.strip_prefix("EXPECTED ")
             && let Ok(path) = serde_json::from_str::<String>(data)
         {
-            record_prior_outputs(&path, &options.format, &mut prior_outputs);
+            let final_path = final_expected_path(&path, &options.format);
+            for candidate in [&path, &final_path] {
+                if let Some(parent) = Path::new(candidate).parent() {
+                    snapshot_directory(parent, &mut directory_snapshots);
+                }
+            }
+            record_prior_outputs(
+                &path,
+                &options.format,
+                &mut prior_outputs,
+                &previously_owned,
+            );
             expected_files.push(path);
             return;
         }
@@ -903,8 +1193,23 @@ pub(super) async fn run(
                 &prior_outputs,
                 false,
             );
-            if !options.playlist {
+            if options.playlist {
+                settle_stopped_playlist_output(
+                    manager,
+                    &item.id,
+                    &rx,
+                    &outputs.produced,
+                    &directory_snapshots,
+                );
+            } else {
                 settle_stopped_single_output(manager, &item.id, &rx, &outputs.produced);
+                record_single_sidecar_ownership(
+                    manager,
+                    &item.id,
+                    &rx,
+                    &outputs.produced,
+                    &directory_snapshots,
+                );
             }
             if current_stop(&rx) == StopKind::Cancel {
                 finish_staging(item, DownloadStatus::Cancelled);
@@ -978,6 +1283,16 @@ pub(super) async fn run(
                     .sum();
                 i.downloaded_bytes = partial_bytes;
                 i.total_bytes = i.total_bytes.max(partial_bytes);
+            } else if options.playlist
+                && let Some(prev_root) = previously_owned
+                    .iter()
+                    .find(|folder| !folder.files.is_empty())
+                    .map(|folder| &folder.root)
+            {
+                i.dest_path = Some(prev_root.to_string_lossy().into_owned());
+                if let Some(name) = prev_root.file_name() {
+                    i.filename = name.to_string_lossy().into_owned();
+                }
             } else if i
                 .dest_path
                 .as_deref()
@@ -1026,7 +1341,8 @@ pub(super) async fn run(
     if let Some(i) = finished {
         if options.playlist
             && let Some(dest) = i.dest_path.as_deref()
-            && let Some(owned) = playlist_owned_folder(Path::new(dest), &produced_files)
+            && let Some(owned) =
+                outputs_owned_folder(Path::new(dest), &produced_files, &directory_snapshots)
         {
             manager.record_owned_folder(&i.id, owned);
         }
@@ -1037,6 +1353,13 @@ pub(super) async fn run(
             && produced.contains(path)
         {
             record_task_published_output(manager, &item.id, &rx, Path::new(path));
+            record_single_sidecar_ownership(
+                manager,
+                &item.id,
+                &rx,
+                &produced,
+                &directory_snapshots,
+            );
         }
         let skipped_only = success && produced.is_empty() && !skipped_files.is_empty();
         let detail = if skipped_only {
@@ -1058,8 +1381,19 @@ pub(super) async fn run(
             when: prefs::now_secs(),
         });
     }
-    if stopped_before_finish && !options.playlist {
-        settle_stopped_single_output(manager, &item.id, &rx, &produced);
+    if stopped_before_finish {
+        if options.playlist {
+            settle_stopped_playlist_output(manager, &item.id, &rx, &produced, &directory_snapshots);
+        } else {
+            settle_stopped_single_output(manager, &item.id, &rx, &produced);
+            record_single_sidecar_ownership(
+                manager,
+                &item.id,
+                &rx,
+                &produced,
+                &directory_snapshots,
+            );
+        }
     }
 }
 
@@ -1101,7 +1435,7 @@ mod tests {
         fs::write(&path, b"user file").unwrap();
         let path_string = path.to_string_lossy().into_owned();
         let mut prior = HashMap::new();
-        record_prior_outputs(&path_string, "mp4", &mut prior);
+        record_prior_outputs(&path_string, "mp4", &mut prior, &[]);
         assert!(prior.contains_key(&path_string));
 
         // Installed yt-dlp still emits after_move:FILE for a skipped file;
@@ -1129,7 +1463,7 @@ mod tests {
         let expected_string = expected.to_string_lossy().into_owned();
         let final_string = final_path.to_string_lossy().into_owned();
         let mut prior = HashMap::new();
-        record_prior_outputs(&expected_string, "mp3", &mut prior);
+        record_prior_outputs(&expected_string, "mp3", &mut prior, &[]);
         assert!(prior.contains_key(&final_string));
 
         let outputs = classify_media_outputs(
@@ -1150,7 +1484,7 @@ mod tests {
         fs::write(&replaced, b"old").unwrap();
         let replaced_string = replaced.to_string_lossy().into_owned();
         let mut prior = HashMap::new();
-        record_prior_outputs(&replaced_string, "mp4", &mut prior);
+        record_prior_outputs(&replaced_string, "mp4", &mut prior, &[]);
         fs::write(&replaced, b"new replacement contents").unwrap();
         let outputs = classify_media_outputs(
             &HashSet::from([replaced_string.clone()]),
@@ -1165,7 +1499,7 @@ mod tests {
         let fresh = dir.path().join("fresh.mp4");
         let fresh_string = fresh.to_string_lossy().into_owned();
         let mut prior = HashMap::new();
-        record_prior_outputs(&fresh_string, "mp4", &mut prior);
+        record_prior_outputs(&fresh_string, "mp4", &mut prior, &[]);
         assert!(prior.is_empty());
         fs::write(&fresh, b"fresh").unwrap();
         let outputs = classify_media_outputs(
@@ -1237,7 +1571,7 @@ mod tests {
         let existing_string = existing.to_string_lossy().into_owned();
         let produced_string = produced_file.to_string_lossy().into_owned();
         let mut prior = HashMap::new();
-        record_prior_outputs(&existing_string, "mp4", &mut prior);
+        record_prior_outputs(&existing_string, "mp4", &mut prior, &[]);
         fs::write(&produced_file, b"new").unwrap();
 
         let outputs = classify_media_outputs(
@@ -1461,6 +1795,307 @@ mod tests {
         let task = tasks.get("abc").unwrap();
         assert!(task.item.dest_path.is_none());
         assert!(task.published.is_none());
+    }
+
+    fn insert_test_task(
+        manager: &DownloadManager,
+        item: DownloadItem,
+        stop_tx: watch::Sender<StopKind>,
+        published: Option<published::PublishedOutput>,
+    ) {
+        manager
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                item.id.clone(),
+                DownloadTask {
+                    item,
+                    recovery: None,
+                    worker: Arc::default(),
+                    publishing: false,
+                    published,
+                    stop_tx,
+                },
+            );
+    }
+
+    fn playlist_item(
+        directory: &Path,
+        status: DownloadStatus,
+        dest_path: Option<String>,
+    ) -> DownloadItem {
+        DownloadItem {
+            id: "abc".into(),
+            url: "https://example.org/playlist".into(),
+            filename: "Playlist".into(),
+            directory: directory.to_string_lossy().into_owned(),
+            dest_path,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            speed_bps: 0,
+            status,
+            error: None,
+            extracted_to: None,
+            created_at: 1,
+            merge: false,
+            extract_zip: false,
+            media: Some(MediaOptions::new("mp4", "best").playlist(true)),
+        }
+    }
+
+    #[tokio::test]
+    async fn stopped_playlist_settles_folder_and_removes_owned_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Playlist [abcd1234]");
+        fs::create_dir_all(&root).unwrap();
+        let unrelated = root.join("notes.txt");
+        let preexisting_sidecar = root.join("01 - One [a] [mp4-best].en.srt");
+        fs::write(&unrelated, b"user notes").unwrap();
+        fs::write(&preexisting_sidecar, b"user subtitle").unwrap();
+        let mut snapshots = HashMap::new();
+        snapshot_directory(&root, &mut snapshots);
+
+        let main = root.join("01 - One [a] [mp4-best].mp4");
+        let thumbnail = root.join("01 - One [a] [mp4-best].webp");
+        let subtitle = root.join("01 - One [a] [mp4-best].fr.srt");
+        fs::write(&main, b"episode one").unwrap();
+        fs::write(&thumbnail, b"thumbnail").unwrap();
+        fs::write(&subtitle, b"subtitle").unwrap();
+        let produced = HashSet::from([main.to_string_lossy().into_owned()]);
+        let manager = DownloadManager::default();
+        let (stop_tx, stop_rx) = watch::channel(StopKind::Pause);
+        insert_test_task(
+            &manager,
+            playlist_item(
+                dir.path(),
+                DownloadStatus::Paused,
+                Some(main.to_string_lossy().into_owned()),
+            ),
+            stop_tx,
+            None,
+        );
+
+        settle_stopped_playlist_output(&manager, "abc", &stop_rx, &produced, &snapshots);
+        assert_eq!(
+            manager.get("abc").unwrap().dest_path.as_deref(),
+            Some(root.to_string_lossy().as_ref())
+        );
+
+        let error = manager.remove("abc", true).await.unwrap_err();
+        assert!(error.contains("notes.txt"), "{error}");
+        assert!(error.contains("en.srt"), "{error}");
+        assert!(!main.exists());
+        assert!(!thumbnail.exists());
+        assert!(!subtitle.exists());
+        assert_eq!(fs::read(&unrelated).unwrap(), b"user notes");
+        assert_eq!(fs::read(&preexisting_sidecar).unwrap(), b"user subtitle");
+
+        fs::remove_file(&unrelated).unwrap();
+        fs::remove_file(&preexisting_sidecar).unwrap();
+        manager.remove("abc", true).await.unwrap();
+        assert!(!root.exists());
+        assert!(manager.get("abc").is_none());
+    }
+
+    #[tokio::test]
+    async fn stopped_playlist_without_owned_outputs_clears_dest_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Playlist [abcd1234]");
+        fs::create_dir_all(&root).unwrap();
+        let existing = root.join("01 - One [a] [mp4-best].mp4");
+        fs::write(&existing, b"preexisting").unwrap();
+        let manager = DownloadManager::default();
+        let (stop_tx, stop_rx) = watch::channel(StopKind::Pause);
+        insert_test_task(
+            &manager,
+            playlist_item(
+                dir.path(),
+                DownloadStatus::Paused,
+                Some(existing.to_string_lossy().into_owned()),
+            ),
+            stop_tx,
+            None,
+        );
+
+        settle_stopped_playlist_output(&manager, "abc", &stop_rx, &HashSet::new(), &HashMap::new());
+        assert!(manager.get("abc").unwrap().dest_path.is_none());
+        manager.remove("abc", true).await.unwrap();
+        assert_eq!(fs::read(&existing).unwrap(), b"preexisting");
+        assert!(manager.get("abc").is_none());
+    }
+
+    #[tokio::test]
+    async fn resumed_playlist_keeps_previously_owned_outputs_and_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Playlist [abcd1234]");
+        fs::create_dir_all(&root).unwrap();
+        let first = root.join("01 - One [a] [mp4-best].mp4");
+        let first_sidecar = root.join("01 - One [a] [mp4-best].webp");
+        let preexisting_user_file = root.join("03 - Three [c] [mp4-best].mp4");
+        let mut first_snapshots = HashMap::new();
+        snapshot_directory(&root, &mut first_snapshots);
+        fs::write(&first, b"episode one").unwrap();
+        fs::write(&first_sidecar, b"first thumb").unwrap();
+        fs::write(&preexisting_user_file, b"user video").unwrap();
+
+        let manager = DownloadManager::default();
+        let first_owned = outputs_owned_folder(
+            &root,
+            &[first.to_string_lossy().into_owned()],
+            &first_snapshots,
+        )
+        .unwrap();
+        assert!(
+            first_owned
+                .files
+                .contains_key(Path::new("01 - One [a] [mp4-best].webp"))
+        );
+        manager.record_owned_folder("abc", first_owned);
+
+        // Resume: the first output and its sidecar already exist from this task.
+        let mut resume_snapshots = HashMap::new();
+        snapshot_directory(&root, &mut resume_snapshots);
+        let previously_owned = manager.owned_folders_for("abc");
+        let second = root.join("02 - Two [b] [mp4-best].mp4");
+        let second_sidecar = root.join("02 - Two [b] [mp4-best].fr.srt");
+        fs::write(&second, b"episode two").unwrap();
+        fs::write(&second_sidecar, b"second subtitle").unwrap();
+
+        let first_string = first.to_string_lossy().into_owned();
+        let second_string = second.to_string_lossy().into_owned();
+        let user_string = preexisting_user_file.to_string_lossy().into_owned();
+        let mut prior = HashMap::new();
+        record_prior_outputs(&first_string, "mp4", &mut prior, &previously_owned);
+        assert!(!prior.contains_key(&first_string));
+        record_prior_outputs(&user_string, "mp4", &mut prior, &previously_owned);
+        assert!(prior.contains_key(&user_string));
+
+        let outputs = classify_media_outputs(
+            &HashSet::from([
+                first_string.clone(),
+                second_string.clone(),
+                user_string.clone(),
+            ]),
+            &[
+                first_string.clone(),
+                second_string.clone(),
+                user_string.clone(),
+            ],
+            "mp4",
+            &prior,
+            true,
+        );
+        assert!(outputs.produced.contains(&first_string));
+        assert!(outputs.produced.contains(&second_string));
+        assert!(!outputs.produced.contains(&user_string));
+        assert_eq!(outputs.skipped, vec![user_string.clone()]);
+
+        let produced: Vec<String> = outputs.produced.into_iter().collect();
+        let resumed_owned = outputs_owned_folder(&root, &produced, &resume_snapshots).unwrap();
+        assert!(
+            resumed_owned
+                .files
+                .contains_key(Path::new("02 - Two [b] [mp4-best].fr.srt"))
+        );
+        assert!(
+            !resumed_owned
+                .files
+                .contains_key(Path::new("01 - One [a] [mp4-best].webp"))
+        );
+        manager.record_owned_folder("abc", resumed_owned);
+
+        let (stop_tx, _) = watch::channel(StopKind::Running);
+        insert_test_task(
+            &manager,
+            playlist_item(
+                dir.path(),
+                DownloadStatus::Completed,
+                Some(root.to_string_lossy().into_owned()),
+            ),
+            stop_tx,
+            None,
+        );
+
+        let error = manager.remove("abc", true).await.unwrap_err();
+        assert!(error.contains("03 - Three"), "{error}");
+        assert!(!first.exists());
+        assert!(!first_sidecar.exists());
+        assert!(!second.exists());
+        assert!(!second_sidecar.exists());
+        assert_eq!(fs::read(&preexisting_user_file).unwrap(), b"user video");
+
+        fs::remove_file(&preexisting_user_file).unwrap();
+        manager.remove("abc", true).await.unwrap();
+        assert!(!root.exists());
+    }
+
+    #[tokio::test]
+    async fn single_media_sidecars_are_removed_without_touching_preexisting_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("notes.txt");
+        let preexisting_subtitle = dir.path().join("video.en.srt");
+        fs::write(&notes, b"keep notes").unwrap();
+        fs::write(&preexisting_subtitle, b"user subtitle").unwrap();
+        let mut snapshots = HashMap::new();
+        snapshot_directory(dir.path(), &mut snapshots);
+
+        let main = dir.path().join("video.mp4");
+        let thumbnail = dir.path().join("video.webp");
+        let subtitle = dir.path().join("video.fr.srt");
+        let unrelated_looking = dir.path().join("video.notes.txt");
+        fs::write(&main, b"video").unwrap();
+        fs::write(&thumbnail, b"thumb").unwrap();
+        fs::write(&subtitle, b"subtitle").unwrap();
+        fs::write(&unrelated_looking, b"keep too").unwrap();
+
+        let sidecars = sidecars_owned_folder(
+            dir.path(),
+            &[main.to_string_lossy().into_owned()],
+            &snapshots,
+        )
+        .unwrap();
+        assert!(sidecars.files.contains_key(Path::new("video.webp")));
+        assert!(sidecars.files.contains_key(Path::new("video.fr.srt")));
+        assert!(!sidecars.files.contains_key(Path::new("video.en.srt")));
+        assert!(!sidecars.files.contains_key(Path::new("video.notes.txt")));
+        assert!(!sidecars.files.contains_key(Path::new("video.mp4")));
+
+        let manager = DownloadManager::default();
+        manager.record_owned_folder("abc", sidecars);
+        let published = published::PublishedOutput::capture(&main).ok();
+        let (stop_tx, _) = watch::channel(StopKind::Running);
+        insert_test_task(
+            &manager,
+            DownloadItem {
+                id: "abc".into(),
+                url: "https://example.org/video".into(),
+                filename: "video.mp4".into(),
+                directory: dir.path().to_string_lossy().into_owned(),
+                dest_path: Some(main.to_string_lossy().into_owned()),
+                total_bytes: 5,
+                downloaded_bytes: 5,
+                speed_bps: 0,
+                status: DownloadStatus::Completed,
+                error: None,
+                extracted_to: None,
+                created_at: 1,
+                merge: false,
+                extract_zip: false,
+                media: Some(MediaOptions::default()),
+            },
+            stop_tx,
+            published,
+        );
+
+        manager.remove("abc", true).await.unwrap();
+        assert!(!main.exists());
+        assert!(!thumbnail.exists());
+        assert!(!subtitle.exists());
+        assert_eq!(fs::read(&notes).unwrap(), b"keep notes");
+        assert_eq!(fs::read(&preexisting_subtitle).unwrap(), b"user subtitle");
+        assert_eq!(fs::read(&unrelated_looking).unwrap(), b"keep too");
+        assert!(manager.get("abc").is_none());
     }
 
     #[test]
