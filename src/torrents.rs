@@ -563,6 +563,7 @@ impl TorrentManager {
         let AddTorrentResponse::ListOnly(list) = response else {
             return Err("Could not list files for this torrent.".to_string());
         };
+        validated_torrent_file_paths(&list.info)?;
         let name = list
             .info
             .name()
@@ -780,15 +781,16 @@ impl TorrentManager {
             }
         };
 
+        // Validate the decoded metadata path components before touching or
+        // handing any output folder to librqbit. Its own validation only
+        // rejects exact ".." components and separators, so Windows
+        // drive-relative components like "C:evil" or "C:.." otherwise reach
+        // PathBuf::push and escape the selected output folder.
+        let all_file_paths = validated_torrent_file_paths(&list.info)?;
         if let Some(existing) = session.get(TorrentIdOrHash::Hash(list.info_hash)) {
             return Ok(self.finish_added(existing, true, paused, sequential));
         }
 
-        let all_file_paths: Vec<PathBuf> = list
-            .info
-            .iter_file_details()
-            .map(|detail| PathBuf::from(detail.filename.to_string()))
-            .collect();
         let is_multifile = all_file_paths.len() > 1;
         let raw_name = list
             .info
@@ -1165,6 +1167,96 @@ fn sanitize_torrent_folder_name(raw_name: &str, fallback: &str) -> String {
     }
 }
 
+fn validate_torrent_path_component(component: &str) -> Result<(), String> {
+    if component.is_empty() {
+        return Err("Refusing torrent with an empty file path component.".to_string());
+    }
+    if component == "." || component == ".." {
+        return Err(format!(
+            "Refusing torrent with unsafe file path component {component:?}."
+        ));
+    }
+    // `clean_component` is the same safety predicate used for Siphon's own
+    // filenames: anything it changes contains illegal characters (including
+    // '/', '\\', ':' for drive prefixes/ADS), control characters, trailing
+    // spaces/dots, or a Windows reserved device name.
+    if crate::downloads::clean_component(component) != component {
+        return Err(format!(
+            "Refusing torrent with unsafe file path component {component:?}."
+        ));
+    }
+    // Also reject anything the host path parser considers non-Normal (root,
+    // prefix/drive, curdir, parentdir) rather than relying on OS-specific
+    // PathBuf::push behavior.
+    let mut parts = Path::new(component).components();
+    let is_single_normal = matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(part)), None)
+            if part.to_str() == Some(component)
+    );
+    if !is_single_normal {
+        return Err(format!(
+            "Refusing torrent with unsafe file path component {component:?}."
+        ));
+    }
+    Ok(())
+}
+
+fn validate_torrent_path_components<S: AsRef<str>>(components: &[S]) -> Result<(), String> {
+    if components.is_empty() {
+        return Err("Refusing torrent with an empty file path.".to_string());
+    }
+    for component in components {
+        validate_torrent_path_component(component.as_ref())?;
+    }
+    Ok(())
+}
+
+fn validate_torrent_relative_path(path: &Path) -> Result<(), String> {
+    let mut seen = false;
+    for component in path.components() {
+        seen = true;
+        let std::path::Component::Normal(part) = component else {
+            return Err(format!("Refusing torrent with unsafe file path {path:?}."));
+        };
+        let Some(text) = part.to_str() else {
+            return Err(format!("Refusing torrent with unsafe file path {path:?}."));
+        };
+        validate_torrent_path_component(text)?;
+    }
+    if !seen {
+        return Err("Refusing torrent with an empty file path.".to_string());
+    }
+    Ok(())
+}
+
+fn torrent_detail_relative_path(
+    detail: &librqbit::FileDetails<'_, librqbit::ByteBufOwned>,
+) -> Result<PathBuf, String> {
+    // Use decoded metadata components, not the display string, so separators
+    // and platform normalization cannot hide a component from validation.
+    let components = detail.filename.to_vec();
+    validate_torrent_path_components(&components)?;
+    let mut path = PathBuf::new();
+    for component in &components {
+        path.push(component);
+    }
+    Ok(path)
+}
+
+fn validated_torrent_file_paths(
+    info: &librqbit::ValidatedTorrentMetaV1Info<librqbit::ByteBufOwned>,
+) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    for detail in info.iter_file_details() {
+        paths.push(torrent_detail_relative_path(&detail)?);
+    }
+    if paths.is_empty() {
+        return Err("Refusing torrent that contains no files.".to_string());
+    }
+    Ok(paths)
+}
+
 fn active_torrent_file_keys(session: &Session) -> HashSet<String> {
     session.with_torrents(|iter| {
         let mut owned = HashSet::new();
@@ -1172,7 +1264,9 @@ fn active_torrent_file_keys(session: &Session) -> HashSet<String> {
             let base = handle.output_folder();
             if let Some(meta) = handle.metadata.load_full() {
                 for detail in meta.info.iter_file_details() {
-                    owned.insert(normalize_path_key(&base.join(detail.filename.to_string())));
+                    if let Ok(rel) = torrent_detail_relative_path(&detail) {
+                        owned.insert(normalize_path_key(&base.join(rel)));
+                    }
                 }
             }
         }
@@ -1188,6 +1282,14 @@ fn resolve_torrent_destination(
     active_paths: &HashSet<String>,
     policy: prefs::ConflictPolicy,
 ) -> Result<(PathBuf, bool), String> {
+    validate_torrent_path_component(folder_name)
+        .map_err(|_| format!("Refusing torrent with unsafe folder name {folder_name:?}."))?;
+    if rel_files.is_empty() {
+        return Err("Refusing torrent that contains no files.".to_string());
+    }
+    for rel in rel_files {
+        validate_torrent_relative_path(rel)?;
+    }
     let check_candidate = |candidate: &Path| -> (bool, bool) {
         let mut in_use = false;
         let mut exists = is_multifile
@@ -1335,6 +1437,230 @@ fn dto(id: usize, handle: &librqbit::ManagedTorrent, sequential: bool) -> Torren
 mod tests {
     use super::*;
 
+    fn bencode_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend_from_slice(bytes.len().to_string().as_bytes());
+        out.push(b':');
+        out.extend_from_slice(bytes);
+    }
+
+    fn bencode_str(out: &mut Vec<u8>, value: &str) {
+        bencode_bytes(out, value.as_bytes());
+    }
+
+    fn bencode_int(out: &mut Vec<u8>, value: u64) {
+        out.push(b'i');
+        out.extend_from_slice(value.to_string().as_bytes());
+        out.push(b'e');
+    }
+
+    fn crafted_torrent_bytes(
+        name: &str,
+        files: Option<&[(&[&str], u64)]>,
+        single_length: Option<u64>,
+    ) -> Vec<u8> {
+        const PIECE_LENGTH: u32 = 16 * 1024;
+        let pieces = [0u8; 20];
+        let mut info = Vec::new();
+        info.push(b'd');
+        if let Some(files) = files {
+            bencode_str(&mut info, "files");
+            info.push(b'l');
+            for (path, length) in files {
+                info.push(b'd');
+                bencode_str(&mut info, "length");
+                bencode_int(&mut info, *length);
+                bencode_str(&mut info, "path");
+                info.push(b'l');
+                for component in *path {
+                    bencode_str(&mut info, component);
+                }
+                info.push(b'e');
+                info.push(b'e');
+            }
+            info.push(b'e');
+        } else {
+            bencode_str(&mut info, "length");
+            bencode_int(&mut info, single_length.unwrap_or(1));
+        }
+        bencode_str(&mut info, "name");
+        bencode_str(&mut info, name);
+        bencode_str(&mut info, "piece length");
+        bencode_int(&mut info, PIECE_LENGTH as u64);
+        bencode_str(&mut info, "pieces");
+        bencode_bytes(&mut info, &pieces);
+        info.push(b'e');
+
+        let mut torrent = Vec::new();
+        torrent.push(b'd');
+        bencode_str(&mut torrent, "info");
+        torrent.extend_from_slice(&info);
+        torrent.push(b'e');
+        torrent
+    }
+
+    #[test]
+    fn unsafe_torrent_path_components_are_rejected_cross_platform() {
+        for components in [
+            vec![""],
+            vec!["."],
+            vec![".."],
+            vec!["C:evil"],
+            vec!["C:.."],
+            vec!["C:evil", "file.bin"],
+            vec!["C:..", "escaped.bin"],
+            vec!["dir", "..", "escaped.bin"],
+            vec!["dir/file.bin"],
+            vec![r"dir\file.bin"],
+            vec!["/root"],
+            vec![r"\root"],
+            vec!["normal:stream"],
+            vec!["NUL"],
+            vec!["CON.txt"],
+            vec!["trailing."],
+            vec!["trailing "],
+            vec![" leading"],
+            vec!["control\u{0001}name"],
+            vec!["\\\\?\\C:\\evil"],
+        ] {
+            assert!(
+                validate_torrent_path_components(&components).is_err(),
+                "expected {components:?} to be rejected"
+            );
+        }
+
+        for path in [
+            PathBuf::from("C:evil"),
+            PathBuf::from("C:..").join("escaped.bin"),
+            PathBuf::from("..").join("escaped.bin"),
+            PathBuf::from("nested").join("CON"),
+        ] {
+            assert!(
+                validate_torrent_relative_path(&path).is_err(),
+                "expected {path:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn normal_nested_torrent_path_components_are_accepted() {
+        for components in [
+            vec!["Album", "nested", "file.bin"],
+            vec!["movie.mkv"],
+            vec!["file name.txt"],
+            vec![".hidden"],
+            vec![".pad", "42"],
+        ] {
+            assert!(
+                validate_torrent_path_components(&components).is_ok(),
+                "expected {components:?} to be accepted"
+            );
+        }
+        assert!(
+            validate_torrent_relative_path(&PathBuf::from("Album").join("nested/file.bin")).is_ok()
+        );
+    }
+
+    #[test]
+    fn resolve_torrent_destination_rejects_unsafe_paths_and_folder_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty_active = HashSet::new();
+        for rels in [
+            vec![PathBuf::from("C:evil"), PathBuf::from("file.bin")],
+            vec![PathBuf::from("C:.."), PathBuf::from("escaped.bin")],
+            vec![PathBuf::from(".."), PathBuf::from("escaped.bin")],
+            vec![PathBuf::from("C:evil")],
+        ] {
+            assert!(
+                resolve_torrent_destination(
+                    dir.path(),
+                    "pack",
+                    rels.len() > 1,
+                    &rels,
+                    &empty_active,
+                    prefs::ConflictPolicy::Replace,
+                )
+                .is_err(),
+                "expected {rels:?} to be rejected"
+            );
+        }
+        assert!(
+            resolve_torrent_destination(
+                dir.path(),
+                "C:evil",
+                false,
+                &[PathBuf::from("movie.mkv")],
+                &empty_active,
+                prefs::ConflictPolicy::Replace,
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn crafted_drive_relative_torrent_paths_are_rejected_before_output_is_used() {
+        let root = tempfile::tempdir().unwrap();
+        let session_dir = root.path().join("default");
+        let custom_dir = root.path().join("custom");
+        fs::create_dir_all(&session_dir).unwrap();
+        fs::create_dir_all(&custom_dir).unwrap();
+
+        let opts = SessionOptions {
+            dht: None,
+            disable_trackers: true,
+            disable_local_service_discovery: true,
+            ..Default::default()
+        };
+        let session = Session::new_with_opts(session_dir.clone(), opts)
+            .await
+            .unwrap();
+        let manager = TorrentManager::default();
+        *manager.session.lock().await = Some(session);
+        *manager.session_dir.lock().unwrap() = Some(session_dir);
+
+        let files_drive: &[(&[&str], u64)] = &[(&["C:evil", "file.bin"], 4)];
+        let files_escape: &[(&[&str], u64)] = &[(&["C:..", "escaped.bin"], 4)];
+        let cases = [
+            (
+                "single-drive.torrent",
+                crafted_torrent_bytes("C:evil", None, Some(4)),
+            ),
+            (
+                "multi-drive.torrent",
+                crafted_torrent_bytes("pack", Some(files_drive), None),
+            ),
+            (
+                "multi-escape.torrent",
+                crafted_torrent_bytes("pack", Some(files_escape), None),
+            ),
+        ];
+
+        for (filename, bytes) in cases {
+            let torrent_file = root.path().join(filename);
+            fs::write(&torrent_file, bytes).unwrap();
+            let err = manager
+                .add(
+                    torrent_file.to_str().unwrap(),
+                    Some(custom_dir.to_string_lossy().into_owned()),
+                    true,
+                    None,
+                    None,
+                    false,
+                )
+                .await
+                .expect_err("crafted torrent should be rejected");
+            assert!(
+                err.contains("unsafe file path"),
+                "unexpected error for {filename}: {err}"
+            );
+            assert_eq!(
+                fs::read_dir(&custom_dir).unwrap().count(),
+                0,
+                "output folder was modified for {filename}"
+            );
+        }
+        manager.shutdown().await;
+    }
+
     #[test]
     fn history_survives_restarts_and_records_recovery_after_failure() {
         let mut record = prefs::HistoryRecord {
@@ -1472,6 +1798,8 @@ mod tests {
         fs::create_dir_all(&source_dir).unwrap();
         fs::write(source_dir.join("a.txt"), b"hello-a").unwrap();
         fs::write(source_dir.join("b.txt"), b"hello-b").unwrap();
+        fs::create_dir_all(source_dir.join("nested")).unwrap();
+        fs::write(source_dir.join("nested").join("c.txt"), b"hello-c").unwrap();
 
         // Pre-existing unrelated file in custom_dir with the same filename.
         fs::write(custom_dir.join("a.txt"), b"keep-me").unwrap();

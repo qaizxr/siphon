@@ -593,6 +593,146 @@ fn output_size(files: &HashSet<String>) -> Result<u64, String> {
     })
 }
 
+/// State of a destination path observed before yt-dlp runs. yt-dlp uses
+/// `--no-overwrites`, so an output that still matches this state was skipped
+/// by the run and must never be treated as produced or owned by Siphon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PriorOutputState {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    identity: Option<published::PublishedOutput>,
+}
+
+impl PriorOutputState {
+    fn capture(path: &Path) -> Option<Self> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        if !meta.file_type().is_file() || super::files::is_redirect(&meta) {
+            return None;
+        }
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            identity: published::PublishedOutput::capture(path).ok(),
+        })
+    }
+
+    fn is_unchanged(&self, path: &Path) -> bool {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        if !meta.file_type().is_file()
+            || super::files::is_redirect(&meta)
+            || meta.len() != self.len
+            || meta.modified().ok() != self.modified
+        {
+            return false;
+        }
+        match &self.identity {
+            Some(identity) => {
+                published::PublishedOutput::capture(path).ok().as_ref() == Some(identity)
+            }
+            None => true,
+        }
+    }
+}
+
+/// Final output path for an item. `before_dl` reports `filename` with the
+/// pre-conversion extension (for example `.mp4` before extracting `.mp3`),
+/// so derive the post-processing extension from the requested format.
+fn final_expected_path(expected: &str, format: &str) -> String {
+    let path = Path::new(expected);
+    let matches_format = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(format));
+    if matches_format {
+        expected.to_owned()
+    } else {
+        path.with_extension(format).to_string_lossy().into_owned()
+    }
+}
+
+fn record_prior_outputs(
+    expected: &str,
+    format: &str,
+    prior: &mut HashMap<String, PriorOutputState>,
+) {
+    let final_path = final_expected_path(expected, format);
+    for candidate in [expected.to_owned(), final_path] {
+        if !prior.contains_key(&candidate)
+            && let Some(state) = PriorOutputState::capture(Path::new(&candidate))
+        {
+            prior.insert(candidate, state);
+        }
+    }
+}
+
+#[derive(Default)]
+struct ClassifiedOutputs {
+    produced: HashSet<String>,
+    skipped: Vec<String>,
+}
+
+fn classify_output_path(
+    path: &str,
+    prior: &HashMap<String, PriorOutputState>,
+    outputs: &mut ClassifiedOutputs,
+) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.file_type().is_file() || super::files::is_redirect(&meta) {
+        return;
+    }
+    if let Some(state) = prior.get(path)
+        && state.is_unchanged(Path::new(path))
+    {
+        if !outputs.skipped.iter().any(|existing| existing == path) {
+            outputs.skipped.push(path.to_owned());
+        }
+        return;
+    }
+    // Absent before the run, or legitimately replaced by yt-dlp.
+    outputs.produced.insert(path.to_owned());
+}
+
+fn classify_media_outputs(
+    reported_files: &HashSet<String>,
+    expected_files: &[String],
+    format: &str,
+    prior: &HashMap<String, PriorOutputState>,
+    completed: bool,
+) -> ClassifiedOutputs {
+    let mut outputs = ClassifiedOutputs::default();
+    for path in reported_files {
+        classify_output_path(path, prior, &mut outputs);
+    }
+    if completed {
+        // When --no-overwrites skips an already-downloaded file, older yt-dlp
+        // versions omit after_move:FILE. Recover expected final outputs, but
+        // only if they are new or changed relative to the pre-download state.
+        for expected in expected_files {
+            let final_path = final_expected_path(expected, format);
+            if !reported_files.contains(&final_path) {
+                classify_output_path(&final_path, prior, &mut outputs);
+            }
+        }
+    }
+    outputs.skipped.sort();
+    outputs.skipped.dedup();
+    outputs
+}
+
+const SKIPPED_FILE_NOTE: &str = "Skipped \u{2014} file already exists";
+
+fn skipped_note(count: usize) -> String {
+    if count <= 1 {
+        SKIPPED_FILE_NOTE.to_string()
+    } else {
+        format!("Skipped \u{2014} {count} existing files left unchanged")
+    }
+}
+
 pub(super) fn playlist_owned_folder(
     root: &Path,
     produced: &[String],
@@ -665,12 +805,14 @@ pub(super) async fn run(
     });
     events::emit("downloads-updated", ());
     let started = Instant::now();
-    let mut files = HashSet::new();
+    let mut reported_files = HashSet::new();
     let mut expected_files: Vec<String> = Vec::new();
+    let mut prior_outputs: HashMap<String, PriorOutputState> = HashMap::new();
     let exec_result = execute(options.command(item), rx.clone(), |line| {
         if let Some(data) = line.strip_prefix("EXPECTED ")
             && let Ok(path) = serde_json::from_str::<String>(data)
         {
+            record_prior_outputs(&path, &options.format, &mut prior_outputs);
             expected_files.push(path);
             return;
         }
@@ -680,7 +822,7 @@ pub(super) async fn run(
             if line.starts_with("FILE ")
                 && let Some(path) = &i.dest_path
             {
-                files.insert(path.clone());
+                reported_files.insert(path.clone());
                 should_emit = true;
             } else if line.starts_with(PROGRESS_PREFIX) || line.starts_with("TITLE ") {
                 should_emit = true;
@@ -701,29 +843,58 @@ pub(super) async fn run(
         }
         Err(err) => Err(err),
     };
-    // Only files reported by after_move:FILE were produced by this run; files
-    // recovered from EXPECTED below may have existed before the download.
-    let produced_files: Vec<String> = files.iter().cloned().collect();
-    // When --no-overwrites skips an already-downloaded file, yt-dlp omits
-    // after_move:FILE. Recover any existing non-empty expected outputs.
-    if completed_run.is_ok() {
-        for expected in &expected_files {
-            if !files.contains(expected)
-                && fs::metadata(expected).is_ok_and(|m| m.is_file() && m.len() > 0)
-            {
-                files.insert(expected.clone());
-            }
-        }
-    }
-    let fallback_dest = files.iter().next().cloned();
-    let result = completed_run.and_then(|_| output_size(&files));
+    let completed = completed_run.is_ok();
+    let classified = classify_media_outputs(
+        &reported_files,
+        &expected_files,
+        &options.format,
+        &prior_outputs,
+        completed,
+    );
+    let produced = classified.produced;
+    let skipped_files = classified.skipped;
+    let produced_files: Vec<String> = produced.iter().cloned().collect();
+    let fallback_dest = produced.iter().next().cloned();
+    let skipped_only = completed && produced.is_empty() && !skipped_files.is_empty();
+    let result = match completed_run {
+        Ok(()) if skipped_only => Ok(0),
+        Ok(()) => output_size(&produced),
+        Err(err) => Err(err),
+    };
     let mut finished = None;
     update(&mut |i| {
         i.speed_bps = 0;
-        let chosen_path = i.dest_path.as_deref().or(fallback_dest.as_deref());
-        let (Ok(size), Some(path)) = (&result, chosen_path.map(Path::new)) else {
-            if options.playlist && !files.is_empty() {
-                if let Some(parent) = files.iter().next().and_then(|p| Path::new(p).parent()) {
+        if completed && produced.is_empty() && !skipped_files.is_empty() {
+            let total: u64 = skipped_files
+                .iter()
+                .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+                .sum();
+            let primary = skipped_files.first().map(Path::new);
+            i.filename = if options.playlist {
+                primary.and_then(Path::parent).and_then(Path::file_name)
+            } else {
+                primary.and_then(Path::file_name)
+            }
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+            i.dest_path = None;
+            i.total_bytes = total;
+            i.downloaded_bytes = total;
+            i.status = DownloadStatus::Completed;
+            i.error = Some(skipped_note(skipped_files.len()));
+            finished = Some(i.clone());
+            return;
+        }
+        let chosen_path = i
+            .dest_path
+            .as_deref()
+            .filter(|path| produced.contains(*path))
+            .map(str::to_owned)
+            .or_else(|| fallback_dest.clone());
+        let (Ok(size), Some(path)) = (&result, chosen_path.as_deref().map(Path::new)) else {
+            if options.playlist && !produced.is_empty() {
+                if let Some(parent) = produced.iter().next().and_then(|p| Path::new(p).parent()) {
                     i.dest_path = Some(parent.to_string_lossy().into_owned());
                     i.filename = parent
                         .file_name()
@@ -731,12 +902,18 @@ pub(super) async fn run(
                         .to_string_lossy()
                         .into_owned();
                 }
-                let partial_bytes: u64 = files
+                let partial_bytes: u64 = produced
                     .iter()
                     .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
                     .sum();
                 i.downloaded_bytes = partial_bytes;
                 i.total_bytes = i.total_bytes.max(partial_bytes);
+            } else if i
+                .dest_path
+                .as_deref()
+                .is_some_and(|path| !produced.contains(path))
+            {
+                i.dest_path = None;
             }
             i.error = Some(
                 result
@@ -770,6 +947,9 @@ pub(super) async fn run(
                 .map(|p| p.to_string_lossy().into_owned());
         }
         i.status = DownloadStatus::Completed;
+        if !skipped_files.is_empty() {
+            i.error = Some(skipped_note(skipped_files.len()));
+        }
         finished = Some(i.clone());
     });
     if let Some(i) = finished {
@@ -784,6 +964,7 @@ pub(super) async fn run(
         if success
             && !options.playlist
             && let Some(path) = i.dest_path.as_deref()
+            && produced.contains(path)
         {
             let published = published::record_published_output(Path::new(path));
             let mut tasks = manager.tasks.lock().unwrap_or_else(|e| e.into_inner());
@@ -793,16 +974,19 @@ pub(super) async fn run(
                 task.published = published;
             }
         }
+        let skipped_only = success && produced.is_empty() && !skipped_files.is_empty();
+        let detail = if skipped_only {
+            skipped_note(skipped_files.len())
+        } else if success {
+            "Media downloaded".to_string()
+        } else {
+            "Media download failed".to_string()
+        };
         prefs::add_history(prefs::HistoryRecord {
             id: i.id,
             kind: "media".into(),
             title: i.filename,
-            detail: if success {
-                "Media downloaded"
-            } else {
-                "Media download failed"
-            }
-            .into(),
+            detail,
             bytes: i.downloaded_bytes,
             status: (if success { "completed" } else { "failed" }).to_string(),
             destination: i.dest_path,
@@ -841,6 +1025,207 @@ mod tests {
         assert!(output_size(&files).is_err());
         fs::write(&first, b"first").unwrap();
         assert_eq!(output_size(&files).unwrap(), 9);
+    }
+
+    #[test]
+    fn preexisting_media_output_is_not_owned_when_reported_or_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("video [abc] [mp4-best].mp4");
+        fs::write(&path, b"user file").unwrap();
+        let path_string = path.to_string_lossy().into_owned();
+        let mut prior = HashMap::new();
+        record_prior_outputs(&path_string, "mp4", &mut prior);
+        assert!(prior.contains_key(&path_string));
+
+        // Installed yt-dlp still emits after_move:FILE for a skipped file;
+        // older versions omit it and rely on the EXPECTED fallback.
+        for reported in [HashSet::from([path_string.clone()]), HashSet::new()] {
+            let outputs = classify_media_outputs(
+                &reported,
+                std::slice::from_ref(&path_string),
+                "mp4",
+                &prior,
+                true,
+            );
+            assert!(outputs.produced.is_empty(), "{:?}", outputs.produced);
+            assert_eq!(outputs.skipped, vec![path_string.clone()]);
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"user file");
+    }
+
+    #[test]
+    fn skipped_audio_output_uses_final_extension_for_prior_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let final_path = dir.path().join("song [abc] [mp3-192].mp3");
+        fs::write(&final_path, b"existing audio").unwrap();
+        let expected = dir.path().join("song [abc] [mp3-192].mp4");
+        let expected_string = expected.to_string_lossy().into_owned();
+        let final_string = final_path.to_string_lossy().into_owned();
+        let mut prior = HashMap::new();
+        record_prior_outputs(&expected_string, "mp3", &mut prior);
+        assert!(prior.contains_key(&final_string));
+
+        let outputs = classify_media_outputs(
+            &HashSet::from([final_string.clone()]),
+            &[expected_string],
+            "mp3",
+            &prior,
+            true,
+        );
+        assert!(outputs.produced.is_empty(), "{:?}", outputs.produced);
+        assert_eq!(outputs.skipped, vec![final_string]);
+    }
+
+    #[test]
+    fn new_or_replaced_outputs_are_owned_but_unchanged_preexisting_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let replaced = dir.path().join("replaced.mp4");
+        fs::write(&replaced, b"old").unwrap();
+        let replaced_string = replaced.to_string_lossy().into_owned();
+        let mut prior = HashMap::new();
+        record_prior_outputs(&replaced_string, "mp4", &mut prior);
+        fs::write(&replaced, b"new replacement contents").unwrap();
+        let outputs = classify_media_outputs(
+            &HashSet::from([replaced_string.clone()]),
+            std::slice::from_ref(&replaced_string),
+            "mp4",
+            &prior,
+            true,
+        );
+        assert!(outputs.produced.contains(&replaced_string));
+        assert!(outputs.skipped.is_empty());
+
+        let fresh = dir.path().join("fresh.mp4");
+        let fresh_string = fresh.to_string_lossy().into_owned();
+        let mut prior = HashMap::new();
+        record_prior_outputs(&fresh_string, "mp4", &mut prior);
+        assert!(prior.is_empty());
+        fs::write(&fresh, b"fresh").unwrap();
+        let outputs = classify_media_outputs(
+            &HashSet::new(),
+            std::slice::from_ref(&fresh_string),
+            "mp4",
+            &prior,
+            true,
+        );
+        assert!(
+            outputs.produced.contains(&fresh_string),
+            "older fallback should adopt a newly created output"
+        );
+        assert!(outputs.skipped.is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_skipped_media_task_preserves_preexisting_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing [abc] [mp4-best].mp4");
+        fs::write(&existing, b"keep-me").unwrap();
+        let item = DownloadItem {
+            id: "abc".into(),
+            url: "https://example.org/video".into(),
+            filename: existing.file_name().unwrap().to_string_lossy().into_owned(),
+            directory: dir.path().to_string_lossy().into_owned(),
+            dest_path: None,
+            total_bytes: 7,
+            downloaded_bytes: 7,
+            speed_bps: 0,
+            status: DownloadStatus::Completed,
+            error: Some(skipped_note(1)),
+            extracted_to: None,
+            created_at: 1,
+            merge: false,
+            extract_zip: false,
+            media: Some(MediaOptions::default()),
+        };
+        let manager = DownloadManager::default();
+        manager
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "abc".into(),
+                DownloadTask {
+                    item,
+                    recovery: None,
+                    worker: Arc::default(),
+                    publishing: false,
+                    published: None,
+                    stop_tx: watch::channel(StopKind::Running).0,
+                },
+            );
+
+        manager.remove("abc", true).await.unwrap();
+        assert_eq!(fs::read(&existing).unwrap(), b"keep-me");
+        assert!(manager.get("abc").is_none());
+    }
+
+    #[tokio::test]
+    async fn removing_playlist_task_preserves_skipped_preexisting_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Playlist [abcd1234]");
+        fs::create_dir_all(&root).unwrap();
+        let existing = root.join("01 - One [a].mp4");
+        let produced_file = root.join("02 - Two [b].mp4");
+        fs::write(&existing, b"existing").unwrap();
+        let existing_string = existing.to_string_lossy().into_owned();
+        let produced_string = produced_file.to_string_lossy().into_owned();
+        let mut prior = HashMap::new();
+        record_prior_outputs(&existing_string, "mp4", &mut prior);
+        fs::write(&produced_file, b"new").unwrap();
+
+        let outputs = classify_media_outputs(
+            &HashSet::from([existing_string.clone(), produced_string.clone()]),
+            &[existing_string.clone(), produced_string.clone()],
+            "mp4",
+            &prior,
+            true,
+        );
+        assert!(outputs.skipped.contains(&existing_string));
+        assert!(outputs.produced.contains(&produced_string));
+        assert!(!outputs.produced.contains(&existing_string));
+        let produced_owned: Vec<String> = outputs.produced.into_iter().collect();
+        let owned = playlist_owned_folder(&root, &produced_owned).unwrap();
+
+        let item = DownloadItem {
+            id: "abc".into(),
+            url: "https://example.org/playlist".into(),
+            filename: root.file_name().unwrap().to_string_lossy().into_owned(),
+            directory: dir.path().to_string_lossy().into_owned(),
+            dest_path: Some(root.to_string_lossy().into_owned()),
+            total_bytes: 3,
+            downloaded_bytes: 3,
+            speed_bps: 0,
+            status: DownloadStatus::Completed,
+            error: Some(skipped_note(1)),
+            extracted_to: None,
+            created_at: 1,
+            merge: false,
+            extract_zip: false,
+            media: Some(MediaOptions::new("mp4", "best").playlist(true)),
+        };
+        let manager = DownloadManager::default();
+        manager
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "abc".into(),
+                DownloadTask {
+                    item,
+                    recovery: None,
+                    worker: Arc::default(),
+                    publishing: false,
+                    published: None,
+                    stop_tx: watch::channel(StopKind::Running).0,
+                },
+            );
+        manager.record_owned_folder("abc", owned);
+
+        let error = manager.remove("abc", true).await.unwrap_err();
+        assert!(error.contains("retained"), "{error}");
+        assert_eq!(fs::read(&existing).unwrap(), b"existing");
+        assert!(!produced_file.exists());
+        assert!(manager.get("abc").is_some());
     }
 
     #[test]
