@@ -45,6 +45,9 @@ impl TorrentManager {
         let (old_bytes, old_info_bytes) = original
             .with_metadata(|m| (m.torrent_bytes.clone(), m.info_bytes.clone()))
             .map_err(|_| "Wait for torrent metadata before updating the link.")?;
+        original
+            .with_metadata(|m| validated_torrent_file_paths(&m.info))
+            .map_err(|_| "Wait for torrent metadata before updating the link.")??;
         let mismatch = "This link is for a different torrent. The info hash must match.";
         // A magnet already identifies the content. Reuse the resolved metadata
         // instead of waiting for a peer to send the same metadata again.
@@ -81,6 +84,7 @@ impl TorrentManager {
             let AddTorrentResponse::ListOnly(list) = preview else {
                 return Err("Could not verify the replacement torrent.".into());
             };
+            validated_torrent_file_paths(&list.info)?;
             if list.info_hash != hash {
                 return Err(mismatch.into());
             }
