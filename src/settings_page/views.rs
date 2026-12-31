@@ -98,9 +98,10 @@ impl SettingsPage {
                                     |page, folder, cx| {
                                         if let Some(folder) = folder {
                                             page.draft.download_dir = folder;
+                                            page.autosave(cx);
+                                        } else {
+                                            cx.notify();
                                         }
-                                        page.saved_message = None;
-                                        cx.notify();
                                     },
                                 );
                             },
@@ -562,5 +563,164 @@ impl SettingsPage {
                 )],
                 theme,
             ))
+    }
+
+    fn license_row(name: &'static str, license: &'static str, theme: &Palette) -> gpui::AnyElement {
+        div()
+            .debug_selector(move || format!("settings-license-{name}"))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(14.))
+            .min_w(px(0.))
+            .py(px(12.))
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(14.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(px(12.5))
+                    .text_color(theme.muted_foreground)
+                    .child(license),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn about_section(
+        &self,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let licenses = [
+            ("GPUI & GPUI Component", "Apache-2.0"),
+            ("Tokio", "MIT"),
+            ("librqbit", "Apache-2.0"),
+            ("reqwest", "MIT OR Apache-2.0"),
+            ("rustls", "ISC"),
+            ("aws-lc-rs", "ISC AND (Apache-2.0 OR ISC)"),
+            ("Serde", "MIT OR Apache-2.0"),
+            ("zip", "MIT"),
+            ("qrcode", "MIT OR Apache-2.0"),
+            ("Inter", "SIL OFL 1.1"),
+            ("Fluent System Icons", "MIT"),
+            ("yt-dlp, FFmpeg, Node.js", "Installed separately"),
+        ];
+        let license_rows = licenses
+            .into_iter()
+            .map(|(name, license)| Self::license_row(name, license, theme))
+            .collect::<Vec<_>>();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .child(Self::group(
+                "Siphon",
+                None,
+                vec![
+                    Self::setting_row(
+                        "Version",
+                        Some("Semantic versioning, with signed automatic updates.".into()),
+                        crate::ui::status_text(
+                            format!("v{}", env!("CARGO_PKG_VERSION")),
+                            theme.muted_foreground,
+                        )
+                        .debug_selector(|| "about-version".into()),
+                        theme,
+                    ),
+                    Self::setting_row(
+                        "License",
+                        Some("Free and open source under the MIT License.".into()),
+                        crate::ui::status_text("MIT", theme.muted_foreground)
+                            .debug_selector(|| "about-license".into()),
+                        theme,
+                    ),
+                    Self::setting_row(
+                        "Source code",
+                        Some("Browse the source, releases and issue tracker on GitHub.".into()),
+                        action_button(
+                            "open-source-code",
+                            crate::ui::icon_label("icons/link.svg", "GitHub"),
+                            false,
+                            theme,
+                            cx,
+                            |_page, cx| cx.open_url("https://github.com/qaizxr/siphon"),
+                        )
+                        .map(Self::control_focus)
+                        .debug_selector(|| "open-source-code".into()),
+                        theme,
+                    ),
+                ],
+                theme,
+            ))
+            .child(Self::group(
+                "Open-source licenses",
+                None,
+                license_rows,
+                theme,
+            ))
+            .child(
+                div()
+                    .debug_selector(|| "about-hammerscale".into())
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(2.))
+                    .pt(px(4.))
+                    .pb(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme.muted_foreground)
+                            .child("Built by Hammerscale"),
+                    )
+                    .child(
+                        div()
+                            .id("about-hammerscale-link")
+                            .debug_selector(|| "about-hammerscale-link".into())
+                            .role(gpui::Role::Link)
+                            .aria_label("hammerscale.net")
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .rounded(px(6.))
+                            .px(px(6.))
+                            .text_size(px(13.))
+                            .text_color(theme.accent_text)
+                            .hover(|style| style.underline())
+                            .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.open_url("https://hammerscale.net");
+                            }))
+                            .child("hammerscale.net"),
+                    )
+                    .child(
+                        div()
+                            .id("about-hammerscale-logo")
+                            .debug_selector(|| "about-hammerscale-logo".into())
+                            .role(gpui::Role::Link)
+                            .aria_label("Hammerscale")
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .mt(px(10.))
+                            .rounded(px(12.))
+                            .px(px(12.))
+                            .py(px(8.))
+                            .hover(|style| style.bg(theme.surface_hover.opacity(0.5)))
+                            .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.open_url("https://hammerscale.net");
+                            }))
+                            .text_color(theme.foreground)
+                            .child(svg().path("visuals/hammerscale.svg").w(px(150.)).h(px(41.))),
+                    ),
+            )
     }
 }

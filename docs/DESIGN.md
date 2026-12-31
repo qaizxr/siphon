@@ -12,7 +12,7 @@ The running application is the reference for the desktop layout.
 - **List** is the default Downloads view. Each file has artwork, a status and actions. Open **New download** or press **Ctrl+L** to enter a link or choose a torrent. An empty queue shows the editor directly.
 - **Table** uses the icon rail, an inline link editor and compact sortable columns. Optional columns disappear as space narrows. The view switch keeps the search, status filter, selection and link draft.
 - Empty views describe one next step. Use [layered icons](../src/ui/art.rs) at the size of desktop illustrations. Keep the surrounding space available for dragging files.
-- Settings sections keep independent scroll positions. Changes remain in a draft until the user saves or discards them.
+- Settings sections keep independent scroll positions. Changes save automatically as they are made.
 
 ## Windows commands
 

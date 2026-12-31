@@ -1072,7 +1072,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn sidebar_card_never_overlaps_settings_save_bar(cx: &mut TestAppContext) {
+    async fn sidebar_card_stays_in_sidebar_without_overlapping_settings(cx: &mut TestAppContext) {
         let window = cx
             .update(|cx| {
                 gpui_component::init(cx);
@@ -1094,24 +1094,21 @@ mod tests {
             .unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         let root = window.root(&mut cx).unwrap();
-        let page = root.read_with(&cx, |root, _| root.page.clone());
         let updater = root.read_with(&cx, |root, _| root.updater.clone());
         updater.update(&mut cx, |state, cx| {
             state.finish(Ok(Some((release(), false, None))), cx);
-        });
-        page.update(&mut cx, |page, cx| {
-            page.draft.start_with_windows = !page.saved.start_with_windows;
-            cx.notify();
         });
         cx.simulate_scale_factor_change(1.25);
         cx.simulate_resize(gpui::size(px(980.), px(520.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let notice = cx.debug_bounds("update-notice").unwrap();
-        let save_bar = cx.debug_bounds("settings-save-bar").unwrap();
-        assert!(!notice.intersects(&save_bar));
-        assert!(notice.right() <= save_bar.left());
-        assert!(save_bar.bottom() <= px(520.));
+        let form = cx.debug_bounds("settings-scroll").unwrap();
+        assert!(!notice.intersects(&form));
+        assert!(notice.right() <= px(226.));
+        assert!(notice.right() <= form.left());
+        assert!(notice.bottom() <= px(520.));
+        assert!(cx.debug_bounds("settings-save-bar").is_none());
     }
 
     #[gpui::test]
