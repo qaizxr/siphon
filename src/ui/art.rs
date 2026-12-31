@@ -27,36 +27,35 @@ pub fn illustration(scene: Scene, scale: f32) -> gpui::Div {
     let rise = |ms| Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint());
     match scene {
         Scene::Download { has_link } => frame
-            .child(layer("visuals/tray.svg", 192., 180.).with_animation(
+            .child(layer("visuals/tray.svg", 144., 144.).with_animation(
                 "inbox-tray",
                 rise(260),
-                move |el, p| el.top(px((12. + 22. * (1. - p)) * scale)).opacity(p),
+                move |el, p| el.top(px((28. + 18. * (1. - p)) * scale)).opacity(p),
             ))
             .child(div().absolute().size_full().with_spring(
                 "inbox-ready",
                 SpringAnimation::new(SpringConfig::new(270., 20., 1.)).to(has_link),
                 move |el, phase| {
-                    el.top(px(9. * scale * phase.0)).child(
-                        layer("visuals/arrow.svg", 96., 100.).with_animation(
+                    el.top(px(5. * scale * phase.0)).child(
+                        layer("visuals/arrow.svg", 144., 144.).with_animation(
                             "inbox-drop",
                             Animation::new(Duration::from_millis(480)),
                             move |el, t| {
                                 let p = ((t - 0.09) / 0.91).clamp(0., 1.);
-                                let offset = -24. * (1. - p).powi(3) * (p * 6.).cos();
-                                el.top(px((14. + offset) * scale)).opacity((p * 4.).min(1.))
+                                let offset = -14. * (1. - p).powi(3) * (p * 6.).cos();
+                                el.top(px((28. + offset) * scale)).opacity((p * 4.).min(1.))
                             },
                         ),
                     )
                 },
             )),
-        Scene::Folder => frame
-            .child(layer("visuals/folder-back.svg", 216., 172.))
-            .child(layer("visuals/papers.svg", 216., 172.).with_animation(
-                "papers",
-                rise(380),
-                move |el, p| el.top(px((14. + 44. * (1. - p)) * scale)),
-            ))
-            .child(layer("visuals/folder-front.svg", 216., 172.)),
+        Scene::Folder => frame.child(
+            layer("visuals/library-color.svg", 144., 144.).with_animation(
+                "library-in",
+                rise(280),
+                move |el, p| el.top(px((28. + 18. * (1. - p)) * scale)).opacity(p),
+            ),
+        ),
         Scene::Discovery { scanning } => frame
             .when(scanning, |el| {
                 el.children((0usize..2).map(move |i| {

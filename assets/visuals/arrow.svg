@@ -1,14 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="192" height="200" viewBox="0 0 96 100" fill="none">
-  <defs>
-    <linearGradient id="shaft" x2=".25" y2="1">
-      <stop stop-color="#9af9ff"/><stop offset=".5" stop-color="#59d8ff"/><stop offset="1" stop-color="#268cff"/>
-    </linearGradient>
-    <linearGradient id="rim" x2=".32" y2="1">
-      <stop stop-color="#e4ffff"/><stop offset="1" stop-color="#74ceff"/>
-    </linearGradient>
-    <path id="down" d="M36 16Q36 10 42 10H54Q60 10 60 16V47H76C81 47 83 52 80 56L53 84Q48 89 43 84L16 56C13 52 15 47 20 47H36Z"/>
-  </defs>
-  <use href="#down" y="4" fill="#1975ed" stroke="#1879ff" stroke-width="2"/>
-  <use href="#down" fill="url(#shaft)" stroke="url(#rim)" stroke-width="2"/>
-  <path d="M40 40V18Q40 14 44 14H52M21 51H30" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".55"/>
+<svg width="192" height="192" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M22.7 15.3a1 1 0 0 0-1.4 0L17 19.58V10a1 1 0 1 0-2 0v9.59l-4.3-4.3a1 1 0 0 0-1.4 1.42l6 6a1 1 0 0 0 1.4 0l6-6a1 1 0 0 0 0-1.42" fill="url(#ic_fluent_arrow_square_down_32_color__b)"/>
+<defs>
+<linearGradient id="ic_fluent_arrow_square_down_32_color__b" x1="11.69" x2="23" y1="10.08" y2="34.58" gradientUnits="userSpaceOnUse">
+<stop stop-color="#fff"/>
+<stop offset="1" stop-color="#b3e0ff"/>
+</linearGradient>
+</defs>
 </svg>
