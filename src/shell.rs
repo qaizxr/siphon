@@ -41,6 +41,7 @@ use crate::transfer_page::TransferPage;
 const RAIL_WIDTH: f32 = 78.;
 const SIDEBAR_WIDTH: f32 = 226.;
 const TAB_HEIGHT: f32 = 41.;
+const RAIL_TAB_HEIGHT: f32 = 46.;
 const CAPTION_HEIGHT: f32 = 35.;
 const TITLEBAR_ICON_SIZE: f32 = 16.;
 
@@ -356,8 +357,9 @@ impl Shell {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .size(px(34.))
-            .rounded(px(9.))
+            .when(compact, |el| el.w_full().h(px(RAIL_TAB_HEIGHT)))
+            .when(!compact, |el| el.size(px(TAB_HEIGHT)))
+            .rounded(px(crate::ui::CONTROL_RADIUS))
             .hover(move |style| style.bg(toggle_wash))
             .active(move |style| style.bg(toggle_wash))
             .focus_visible(move |style| style.shadow(focus_shadow.clone()))
@@ -369,7 +371,7 @@ impl Shell {
             .child(
                 svg()
                     .path(toggle_icon)
-                    .size(px(if collapsed { 20. } else { 18. }))
+                    .size(px(20.))
                     .text_color(toggle_ink)
                     .group_hover("sidebar-toggle", move |style| {
                         style.text_color(toggle_accent)
@@ -572,7 +574,7 @@ impl Shell {
                 .build(window, cx)
             })
             .when(!compact, |el| el.px(px(12.)))
-            .h(px(if compact { 46. } else { TAB_HEIGHT }))
+            .h(px(if compact { RAIL_TAB_HEIGHT } else { TAB_HEIGHT }))
             .flex_shrink_0()
             .rounded(px(crate::ui::CONTROL_RADIUS))
             .text_size(px(15.))
@@ -1566,6 +1568,9 @@ mod tests {
         assert!(rail_brand.contains(&rail_icon.center()));
         assert!(cx.debug_bounds("titlebar-title").is_none());
         assert_eq!(rail_toggle.bottom(), px(745.));
+        assert_eq!(rail_toggle.size.width, rail_settings.size.width);
+        assert_eq!(rail_toggle.size.height, rail_settings.size.height);
+        assert_eq!(rail_toggle.size.height, px(RAIL_TAB_HEIGHT));
         assert!(rail_toggle.top() >= rail_settings.bottom());
         assert!(rail_toggle.left() >= px(0.) && rail_toggle.right() <= px(RAIL_WIDTH));
 
@@ -1630,7 +1635,8 @@ mod tests {
             let toggle = cx.debug_bounds("toggle-sidebar");
             assert_eq!(toggle.is_some(), width >= SIDEBAR_BREAKPOINT);
             if let Some(toggle) = toggle {
-                assert_eq!(toggle.size, gpui::size(px(34.), px(34.)));
+                assert_eq!(toggle.size, gpui::size(px(TAB_HEIGHT), px(TAB_HEIGHT)));
+                assert_eq!(toggle.size.height, settings_rect.size.height);
                 assert!(toggle.right() <= brand.right() && toggle.right() < workspace.left());
                 assert!(toggle.top() >= settings_rect.top());
                 assert!(toggle.left() >= settings_rect.right());
@@ -1645,7 +1651,10 @@ mod tests {
                 assert_eq!(icon.left(), px(12.));
             }
             for rect in bounds {
-                assert_eq!(rect.size.height, px(if rail { 46. } else { TAB_HEIGHT }));
+                assert_eq!(
+                    rect.size.height,
+                    px(if rail { RAIL_TAB_HEIGHT } else { TAB_HEIGHT })
+                );
                 assert_eq!(rect.left(), px(if rail { 9. } else { 12. }));
                 assert!(rect.right() < workspace.left());
             }
