@@ -2,12 +2,12 @@ use super::*;
 mod actions;
 use actions::Command;
 use gpui_component::{
-    Icon, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    Icon,
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
 };
 
-const QUICK_ACTION_WIDTH: f32 = 76.;
+const QUICK_ACTION_WIDTH: f32 = 84.;
 
 impl DownloadsPage {
     fn queue_rows(&self, theme: &Palette, cx: &gpui::App) -> Vec<QueueRow<'_>> {
@@ -118,19 +118,30 @@ impl DownloadsPage {
         cx.notify();
     }
 
-    pub(super) fn sort_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sort_menu(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.entity().downgrade();
         let order = self.sort;
         Button::new("sort-list")
-            .ghost()
-            .icon(Icon::empty().path("visuals/sort.svg"))
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(theme.foreground)
+                    .hover(theme.muted)
+                    .active(theme.surface_hover),
+            )
+            .icon(Icon::empty().path("visuals/sort.svg").size(px(17.)))
+            .size(px(35.))
+            .rounded(px(crate::ui::CONTROL_RADIUS))
+            .shadow_sm()
+            .bg(theme.card)
+            .border_1()
+            .border_color(theme.control_border)
             .tooltip("Sort downloads")
             .accessibility_label("Sort downloads")
             .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |mut menu, _, _| {
                 for choice in std::iter::once(None).chain(Column::ALL.map(Some)) {
                     let owner = owner.clone();
                     let selected = order.map(|(col, _)| col) == choice;
-                    let name = choice.map(|col| col.spec().0).unwrap_or("Queue order");
+                    let name = choice.map(|col| col.label()).unwrap_or("Queue order");
                     let label = if selected && let Some((_, descending)) = order {
                         format!("{name}   {}", if descending { "↓" } else { "↑" })
                     } else {
@@ -160,74 +171,10 @@ impl DownloadsPage {
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let table = self.is_table();
         let rows = self.queue_rows(theme, cx);
         let count = rows.len();
         let total = self.items.len() + self.torrent_items.len();
         let (down, up) = self.live_throughput();
-        // Reserve the frame and the action at the right of every row.
-        let columns = Column::for_width(width - 2. - QUICK_ACTION_WIDTH);
-        let header = div()
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .h(px(35.))
-            .bg(theme.background)
-            .border_t_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .children(columns.iter().copied().map(|column| {
-                let (label, _) = column.spec();
-                let order = self.sort.filter(|(key, _)| *key == column);
-                column
-                    .cell()
-                    .when(column == Column::Name, |el| el.pl(px(9.)))
-                    .id(label)
-                    .tab_index(0)
-                    .focus_visible(|style| {
-                        style
-                            .bg(theme.control_selected)
-                            .text_color(theme.accent_text)
-                    })
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("Sort by {label}"))
-                    .debug_selector(move || format!("queue-{label}"))
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(format!("Sort by {label}"))
-                            .build(window, cx)
-                    })
-                    .cursor_pointer()
-                    .h_full()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(order.is_some(), |el| el.bg(theme.control_selected))
-                    .text_color(if order.is_some() {
-                        theme.accent_text
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .hover(|style| style.bg(theme.muted).text_color(theme.foreground))
-                    .active(|style| style.bg(theme.control_selected))
-                    .child(crate::ui::label(label))
-                    .when_some(order, |el, (_, descending)| {
-                        el.child(
-                            svg()
-                                .path(if descending {
-                                    "icons/down.svg"
-                                } else {
-                                    "icons/up.svg"
-                                })
-                                .size(px(11.))
-                                .flex_shrink_0()
-                                .text_color(theme.accent_text),
-                        )
-                    })
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.sort = Some((column, matches!(order, Some((_, false)))));
-                        cx.notify();
-                    }))
-            }))
-            .child(div().w(px(QUICK_ACTION_WIDTH)).flex_shrink_0());
         let actions = (total > 0).then(|| {
             // Reserve the same space before and after selection, including confirmations.
             let stacked = width < 740.;
@@ -238,14 +185,7 @@ impl DownloadsPage {
                 .h(px(if stacked { 86. } else { 50. }))
                 .child(match rows.iter().find(|row| row.is_selected(self)) {
                     Some(row) => row.actions(self, stacked, theme, cx).into_any_element(),
-                    None if !table => div().into_any_element(),
-                    None => div()
-                        .text_size(px(12.))
-                        .text_color(theme.muted_foreground)
-                        .child(crate::ui::label(
-                            "Select a download to see details and actions.",
-                        ))
-                        .into_any_element(),
+                    None => div().into_any_element(),
                 })
         });
         let body = crate::ui::page_frame("downloads-scroll", theme)
@@ -277,7 +217,7 @@ impl DownloadsPage {
             })
             .children(
                 rows.into_iter()
-                    .map(|row| row.render(self, &columns, theme, cx).into_any_element()),
+                    .map(|row| row.render(self, theme, cx).into_any_element()),
             );
         let download_dir = self.download_dir.clone();
         let download_dir_open = download_dir.clone();
@@ -385,7 +325,7 @@ impl DownloadsPage {
                     .debug_selector(|| "sleep-when-done".into()),
                 )
             })
-            .when(total > 0 && (table || !sidebar_activity), |el| {
+            .when(total > 0 && !sidebar_activity, |el| {
                 let rate_width = if narrow { 88. } else { 112. };
                 el.child(rate(
                     "icons/down.svg",
@@ -445,15 +385,13 @@ impl DownloadsPage {
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
-                        .when(table, |el| el.child(header))
                         .child(crate::ui::scroll_view(body, &self.queue_scroll)),
                 )
             })
             .children(actions)
-            .when(
-                total > 0 && self.expand_graph && (table || !sidebar_activity),
-                |el| el.child(self.live_activity(compact, theme).into_any_element()),
-            )
+            .when(total > 0 && self.expand_graph && !sidebar_activity, |el| {
+                el.child(self.live_activity(compact, theme).into_any_element())
+            })
             .child(status)
     }
 
@@ -640,41 +578,14 @@ impl Column {
         Self::Eta,
     ];
 
-    fn spec(self) -> (&'static str, f32) {
+    fn label(self) -> &'static str {
         match self {
-            Self::Name => ("File name", 0.),
-            Self::Size => ("Size", 132.),
-            Self::Progress => ("Progress", 190.),
-            Self::Speed => ("Speed", 156.),
-            Self::Eta => ("Time left", 136.),
+            Self::Name => "File name",
+            Self::Size => "Size",
+            Self::Progress => "Progress",
+            Self::Speed => "Speed",
+            Self::Eta => "Time left",
         }
-    }
-
-    fn for_width(width: f32) -> Vec<Self> {
-        // Keep the filename readable when optional columns disappear.
-        let mut columns = Self::ALL.to_vec();
-        let mut required = 180. + columns.iter().map(|column| column.spec().1).sum::<f32>();
-        for optional in [Self::Eta, Self::Size] {
-            if required <= width {
-                break;
-            }
-            columns.retain(|column| *column != optional);
-            required -= optional.spec().1;
-        }
-        columns
-    }
-
-    fn cell(self) -> gpui::Div {
-        let (_, width) = self.spec();
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(8.))
-            .min_w_0()
-            .whitespace_nowrap()
-            .when(self == Self::Name, |el| el.flex_1())
-            .when(self != Self::Name, |el| el.w(px(width)).flex_shrink_0())
     }
 
     fn sort(self, rows: &mut [QueueRow<'_>], descending: bool) {
@@ -799,14 +710,13 @@ impl<'a> QueueRow<'a> {
         }
     }
 
-    fn shortcut(
-        &self,
-        id: &str,
-        table: bool,
-        theme: &Palette,
-        cx: &mut Context<DownloadsPage>,
-    ) -> gpui::Div {
-        let slot = div().w(px(39.)).flex_shrink_0().flex().justify_center();
+    fn shortcut(&self, id: &str, theme: &Palette, cx: &mut Context<DownloadsPage>) -> gpui::Div {
+        let slot = div()
+            .size(px(35.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center();
         let Some(action) = self.source.shortcut() else {
             return slot;
         };
@@ -815,10 +725,8 @@ impl<'a> QueueRow<'a> {
         let tint = if action == Command::Resume {
             theme.accent_text
         } else {
-            theme.muted_foreground
+            theme.foreground
         };
-        let side = if table { 28. } else { 32. };
-        let glyph_size = if table { 14. } else { 15. };
         let key = self.key();
         let selector = format!("quick-{id}");
         slot.child(
@@ -832,31 +740,19 @@ impl<'a> QueueRow<'a> {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(side))
-                .rounded_full()
-                .when(action != Command::Folder, |el| {
-                    el.border_1()
-                        .border_color(if action == Command::Resume {
-                            gpui::transparent_black()
-                        } else {
-                            theme.border
-                        })
-                        .bg(if action == Command::Resume {
-                            theme.accent_text.opacity(0.12)
-                        } else {
-                            theme.muted
-                        })
-                })
-                .hover(|style| style.bg(tint.opacity(0.18)))
-                .focus_visible(|style| {
-                    style.shadow(vec![
-                        gpui::BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)),
-                    ])
-                })
+                .size(px(35.))
+                .rounded(px(crate::ui::CONTROL_RADIUS))
+                .shadow_sm()
+                .bg(theme.card)
+                .border_1()
+                .border_color(theme.control_border)
+                .hover(|style| style.bg(theme.muted))
+                .active(|style| style.bg(theme.surface_hover))
+                .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(label).build(window, cx)
                 })
-                .child(svg().path(icon).size(px(glyph_size)).text_color(tint))
+                .child(svg().path(icon).size(px(16.)).text_color(tint))
                 .on_click(cx.listener(move |page, _, window, cx| {
                     cx.stop_propagation();
                     page.run_command(&key, action, window, cx);
@@ -932,165 +828,6 @@ impl<'a> QueueRow<'a> {
                         .children(actions),
                 ),
         )
-    }
-
-    fn table_cells(
-        &self,
-        columns: &[Column],
-        progress_id: SharedString,
-        theme: &Palette,
-    ) -> gpui::Div {
-        let completed = self.completed();
-        let paused = self.paused();
-        let seeding = completed && self.status == "Seeding";
-        let speed = if seeding {
-            if self.up > 0 {
-                crate::ui::label(format!("↑ {}", format_speed(self.up)))
-                    .text_color(theme.accent_text)
-                    .into_any_element()
-            } else {
-                crate::ui::label("-")
-                    .text_color(theme.muted_foreground)
-                    .into_any_element()
-            }
-        } else if completed {
-            crate::ui::label("-")
-                .text_color(theme.muted_foreground)
-                .into_any_element()
-        } else if paused {
-            crate::ui::status_text(self.status, self.color).into_any_element()
-        } else if self.down > 0 {
-            crate::ui::label(format_speed(self.down))
-                .text_color(theme.accent_text)
-                .into_any_element()
-        } else if self.up > 0 {
-            crate::ui::label(format_speed(self.up))
-                .text_color(theme.accent_text)
-                .into_any_element()
-        } else if matches!(self.status, "Downloading" | "Starting") {
-            crate::ui::label("-")
-                .text_color(theme.muted_foreground)
-                .into_any_element()
-        } else {
-            crate::ui::status_text(self.status, self.color).into_any_element()
-        };
-        let progress = if seeding {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(self.color)
-                .child(
-                    svg()
-                        .path("visuals/done.svg")
-                        .size(px(17.))
-                        .flex_shrink_0()
-                        .text_color(self.color),
-                )
-                .child(crate::ui::label("Seeding"))
-                .into_any_element()
-        } else if completed {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.success)
-                .child(
-                    svg()
-                        .path("visuals/done.svg")
-                        .size(px(17.))
-                        .flex_shrink_0()
-                        .text_color(theme.success),
-                )
-                .child(crate::ui::label("Completed"))
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .flex_1()
-                .min_w_0()
-                .child(div().flex_1().child(DownloadsPage::progress_bar(
-                    progress_id,
-                    SharedString::from(format!("{} progress", self.title)),
-                    self.fraction,
-                    if paused { theme.paused_bar } else { self.color },
-                    theme,
-                )))
-                .child(
-                    div()
-                        .relative()
-                        .top(crate::ui::text_offset())
-                        .text_right()
-                        .w(px(44.))
-                        .flex_shrink_0()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if paused {
-                            theme.muted_foreground
-                        } else {
-                            theme.foreground
-                        })
-                        .child(if self.total > 0 {
-                            format!("{:.0}%", self.fraction * 100.)
-                        } else {
-                            "-".into()
-                        }),
-                )
-                .into_any_element()
-        };
-
-        div()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .flex_1()
-            .child(
-                Column::Name
-                    .cell()
-                    .gap(px(7.))
-                    .pl(px(9.))
-                    .text_size(px(13.5))
-                    .child(crate::ui::file_tile(self.title, self.icon, theme))
-                    .child(
-                        div()
-                            .relative()
-                            .top(crate::ui::text_offset())
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(self.title.to_owned()),
-                    ),
-            )
-            .when(columns.contains(&Column::Size), |el| {
-                el.child(
-                    Column::Size
-                        .cell()
-                        .text_color(theme.muted_foreground)
-                        .child(crate::ui::label(if self.total > 0 {
-                            format_bytes(self.total)
-                        } else {
-                            "-".into()
-                        })),
-                )
-            })
-            .child(Column::Progress.cell().child(progress))
-            .child(Column::Speed.cell().child(speed))
-            .when(columns.contains(&Column::Eta), |el| {
-                el.child(Column::Eta.cell().text_color(theme.muted_foreground).child(
-                    crate::ui::label(if completed {
-                        "-".into()
-                    } else {
-                        format_eta(self.eta)
-                    }),
-                ))
-            })
     }
 
     fn list_cells(&self, completed: bool, progress_id: SharedString, theme: &Palette) -> gpui::Div {
@@ -1242,7 +979,6 @@ impl<'a> QueueRow<'a> {
     fn render(
         self,
         page: &DownloadsPage,
-        columns: &[Column],
         theme: &Palette,
         cx: &mut Context<DownloadsPage>,
     ) -> impl IntoElement {
@@ -1255,14 +991,14 @@ impl<'a> QueueRow<'a> {
         let progress_id = SharedString::from(format!("progress-{id}"));
         let selected = page.selected.as_ref() == Some(&key);
         let selected_bg = theme.accent_text.opacity(0.14);
-        let table = page.is_table();
         let completed = self.completed();
-        let shortcut = self.shortcut(&id, table, theme, cx);
+        let shortcut = self.shortcut(&id, theme, cx);
         let menu_key = key.clone();
         let menu_id = SharedString::from(format!("commands-{id}"));
         let page_handle = cx.entity().downgrade();
         let row_id = id.clone();
         let row_menu_id = id.clone();
+        let more_selector = format!("more-{id}");
         let more_owner = page_handle.clone();
         let more_key = key.clone();
         let line = div()
@@ -1274,13 +1010,7 @@ impl<'a> QueueRow<'a> {
             .relative()
             .flex()
             .items_center()
-            .h(px(if table {
-                46.
-            } else if completed {
-                71.
-            } else {
-                98.
-            }))
+            .h(px(if completed { 71. } else { 98. }))
             .rounded(px(9.))
             .flex_shrink_0()
             .text_size(px(13.))
@@ -1288,31 +1018,50 @@ impl<'a> QueueRow<'a> {
                 el.hover(|style| style.bg(theme.muted))
                     .active(|style| style.bg(theme.surface_hover))
             })
-            .child(if table {
-                self.table_cells(columns, progress_id, theme)
-            } else {
-                self.list_cells(completed, progress_id, theme)
-            })
+            .child(self.list_cells(completed, progress_id, theme))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_center()
+                    .justify_end()
+                    .gap(px(8.))
+                    .pr(px(6.))
                     .w(px(QUICK_ACTION_WIDTH))
                     .flex_shrink_0()
                     .child(shortcut)
                     .child(
-                        Button::new(SharedString::from(format!("more-{row_menu_id}")))
-                            .ghost()
-                            .small()
-                            .icon(Icon::empty().path("visuals/more.svg"))
-                            .tooltip("More actions")
-                            .accessibility_label("More actions")
-                            .dropdown_menu_with_anchor(
-                                gpui::Anchor::TopRight,
-                                move |menu, window, cx| {
-                                    actions::context_menu(menu, &more_owner, &more_key, window, cx)
-                                },
+                        div()
+                            .debug_selector(move || more_selector.clone())
+                            .flex_shrink_0()
+                            .child(
+                                Button::new(SharedString::from(format!("more-{row_menu_id}")))
+                                    .custom(
+                                        ButtonCustomVariant::new(cx)
+                                            .foreground(theme.foreground)
+                                            .hover(theme.muted)
+                                            .active(theme.surface_hover),
+                                    )
+                                    .icon(Icon::empty().path("visuals/more.svg").size(px(16.)))
+                                    .size(px(35.))
+                                    .rounded(px(crate::ui::CONTROL_RADIUS))
+                                    .shadow_sm()
+                                    .bg(theme.card)
+                                    .border_1()
+                                    .border_color(theme.control_border)
+                                    .tooltip("More actions")
+                                    .accessibility_label("More actions")
+                                    .dropdown_menu_with_anchor(
+                                        gpui::Anchor::TopRight,
+                                        move |menu, window, cx| {
+                                            actions::context_menu(
+                                                menu,
+                                                &more_owner,
+                                                &more_key,
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    ),
                             ),
                     ),
             )

@@ -184,7 +184,7 @@ impl Palette {
             primary_active: gpui::rgb(0x0c56c4).into(),
             primary_foreground: gpui::white(),
             accent_text: sky,
-            control_track: soft,
+            control_track: tone(0xf3f5f8, 0x1e2128),
             control_selected: card,
             sidebar,
             sidebar_foreground: tone(0x2f343b, 0xe3e5e8),
