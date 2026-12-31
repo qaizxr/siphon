@@ -42,6 +42,8 @@ const RAIL_WIDTH: f32 = 78.;
 const SIDEBAR_WIDTH: f32 = 226.;
 const TAB_HEIGHT: f32 = 41.;
 const RAIL_TAB_HEIGHT: f32 = 46.;
+const CAPTION_HEIGHT: f32 = 35.;
+const TITLEBAR_ICON_SIZE: f32 = 16.;
 
 const SIDEBAR_BREAKPOINT: f32 = 1060.;
 const ACTIVITY_HEIGHT: f32 = 690.;
@@ -158,17 +160,10 @@ impl Shell {
         let transfer = cx.new(|cx| TransferPage::new(window, cx, backend.lan.clone()));
         let settings = cx.new(|cx| SettingsPage::new(window, cx, backend.clone()));
 
-        let sidebar_collapsed = downloads.read(cx).is_table();
-        let mut table = sidebar_collapsed;
+        let sidebar_collapsed = false;
         let mut active = downloads.read(cx).active_count();
         cx.observe(&downloads, move |shell, page, cx| {
-            let page = page.read(cx);
-            let count = page.active_count();
-            if table != page.is_table() {
-                table = page.is_table();
-                shell.sidebar_collapsed = table;
-                cx.notify();
-            }
+            let count = page.read(cx).active_count();
             if count != active || !shell.sidebar_collapsed {
                 active = count;
                 cx.notify();
@@ -382,6 +377,39 @@ impl Shell {
                         style.text_color(toggle_accent)
                     }),
             );
+        let brand = div()
+            .id("brand-drag")
+            .debug_selector(|| "sidebar-brand".into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .w_full()
+            .h(px(CAPTION_HEIGHT))
+            .gap(px(8.))
+            .when(compact, |el| el.justify_center())
+            .when(!compact, |el| el.px(px(12.)))
+            .window_control_area(WindowControlArea::Drag)
+            .when(cfg!(not(target_os = "windows")), |el| {
+                el.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.start_window_move();
+                })
+                .on_double_click(|_, window, _| window.zoom_window())
+            })
+            .child(titlebar_icon())
+            .when(!compact, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "titlebar-title".into())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(theme.caption_foreground)
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .child("Siphon"),
+                )
+            });
         let navigation = div()
             .id("navigation")
             .role(gpui::Role::TabList)
@@ -397,90 +425,69 @@ impl Shell {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
-            .pt(px(if tall { 0. } else { 10. }))
-            .pb(px(15.))
-            .gap(px(3.))
-            .child(
-                div()
-                    .debug_selector(|| "sidebar-brand".into())
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(if tall { 91. } else { 43. }))
-                    .when(compact, |el| el.justify_center())
-                    .when(!compact, |el| el.pl(px(9.)).pr(px(4.)))
-                    .child(
-                        div()
-                            .id("brand-drag")
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(10.))
-                            .when(compact, |el| el.justify_center())
-                            .window_control_area(WindowControlArea::Drag)
-                            .child(gpui::img("visuals/siphon.svg").size(px(34.)))
-                            .when(!compact, |el| {
-                                el.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(21.))
-                                        .text_color(theme.foreground)
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child("Siphon"),
-                                )
-                            }),
-                    ),
-            )
-            .when(!compact && tall, |el| el.child(group("Files").mt(px(8.))))
-            .children(
-                Route::ALL
-                    .into_iter()
-                    .filter(|r| *r != Route::Settings)
-                    .map(|r| {
-                        let tab = self.tab(r, compact, theme, cx);
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_shrink_0()
-                            .when(r == Route::Networks, |el| {
-                                if compact || !tall {
-                                    el.child(
-                                        div().h(px(1.)).mx(px(8.)).my(px(10.)).bg(theme.border),
-                                    )
-                                } else {
-                                    el.child(group("Tools").mt(px(18.)))
-                                }
-                            })
-                            .child(tab)
-                    }),
-            )
-            .child(div().flex_1())
-            .when(!compact && tall, |el| {
-                el.child(
-                    self.downloads
-                        .read(cx)
-                        .sidebar_activity(theme, &self.sidebar_activity_focus),
-                )
-            })
-            .child(div().h(px(1.)).mx(px(8.)).mb(px(10.)).bg(theme.border))
+            .child(brand)
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .px(px(if compact { 9. } else { 12. }))
+                    .pt(px(if compact || !tall { 12. } else { 16. }))
+                    .pb(px(15.))
                     .gap(px(3.))
-                    .when(compact, |el| el.flex_col())
+                    .when(!compact && tall, |el| el.child(group("Files")))
+                    .children(
+                        Route::ALL
+                            .into_iter()
+                            .filter(|r| *r != Route::Settings)
+                            .map(|r| {
+                                let tab = self.tab(r, compact, theme, cx);
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_shrink_0()
+                                    .when(r == Route::Networks, |el| {
+                                        if compact || !tall {
+                                            el.child(
+                                                div()
+                                                    .h(px(1.))
+                                                    .mx(px(8.))
+                                                    .my(px(10.))
+                                                    .bg(theme.border),
+                                            )
+                                        } else {
+                                            el.child(group("Tools").mt(px(18.)))
+                                        }
+                                    })
+                                    .child(tab)
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .when(!compact && tall, |el| {
+                        el.child(
+                            self.downloads
+                                .read(cx)
+                                .sidebar_activity(theme, &self.sidebar_activity_focus),
+                        )
+                    })
+                    .child(div().h(px(1.)).mx(px(8.)).mb(px(10.)).bg(theme.border))
                     .child(
                         div()
-                            .min_w_0()
-                            .when(!compact, |el| el.flex_1())
-                            .when(compact, |el| el.w_full())
-                            .child(self.tab(Route::Settings, compact, theme, cx)),
-                    )
-                    .when(can_toggle, |el| el.child(sidebar_toggle)),
+                            .flex()
+                            .items_center()
+                            .gap(px(3.))
+                            .when(compact, |el| el.flex_col())
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .when(!compact, |el| el.flex_1())
+                                    .when(compact, |el| el.w_full())
+                                    .child(self.tab(Route::Settings, compact, theme, cx)),
+                            )
+                            .when(can_toggle, |el| el.child(sidebar_toggle)),
+                    ),
             );
         navigation.with_spring(
             "sidebar-spring",
@@ -492,8 +499,7 @@ impl Shell {
                     phase.0.clamp(0.0, 1.0)
                 };
                 let width = RAIL_WIDTH + (SIDEBAR_WIDTH - RAIL_WIDTH) * expanded;
-                let padding = 9. + 3. * expanded;
-                el.w(px(width)).px(px(padding))
+                el.w(px(width))
             },
         )
     }
@@ -647,6 +653,30 @@ impl Shell {
             },
         )
     }
+}
+
+fn brand_rgb([r, g, b]: [u8; 3]) -> gpui::Hsla {
+    gpui::rgb(((r as u32) << 16) | ((g as u32) << 8) | (b as u32)).into()
+}
+
+/// Renders Siphon's flat Windows app icon (`#227AF3` tile + white mark) at
+/// native 16 DIP small-caption size.
+fn titlebar_icon() -> impl IntoElement {
+    div()
+        .debug_selector(|| "titlebar-icon".into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(TITLEBAR_ICON_SIZE))
+        .rounded(px(4.))
+        .bg(brand_rgb(crate::brand::PRIMARY))
+        .child(
+            svg()
+                .path("icons/brand.svg")
+                .size_full()
+                .text_color(brand_rgb(crate::brand::PRIMARY_FOREGROUND)),
+        )
 }
 
 /// Native Windows 11 caption buttons are 48 × 32 DIP rectangles flush to the
@@ -807,7 +837,7 @@ impl Shell {
             .justify_end()
             .flex_shrink_0()
             .w_full()
-            .h(px(35.))
+            .h(px(CAPTION_HEIGHT))
             .child(
                 div()
                     .id("titlebar-drag")
@@ -1524,11 +1554,19 @@ mod tests {
         draw(&mut cx);
         assert_eq!(cx.debug_bounds("workspace").unwrap().left(), px(RAIL_WIDTH));
         let rail_brand = cx.debug_bounds("sidebar-brand").unwrap();
+        let rail_icon = cx.debug_bounds("titlebar-icon").unwrap();
         let rail_toggle = cx.debug_bounds("toggle-sidebar").unwrap();
         let rail_settings = cx.debug_bounds(Route::Settings.label()).unwrap();
-        assert_eq!(rail_brand.size.height, px(91.));
+        assert_eq!(rail_brand.size.height, px(CAPTION_HEIGHT));
         assert_eq!(rail_brand.top(), px(0.));
+        assert_eq!(rail_brand.left(), px(0.));
         assert!(rail_brand.right() <= px(RAIL_WIDTH));
+        assert_eq!(
+            rail_icon.size,
+            gpui::size(px(TITLEBAR_ICON_SIZE), px(TITLEBAR_ICON_SIZE))
+        );
+        assert!(rail_brand.contains(&rail_icon.center()));
+        assert!(cx.debug_bounds("titlebar-title").is_none());
         assert_eq!(rail_toggle.bottom(), px(745.));
         assert_eq!(rail_toggle.size.width, rail_settings.size.width);
         assert_eq!(rail_toggle.size.height, rail_settings.size.height);
@@ -1582,9 +1620,16 @@ mod tests {
                 })
             );
             let brand = cx.debug_bounds("sidebar-brand").unwrap();
-            assert_eq!(brand.size.height, px(43.));
-            assert_eq!(brand.top(), px(10.));
+            let icon = cx.debug_bounds("titlebar-icon").unwrap();
+            assert_eq!(brand.size.height, px(CAPTION_HEIGHT));
+            assert_eq!(brand.top(), px(0.));
+            assert_eq!(brand.left(), px(0.));
             assert!(brand.right() <= workspace.left());
+            assert_eq!(
+                icon.size,
+                gpui::size(px(TITLEBAR_ICON_SIZE), px(TITLEBAR_ICON_SIZE))
+            );
+            assert!(brand.contains(&icon.center()));
             assert!(bounds[0].top() > brand.bottom());
             assert!(brand.top() < settings_rect.top());
             let toggle = cx.debug_bounds("toggle-sidebar");
@@ -1598,6 +1643,13 @@ mod tests {
                 assert!(toggle.bottom() <= workspace.bottom() - px(12.));
             }
             let rail = width < SIDEBAR_BREAKPOINT;
+            let title = cx.debug_bounds("titlebar-title");
+            assert_eq!(title.is_some(), !rail);
+            if let Some(title) = title {
+                assert!(brand.contains(&title.center()));
+                assert!(title.left() > icon.right());
+                assert_eq!(icon.left(), px(12.));
+            }
             for rect in bounds {
                 assert_eq!(
                     rect.size.height,
@@ -1608,9 +1660,11 @@ mod tests {
             }
             let caption = cx.debug_bounds("caption").unwrap();
             assert_eq!(caption.top(), workspace.top());
+            assert_eq!(caption.top(), brand.top());
+            assert_eq!(caption.bottom(), brand.bottom());
             assert_eq!(caption.left(), workspace.left());
             assert_eq!(caption.right(), workspace.right());
-            assert_eq!(caption.size.height, px(35.));
+            assert_eq!(caption.size.height, px(CAPTION_HEIGHT));
             for selector in ["titlebar-drag", "Minimize", "Maximize", "Close"] {
                 let control = cx.debug_bounds(selector).unwrap();
                 assert!(caption.contains(&control.center()), "{selector} at {width}");
@@ -1660,9 +1714,11 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1180.), px(760.)));
         draw(&mut cx);
         let brand = cx.debug_bounds("sidebar-brand").unwrap();
+        let caption = cx.debug_bounds("caption").unwrap();
         let first = cx.debug_bounds(Route::Downloads.label()).unwrap();
-        assert_eq!(brand.size.height, px(91.));
+        assert_eq!(brand.size.height, px(CAPTION_HEIGHT));
         assert_eq!(brand.top(), px(0.));
+        assert_eq!(brand.bottom(), caption.bottom());
         assert!(first.top() > brand.bottom());
         assert_eq!(
             cx.debug_bounds("workspace").unwrap().left(),

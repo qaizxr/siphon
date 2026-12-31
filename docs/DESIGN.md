@@ -1,16 +1,16 @@
 # Siphon desktop interface
 
-Siphon is a Rust application drawn by GPUI. It draws its own 35 px caption strip over a frameless window. Minimize, maximize or restore, and close sit flush to the top-right corner at 48 px wide, using Segoe Fluent Icons (with Segoe MDL2 Assets fallback and bundled SVG outlines elsewhere), Windows 11 hover colors and native hit-testing for dragging, snap layouts and window commands. Windows keeps the resize frame. The app bundles Inter in four weights. The **Dark mode** switch in **Settings → General** switches the interface and caption between light and dark. Siphon saves the appearance and download view independently.
+Siphon is a Rust application drawn by GPUI. It draws its own 35 px caption strip over a frameless window. Minimize, maximize or restore, and close sit flush to the top-right corner at 48 px wide, using Segoe Fluent Icons (with Segoe MDL2 Assets fallback and bundled SVG outlines elsewhere), Windows 11 hover colors and native hit-testing for dragging, snap layouts and window commands. Windows keeps the resize frame. The app bundles IBM Plex Sans in four weights. The **Dark mode** switch in **Settings → General** switches the interface and caption between light and dark. Siphon remembers the appearance setting.
 
 The running application is the reference for the desktop layout.
 
 ## Layout
 
 - [Shell](../src/shell.rs) owns navigation and window shortcuts. The selected route has a tinted background and an accent icon. Tooltips identify routes and shortcuts in either mode.
-- The sidebar is 226 px wide. Its header places the 34 px glossy Siphon mark and 21 px semibold name at the top, and **Ctrl+B** animates between the sidebar and a 78 px icon rail. The collapsed rail centers the mark at the top, while the footer pairs **Settings** with the rounded collapse button or stacks the full-width expand button beneath it in the rail. Windows narrower than 1060 px always use the rail and hide the toggle. Use `workspace_width(window, cx)` for available page width.
+- The sidebar is 226 px wide. Its top 35 px forms the left half of the split Windows-style title bar with the flat 16 px `#227AF3` Siphon app icon and 12 px app name in the top-left corner, aligned with the 35 px right caption strip over the workspace. **Ctrl+B** animates between the sidebar and a 78 px icon rail. The collapsed rail centers the 16 px mark at the top, while the footer pairs **Settings** with the rounded collapse button or stacks the full-width expand button beneath it in the rail. Windows narrower than 1060 px always use the rail and hide the toggle. Use `workspace_width(window, cx)` for available page width.
 - The initial window is 1180 × 760. The minimum is 760 × 520. At heights of 690 px and above, the expanded sidebar shows live download activity. Short windows give priority to actions and file rows.
-- **List** is the default Downloads view. Each file has artwork, a status and actions. Open **New download** or press **Ctrl+L** to enter a link or choose a torrent. An empty queue shows the editor directly.
-- **Table** uses the icon rail, an inline link editor and compact sortable columns. Optional columns disappear as space narrows. The view switch keeps the search, status filter, selection and link draft.
+- **Downloads** uses a single list view. Each file has Fluent Color artwork, a status and square outlined row actions matching the Download history button. Open **New download** or press **Ctrl+L** to enter a link or choose a torrent. An empty queue shows the editor directly.
+- **Share** keeps the file drop/list card on the left and a dedicated QR code card beside it on the right (stacking on narrow windows), so adding files keeps them in place inside the left card while the QR code remains visible next to them.
 - Empty views describe one next step. Use [layered icons](../src/ui/art.rs) at the size of desktop illustrations. Keep the surrounding space available for dragging files.
 - Settings sections keep independent scroll positions. Changes remain in a draft until the user saves or discards them.
 
@@ -36,7 +36,7 @@ The [row commands](../src/downloads_page/rows/actions.rs) serve the selection ba
 
 ## Surfaces and controls
 
-[Theme tokens](../src/theme.rs) also configure the GPUI component theme, including menus, fields, selections, charts and focus rings. [Windows icon colors](../src/brand.rs) are shared with the resource generator in [build.rs](../build.rs), which also embeds the version resource and app identity (`com.hammerscale.siphon`, `Siphon`) used by Explorer, Task Manager and Windows notifications. The sidebar and README icons use the glossy Siphon gradient tile and white mark, while the native multi-size `.ico` uses the flat `#227AF3` Windows tile and white mark.
+[Theme tokens](../src/theme.rs) also configure the GPUI component theme, including menus, fields, selections, charts and focus rings. [Windows icon colors](../src/brand.rs) are shared by the title bar's flat 16 px mark and the resource generator in [build.rs](../build.rs), which also embeds the version resource and app identity (`com.hammerscale.siphon`, `Siphon`) used by Explorer, Task Manager and Windows notifications. Both the in-app title bar icon and the native multi-size `.ico` use the flat `#227AF3` Windows tile and white mark, while the README icon uses the glossy Siphon gradient tile.
 
 | Token | Light | Dark | Use |
 | --- | --- | --- | --- |
@@ -54,15 +54,14 @@ Use [shared controls](../src/ui.rs) for consistent focus, text alignment and spa
 
 | Element | Geometry |
 | --- | --- |
-| Sidebar header | 91 px high at full height (43 px in short windows), 34 px glossy app icon with a 10 px gap and 21 px semibold name |
+| Sidebar header | 35 px high at all heights (matching the right caption strip), 16 px flat `#227AF3` app icon with an 8 px gap and 12 px name in the top-left |
 | Sidebar footer | Settings tab with the collapse button beside it, or centered beneath it in the icon rail |
 | Sidebar toggle | 41 px rounded square (10 px radius) beside Settings, or full-width at 46 px high in the icon rail, with a 20 px icon |
 | Sidebar tab | 41 px high; 46 px in the icon rail |
 | Caption button | 48 px wide in the 35 px caption strip |
-| List row | 98 px high, 71 px when complete |
-| Table row | 45 px high plus separator |
+| List row | 98 px high, 71 px when complete; 35 px rounded-square outlined row actions |
 | Button or input | 36 px high, 10 px corner radius |
-| Segment strip | 35 px high, 3 px inset around 29 px cells, 1 px gaps |
+| Segment strip | 35 px high, 1 px `control_border` outline with 2 px inset around 29 px outlined cells, 1 px gaps |
 | Switch | 36 × 21 px track, 17 px thumb, 2 px inset |
 | Group or card | 16 px corner radius |
 | Dialog | 19 px corner radius |

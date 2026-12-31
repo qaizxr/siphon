@@ -23,7 +23,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use siphon_core::adapters::{self, Adapter};
 use siphon_core::downloads::{DownloadItem, DownloadManager, DownloadStatus, MediaOptions};
 use siphon_core::platform;
-use siphon_core::prefs::{self, DownloadView, HistoryRecord};
+use siphon_core::prefs::{self, HistoryRecord};
 use siphon_core::torrents::{
     TorrentFileProgress, TorrentItem, TorrentManager, TorrentPreview, TorrentState,
 };
@@ -31,7 +31,7 @@ use siphon_core::torrents::{
 use crate::theme::{Palette, palette};
 use crate::ui::{
     action_button, choice_button, empty_state, error_line, format_bytes, format_speed, muted,
-    plain_action_button, run_async, run_async_in, section_heading, segment_strip, subscribe_events,
+    run_async, run_async_in, section_heading, segment_strip, subscribe_events,
     window_action_button,
 };
 
@@ -284,7 +284,6 @@ pub struct DownloadsPage {
     link_error: Option<&'static str>,
     search: Entity<InputState>,
     filter: StatusFilter,
-    view: DownloadView,
     composer_open: bool,
     link_input: Entity<InputState>,
     link_target: Option<LinkTarget>,
@@ -543,7 +542,6 @@ impl DownloadsPage {
             link_error: None,
             search,
             filter: StatusFilter::All,
-            view: initial_prefs.download_view,
             composer_open: false,
             link_input,
             link_target: None,
@@ -560,7 +558,7 @@ impl DownloadsPage {
             torrents_refreshing: false,
             speed_samples: VecDeque::new(),
             peak_download_bps: 0,
-            expand_graph: initial_prefs.download_view == DownloadView::Table,
+            expand_graph: false,
             was_active: false,
             clipboard_hint: None,
             ignored_clipboard: None,
@@ -687,10 +685,6 @@ impl DownloadsPage {
         {
             self.completion_banner = Some(format!("Download complete: {name}").into());
         }
-    }
-
-    pub fn is_table(&self) -> bool {
-        self.view == DownloadView::Table
     }
 
     pub fn sidebar_activity(
@@ -1139,7 +1133,7 @@ impl DownloadsPage {
 
     pub fn focus_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_add() {
-            self.composer_open = !self.is_table() && !self.queue_is_empty();
+            self.composer_open = !self.queue_is_empty();
             self.input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         }
@@ -1244,14 +1238,7 @@ impl DownloadsPage {
         cx.notify();
     }
 
-    fn queue_tools(
-        &self,
-        width: f32,
-        compact: bool,
-        theme: &Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let show_counts = !(self.is_table() && compact && width < 900.);
+    fn queue_tools(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let filters = segment_strip(theme)
             .id("downloads-filters")
             .debug_selector(|| "downloads-filters".into())
@@ -1278,12 +1265,11 @@ impl DownloadsPage {
                 .aria_label(format!("{label}, {count}"))
                 .aria_selected(selected)
                 .tab_index(0)
-                .when(show_counts, |el| {
-                    el.child(
-                        crate::ui::label(self.filter_count(filter).to_string())
-                            .text_color(theme.muted_foreground),
-                    )
-                });
+                .child(crate::ui::label(count.to_string()).text_color(if selected {
+                    theme.foreground.opacity(0.82)
+                } else {
+                    theme.muted_foreground
+                }));
                 crate::ui::animated_segment(
                     button,
                     ("queue-filter", filter as usize),
@@ -1297,9 +1283,9 @@ impl DownloadsPage {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(7.))
+            .gap(px(8.))
             .child(filters)
-            .when(!(self.is_table() && compact), |el| el.child(div().flex_1()))
+            .child(div().flex_1())
             .when(active || paused, |el| {
                 el.child(
                     div()
@@ -1307,9 +1293,10 @@ impl DownloadsPage {
                         .flex_shrink_0()
                         .items_center()
                         .child(if active {
-                            plain_action_button(
+                            action_button(
                                 "pause-all",
                                 crate::ui::icon_label("icons/pause.svg", "Pause all"),
+                                false,
                                 theme,
                                 cx,
                                 Self::pause_all,
@@ -1318,9 +1305,10 @@ impl DownloadsPage {
                             .debug_selector(|| "pause-all".into())
                             .into_any_element()
                         } else {
-                            plain_action_button(
+                            action_button(
                                 "resume-all",
                                 crate::ui::icon_label("icons/resume.svg", "Resume all"),
+                                false,
                                 theme,
                                 cx,
                                 Self::resume_all,
@@ -1331,12 +1319,7 @@ impl DownloadsPage {
                         }),
                 )
             })
-            .child(div().w(px(1.)).h(px(17.)).flex_shrink_0().bg(theme.border))
-            .child(self.view_switch(theme, cx))
-            .child(self.sort_menu(cx))
-            .when(self.is_table() && compact, |el| {
-                el.child(self.search_field(theme))
-            })
+            .child(self.sort_menu(theme, cx))
     }
 }
 
@@ -1358,7 +1341,7 @@ impl Render for DownloadsPage {
         let workspace = f32::from(crate::shell::workspace_width(window, cx));
         let inset = f32::from(crate::ui::page_inset(window, cx));
         let queue_width = workspace - 2. * inset;
-        let inline = self.is_table() || empty;
+        let inline = empty;
         let show_panel = self.composer_open && !inline && self.can_add();
         let modal_open = history_open || !matches!(self.dialog, AddDialog::Closed);
         let short_toolbar = compact && inline;
@@ -1379,9 +1362,7 @@ impl Render for DownloadsPage {
             .when_some(self.link_error.filter(|_| inline), |el, error| {
                 el.child(error_line(error.into(), theme))
             })
-            .when(!empty, |el| {
-                el.child(self.queue_tools(queue_width, compact, theme, cx))
-            })
+            .when(!empty, |el| el.child(self.queue_tools(theme, cx)))
             .on_drop(cx.listener(|page, paths: &ExternalPaths, window, cx| {
                 let torrents: Vec<String> = paths
                     .paths()
@@ -1831,7 +1812,6 @@ mod tests {
         cx.simulate_resize(size(px(692.), px(480.)));
         page.update_in(&mut cx, |page, window, cx| {
             page.items.clear();
-            page.view = DownloadView::List;
             page.items.push(DownloadItem {
                 id: "live-test".into(),
                 url: "https://example.com/archive.zip".into(),
@@ -1878,23 +1858,26 @@ mod tests {
         cx.simulate_keystrokes("escape");
         draw(&mut cx);
         assert!(cx.debug_bounds("new-download-dialog").is_none());
-        for (button, table) in [("table-view", true), ("list-view", false)] {
-            let toggle = cx.debug_bounds(button).unwrap();
-            cx.simulate_click(toggle.center(), Default::default());
-            draw(&mut cx);
-            assert_eq!(cx.debug_bounds("queue-File name").is_some(), table);
-            assert_eq!(cx.debug_bounds("link-composer").is_some(), table);
-            page.read_with(&cx, |page, cx| {
-                assert!(page.filter == StatusFilter::Active);
-                assert_eq!(page.selected, Some(QueueKey::Download("live-test".into())));
-                assert_eq!(page.search.read(cx).value().as_ref(), "archive");
-                assert_eq!(
-                    page.input.read(cx).value().as_ref(),
-                    "https://example.org/new"
-                );
-                assert_eq!(page.items.len(), 1);
-            });
-        }
+        assert!(cx.debug_bounds("table-view").is_none());
+        assert!(cx.debug_bounds("list-view").is_none());
+        assert!(cx.debug_bounds("queue-File name").is_none());
+        assert!(cx.debug_bounds("link-composer").is_none());
+        let history = cx.debug_bounds("toggle-history").unwrap();
+        let quick = cx.debug_bounds("quick-file-live-test").unwrap();
+        let more = cx.debug_bounds("more-file-live-test").unwrap();
+        assert_eq!(quick.size, history.size);
+        assert_eq!(more.size, history.size);
+        assert!(quick.right() < more.left());
+        page.read_with(&cx, |page, cx| {
+            assert!(page.filter == StatusFilter::Active);
+            assert_eq!(page.selected, Some(QueueKey::Download("live-test".into())));
+            assert_eq!(page.search.read(cx).value().as_ref(), "archive");
+            assert_eq!(
+                page.input.read(cx).value().as_ref(),
+                "https://example.org/new"
+            );
+            assert_eq!(page.items.len(), 1);
+        });
     }
 
     #[gpui::test]
@@ -1961,7 +1944,6 @@ mod tests {
         page.update_in(&mut cx, |page, _window, cx| {
             page.items.clear();
             page.filter = StatusFilter::All;
-            page.view = DownloadView::Table;
             page.expand_graph = true;
             page.speed_samples = VecDeque::from([
                 (2_000_000, 0),
@@ -2031,21 +2013,17 @@ mod tests {
             // Page inset and queue border.
             assert!(initial_body.size.width >= px(width - 2. * (16. + 1.)));
             assert!(initial_body.size.height >= px(80.), "{initial_body:?}");
-            assert_eq!(cx.debug_bounds("queue-Time left").is_some(), width >= 950.);
+            assert!(cx.debug_bounds("queue-File name").is_none());
+            assert!(cx.debug_bounds("table-view").is_none());
+            assert!(cx.debug_bounds("list-view").is_none());
+            let history = cx.debug_bounds("toggle-history").unwrap();
             let shortcut = cx.debug_bounds("quick-file-live-test").unwrap();
-            assert!(shortcut.right() <= initial_body.right() && shortcut.size.width >= px(28.));
-            let name = cx.debug_bounds("queue-File name").unwrap();
-            assert!(name.size.width >= px(180.));
+            let more = cx.debug_bounds("more-file-live-test").unwrap();
+            assert_eq!(shortcut.size, history.size);
+            assert_eq!(more.size, history.size);
+            assert!(shortcut.right() < more.left() && more.right() <= initial_body.right());
             let filter_track = cx.debug_bounds("downloads-filters").unwrap();
-            let search = cx.debug_bounds("queue-search-slot").unwrap();
-            assert_eq!(search.right(), px(width - 16.));
-            assert!(search.left() >= filter_track.right() + px(8.));
             assert_eq!(filter_track.size.height, px(35.));
-            let name = cx.debug_bounds("queue-File name").unwrap();
-            let next = cx
-                .debug_bounds("queue-Size")
-                .unwrap_or_else(|| cx.debug_bounds("queue-Progress").unwrap());
-            assert_eq!(name.right(), next.left());
             let first_filter = cx.debug_bounds("All").unwrap();
             let last_filter = cx.debug_bounds("Completed").unwrap();
             assert!(
@@ -2057,7 +2035,7 @@ mod tests {
                 "downloads filter track at {width}: {filter_track:?}"
             );
             for group in [
-                &["download-button", "choose-torrent", "toggle-history"][..],
+                &["queue-search-slot", "toggle-history", "new-download"][..],
                 &["All", "Active", "Paused", "Completed", "pause-all"],
                 &["open-download-folder", "sleep-when-done", "toggle-graph"],
             ] {
@@ -2183,7 +2161,6 @@ mod tests {
         let page = window.root(&mut cx).unwrap();
         cx.simulate_resize(size(px(1180.), px(760.)));
         page.update_in(&mut cx, |page, _window, cx| {
-            page.view = DownloadView::Table;
             page.expand_graph = false;
             page.items.push(DownloadItem {
                 id: "rate-shift-test".into(),
@@ -2286,46 +2263,40 @@ mod tests {
             });
             cx.notify();
         });
-        for (view, name) in [(DownloadView::List, "list"), (DownloadView::Table, "table")] {
-            page.update_in(&mut cx, |page, _window, cx| {
-                page.view = view;
-                cx.notify();
-            });
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            let selectors = [
-                "open-download-folder",
-                "downloads-network-merge",
-                "sleep-when-done",
-                "rate-Download",
-                "rate-Upload",
-                "toggle-graph",
-            ];
-            let mut previous_right: Option<gpui::Pixels> = None;
-            for selector in selectors {
-                let bounds = cx
-                    .debug_bounds(selector)
-                    .unwrap_or_else(|| panic!("missing {selector} in {name} view"));
-                assert!(
-                    bounds.left() >= px(16.) && bounds.right() <= px(666.),
-                    "{selector} escaped compact footer in {name} view: {bounds:?}"
-                );
-                assert!(
-                    bounds.top() >= px(440.) && bounds.bottom() <= px(520.),
-                    "{selector} outside footer row in {name} view: {bounds:?}"
-                );
-                if let Some(right) = previous_right {
-                    assert!(
-                        bounds.left() >= right,
-                        "{selector} overlapped previous footer control in {name} view: {bounds:?}"
-                    );
-                }
-                previous_right = Some(bounds.right());
-            }
-            let folder = cx.debug_bounds("open-download-folder").unwrap();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let selectors = [
+            "open-download-folder",
+            "downloads-network-merge",
+            "sleep-when-done",
+            "rate-Download",
+            "rate-Upload",
+            "toggle-graph",
+        ];
+        let mut previous_right: Option<gpui::Pixels> = None;
+        for selector in selectors {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"));
             assert!(
-                folder.size.width >= px(16.),
-                "folder control collapsed in {name} view: {folder:?}"
+                bounds.left() >= px(16.) && bounds.right() <= px(666.),
+                "{selector} escaped compact footer: {bounds:?}"
             );
+            assert!(
+                bounds.top() >= px(440.) && bounds.bottom() <= px(520.),
+                "{selector} outside footer row: {bounds:?}"
+            );
+            if let Some(right) = previous_right {
+                assert!(
+                    bounds.left() >= right,
+                    "{selector} overlapped previous footer control: {bounds:?}"
+                );
+            }
+            previous_right = Some(bounds.right());
         }
+        let folder = cx.debug_bounds("open-download-folder").unwrap();
+        assert!(
+            folder.size.width >= px(16.),
+            "folder control collapsed: {folder:?}"
+        );
     }
 }

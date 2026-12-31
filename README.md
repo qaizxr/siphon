@@ -62,7 +62,7 @@ Test download speed, upload speed, ping, and jitter per network adapter.
 2. In **Downloads**, press <kbd>Ctrl</kbd> + <kbd>L</kbd>, paste a file, media, or magnet link, and press <kbd>Enter</kbd>. To add a `.torrent` file, press <kbd>Ctrl</kbd> + <kbd>O</kbd> or drop it on the window.
 3. For media downloads, open **Settings → Advanced** to install or check `yt-dlp`, `FFmpeg`, and `Node.js`.
 
-Use the two icons in **Downloads** to switch between **List** and **Table**, and the **Dark mode** switch in **Settings → General** to change the appearance. Siphon remembers both choices.
+Use the **Dark mode** switch in **Settings → General** to change the appearance. Siphon remembers your choice.
 
 > [!NOTE]
 > The installer is unsigned, so Windows may display a publisher warning. You can verify the file against the [release SHA-256 checksum](https://github.com/qaizxr/siphon/releases/download/v3.0.1/Siphon-3.0.1-Setup-x64.exe.sha256):
@@ -102,4 +102,4 @@ For pull requests, describe the change, add tests where applicable, and run the 
 
 ## License
 
-Siphon is licensed under the [MIT License](LICENSE). Bundled Inter fonts are distributed under the [SIL Open Font License](assets/fonts/OFL.txt). Third-party crates and optional media tools retain their respective licenses.
+Siphon is licensed under the [MIT License](LICENSE). Bundled IBM Plex Sans fonts are distributed under the [SIL Open Font License](assets/fonts/OFL.txt). Third-party crates and optional media tools retain their respective licenses.
