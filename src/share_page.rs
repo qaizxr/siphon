@@ -222,69 +222,194 @@ impl SharePage {
         }
     }
 
-    fn drop_hero(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn files_card(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.status.files.is_empty() {
+            return div()
+                .id("share-drop")
+                .debug_selector(|| "share-dropzone".into())
+                .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(palette().control_selected))
+                .on_drop(cx.listener(Self::drop_files))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(304.))
+                .items_center()
+                .justify_center()
+                .gap(px(10.))
+                .p(px(24.))
+                .rounded(px(18.))
+                .border_1()
+                .border_dashed()
+                .border_color(theme.accent_text.opacity(0.35))
+                .bg(gpui::linear_gradient(
+                    155.,
+                    gpui::linear_color_stop(theme.sidebar, 0.),
+                    gpui::linear_color_stop(theme.muted, 1.),
+                ))
+                .child(share_pile())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(px(18.))
+                                .line_height(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child("Share files in a browser"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(380.))
+                                .text_center()
+                                .text_size(px(13.))
+                                .line_height(px(18.))
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    "Add files or drop them here to share with devices on your network.",
+                                ),
+                        )
+                        .child(
+                            div().mt(px(6.)).child(
+                                action_button(
+                                    "share-dropzone-add",
+                                    icon_label("visuals/plus.svg", "Add files"),
+                                    true,
+                                    theme,
+                                    cx,
+                                    Self::add_files,
+                                )
+                                .debug_selector(|| "choose-files".into()),
+                            ),
+                        ),
+                );
+        }
+
+        let files = &self.status.files;
+        let total_size: u64 = files.iter().map(|f| f.size).sum();
         div()
-            .id("share-drop")
-            .debug_selector(|| "share-dropzone".into())
+            .id("share-files")
+            .debug_selector(|| "share-files".into())
             .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(palette().control_selected))
             .on_drop(cx.listener(Self::drop_files))
             .flex()
             .flex_col()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .gap(px(10.))
-            .h(px(304.))
+            .flex_1()
             .min_w(px(0.))
-            .px(px(24.))
+            .min_h(px(304.))
             .rounded(px(18.))
+            .bg(theme.card)
             .border_1()
-            .border_dashed()
-            .border_color(theme.accent_text.opacity(0.35))
-            .bg(gpui::linear_gradient(
-                155.,
-                gpui::linear_color_stop(theme.sidebar, 0.),
-                gpui::linear_color_stop(theme.muted, 1.),
-            ))
-            .child(share_pile())
+            .border_color(theme.control_border)
+            .p(px(20.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(10.))
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(section_heading(
+                        "Shared files",
+                        Some(format!("{} · {}", files.len(), format_bytes(total_size))),
+                        theme,
+                    ))
                     .child(
                         div()
-                            .text_size(px(18.))
-                            .line_height(px(24.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child("Share files in a browser"),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(420.))
-                            .text_center()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .text_color(theme.muted_foreground)
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .when(!self.confirm_clear_files, |el| {
+                                el.child(
+                                    ghost_danger_button(
+                                        "share-clear-files",
+                                        icon_label("icons/delete.svg", "Clear all"),
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.confirm_clear_files = true;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "share-clear-files".into()),
+                                )
+                            })
+                            .when(self.confirm_clear_files, |el| {
+                                el.child(
+                                    action_button(
+                                        "cancel-clear-share-files",
+                                        "Cancel",
+                                        false,
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.confirm_clear_files = false;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "cancel-clear-share-files".into()),
+                                )
+                                .child(
+                                    destructive_button(
+                                        "confirm-clear-share-files",
+                                        icon_label("icons/delete.svg", "Clear all files"),
+                                        theme,
+                                        cx,
+                                        |page, cx| {
+                                            page.status = page.state.clear_files();
+                                            page.confirm_clear_files = false;
+                                            cx.notify();
+                                        },
+                                    )
+                                    .debug_selector(|| "confirm-clear-share-files".into()),
+                                )
+                            })
                             .child(
-                                "Add files to create a link and QR code for devices on your network.",
+                                action_button(
+                                    "share-add-files",
+                                    icon_label("visuals/plus.svg", "Add files"),
+                                    true,
+                                    theme,
+                                    cx,
+                                    Self::add_files,
+                                )
+                                .debug_selector(|| "share-add-files".into()),
                             ),
-                    )
-                    .child(
-                        div().mt(px(6.)).child(
-                            action_button(
-                                "share-dropzone-add",
-                                icon_label("visuals/plus.svg", "Add files"),
-                                true,
-                                theme,
-                                cx,
-                                Self::add_files,
-                            )
-                            .debug_selector(|| "choose-files".into()),
-                        ),
                     ),
+            )
+            .children(files.iter().map(|file| {
+                let id = file.id.clone();
+                let debug_id = format!("remove-{id}");
+                file_row(&file.name, file.size, theme).child(
+                    ghost_danger_button(
+                        SharedString::from(format!("remove-{id}")),
+                        icon_label("icons/delete.svg", "Remove"),
+                        theme,
+                        cx,
+                        move |page, cx| {
+                            page.status = page.state.remove_file(&id);
+                            if page.status.files.is_empty() {
+                                page.confirm_clear_files = false;
+                            }
+                            cx.notify();
+                        },
+                    )
+                    .debug_selector(move || debug_id),
+                )
+            }))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .pt(px(6.))
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .child("Drop more files here to share them."),
             )
     }
 
@@ -448,13 +573,16 @@ impl SharePage {
             )
     }
 
-    fn hero_card(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn qr_card(
+        &self,
+        side_by_side: bool,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let running = self.status.running && !self.status.urls.is_empty();
         let active_idx = self.active_url_index();
-        let entry = &self.status.urls[active_idx];
-        let url = entry.url.clone();
-        let copy_url = url.clone();
-        let open_url = url.clone();
-        let copied = self.copied.as_deref() == Some(url.as_str());
+        let entry = running.then(|| &self.status.urls[active_idx]);
+        let local_only = entry.is_some_and(|e| e.ip == "127.0.0.1");
         let multiple_urls = self.status.urls.len() > 1;
         let downloads = self.status.download_count;
         let uploads = self.status.upload_count;
@@ -463,127 +591,155 @@ impl SharePage {
         card(theme)
             .debug_selector(|| "share-hero".into())
             .flex_shrink_0()
-            .flex_row()
-            .flex_wrap()
+            .when(side_by_side, |el| el.w(px(300.)))
+            .when(!side_by_side, |el| el.w_full())
+            .min_h(px(304.))
             .items_center()
-            .gap(px(16.))
-            .when_some(self.qr_cache.as_ref(), |el, cached| {
-                el.child(
-                    div()
-                        .flex_shrink_0()
-                        .rounded(px(crate::ui::CONTROL_RADIUS))
-                        .overflow_hidden()
-                        .bg(gpui::white())
-                        .debug_selector(|| "share-qr".into())
-                        .child(qr_code(cached.width, cached.colors.clone())),
-                )
-            })
-            .child(
+            .justify_center()
+            .gap(px(12.))
+            .child(if let Some(cached) = self.qr_cache.as_ref() {
+                div()
+                    .flex_shrink_0()
+                    .rounded(px(crate::ui::CONTROL_RADIUS))
+                    .overflow_hidden()
+                    .bg(gpui::white())
+                    .debug_selector(|| "share-qr".into())
+                    .child(qr_code(cached.width, cached.colors.clone()))
+                    .into_any_element()
+            } else {
                 div()
                     .flex()
-                    .flex_1()
-                    .min_w(px(220.))
                     .flex_col()
-                    .gap(px(12.))
-                    .when(multiple_urls, |el| {
-                        el.child(
-                            div().flex().child(
-                                segment_strip(theme)
-                                    .id("share-adapters")
-                                    .debug_selector(|| "share-adapters".into())
-                                    .role(gpui::Role::RadioGroup)
-                                    .aria_label("Network adapter")
-                                    .max_w_full()
-                                    .children(self.status.urls.iter().enumerate().map(
-                                        |(i, item)| {
-                                            let selected = i == active_idx;
-                                            let icon_color = if selected {
-                                                theme.accent_text
-                                            } else {
-                                                theme.muted_foreground
-                                            };
-                                            let tip = format!(
-                                                "Share link via {} ({})",
-                                                item.adapter, item.ip
-                                            );
-                                            segment(
-                                                SharedString::from(format!("share-adapter-{i}")),
-                                                selected,
-                                                theme,
-                                            )
-                                            .debug_selector(move || format!("share-adapter-{i}"))
-                                            .aria_label(tip.clone())
-                                            .tooltip(move |window, cx| {
-                                                gpui_component::tooltip::Tooltip::new(tip.clone())
-                                                    .build(window, cx)
-                                            })
-                                            .on_click(cx.listener(move |page, _, _, cx| {
-                                                page.selected_url = i;
-                                                cx.notify();
-                                            }))
-                                            .child(icon(adapter_icon(&item.kind), 14., icon_color))
-                                            .child(
-                                                div()
-                                                    .max_w(px(180.))
-                                                    .truncate()
-                                                    .child(label(item.adapter.clone())),
-                                            )
-                                        },
-                                    )),
-                            ),
-                        )
-                    })
-                    .when(!multiple_urls, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .min_w_0()
-                                .gap(px(6.))
-                                .text_size(px(12.))
-                                .text_color(theme.muted_foreground)
-                                .child(icon(adapter_icon(&entry.kind), 14., theme.muted_foreground))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(entry.adapter.clone()),
-                                ),
-                        )
-                    })
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .size(px(148.))
+                    .p(px(14.))
+                    .rounded(px(crate::ui::CONTROL_RADIUS))
+                    .bg(theme.muted)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(icon(
+                        if local_only {
+                            "icons/wifi.svg"
+                        } else {
+                            "visuals/share.svg"
+                        },
+                        28.,
+                        theme.muted_foreground,
+                    ))
                     .child(
                         div()
-                            .debug_selector(|| "share-url".into())
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .min_w_0()
-                            .h(px(28.))
-                            .rounded(px(crate::ui::CONTROL_RADIUS))
-                            .border_1()
-                            .border_color(theme.control_border)
-                            .bg(theme.control_border.opacity(0.3))
-                            .px(px(10.))
-                            .child(icon("icons/link.svg", 14., theme.accent_text))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.foreground)
-                                    .child(url),
-                            ),
+                            .text_center()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(theme.muted_foreground)
+                            .child(if local_only {
+                                "Join a network to scan QR"
+                            } else {
+                                "Start sharing to show QR"
+                            }),
                     )
-                    .child(
+                    .into_any_element()
+            })
+            .when_some(entry, |el, entry| {
+                let url = entry.url.clone();
+                let copy_url = url.clone();
+                let open_url = url.clone();
+                let copied = self.copied.as_deref() == Some(url.as_str());
+                el.when(multiple_urls, |el| {
+                    el.child(
+                        div().flex().max_w_full().child(
+                            segment_strip(theme)
+                                .id("share-adapters")
+                                .debug_selector(|| "share-adapters".into())
+                                .role(gpui::Role::RadioGroup)
+                                .aria_label("Network adapter")
+                                .max_w_full()
+                                .children(self.status.urls.iter().enumerate().map(|(i, item)| {
+                                    let selected = i == active_idx;
+                                    let icon_color = if selected {
+                                        theme.accent_text
+                                    } else {
+                                        theme.muted_foreground
+                                    };
+                                    let tip =
+                                        format!("Share link via {} ({})", item.adapter, item.ip);
+                                    segment(
+                                        SharedString::from(format!("share-adapter-{i}")),
+                                        selected,
+                                        theme,
+                                    )
+                                    .debug_selector(move || format!("share-adapter-{i}"))
+                                    .aria_label(tip.clone())
+                                    .tooltip(move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    })
+                                    .px(px(10.))
+                                    .on_click(cx.listener(move |page, _, _, cx| {
+                                        page.selected_url = i;
+                                        cx.notify();
+                                    }))
+                                    .child(icon(adapter_icon(&item.kind), 14., icon_color))
+                                    .child(
+                                        div()
+                                            .max_w(px(110.))
+                                            .truncate()
+                                            .child(label(item.adapter.clone())),
+                                    )
+                                })),
+                        ),
+                    )
+                })
+                .when(!multiple_urls, |el| {
+                    el.child(
                         div()
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .gap(px(8.))
-                            .child(if copied {
+                            .justify_center()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(icon(adapter_icon(&entry.kind), 14., theme.muted_foreground))
+                            .child(div().truncate().child(entry.adapter.clone())),
+                    )
+                })
+                .child(
+                    div()
+                        .debug_selector(|| "share-url".into())
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .w_full()
+                        .min_w_0()
+                        .h(px(30.))
+                        .rounded(px(crate::ui::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.control_border)
+                        .bg(theme.muted)
+                        .px(px(10.))
+                        .child(icon("icons/link.svg", 14., theme.accent_text))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child(url),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .gap(px(8.))
+                        .child(
+                            if copied {
                                 start_button(
                                     "copy-url-active",
                                     icon_label("icons/check.svg", "Copied"),
@@ -597,8 +753,6 @@ impl SharePage {
                                         cx.notify();
                                     },
                                 )
-                                .min_w(px(108.))
-                                .debug_selector(|| "copy-url-0".into())
                             } else {
                                 action_button(
                                     "copy-url-active",
@@ -614,192 +768,91 @@ impl SharePage {
                                         cx.notify();
                                     },
                                 )
-                                .min_w(px(108.))
-                                .debug_selector(|| "copy-url-0".into())
-                            })
-                            .child(
-                                action_button(
-                                    "open-url-active",
-                                    "Open",
-                                    false,
-                                    theme,
-                                    cx,
-                                    move |page, cx| {
-                                        cx.open_url(&open_url);
-                                        page.error = None;
-                                        cx.notify();
-                                    },
-                                )
-                                .tooltip(|window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(
-                                        "Open share page in your browser",
-                                    )
-                                    .build(window, cx)
-                                })
-                                .debug_selector(|| "open-url".into()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(12.))
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .child(icon("icons/down.svg", 13., theme.muted_foreground))
-                                    .child(format!(
-                                        "{downloads} {}",
-                                        if downloads == 1 {
-                                            "download"
-                                        } else {
-                                            "downloads"
-                                        }
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .child(icon("icons/up.svg", 13., theme.muted_foreground))
-                                    .child(format!(
-                                        "{uploads} {}",
-                                        if uploads == 1 { "upload" } else { "uploads" }
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .child(icon("icons/file.svg", 13., theme.muted_foreground))
-                                    .child(format!(
-                                        "{shared_count} {}",
-                                        if shared_count == 1 { "file" } else { "files" }
-                                    )),
-                            ),
-                    ),
-            )
-    }
-
-    fn files_section(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let files = &self.status.files;
-        let total_size: u64 = files.iter().map(|f| f.size).sum();
-        div()
-            .id("share-files")
-            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(palette().control_selected))
-            .on_drop(cx.listener(Self::drop_files))
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .min_w_0()
-            .rounded(px(crate::ui::GROUP_RADIUS))
-            .bg(theme.card)
-            .border_1()
-            .border_color(theme.border)
-            .p(px(16.))
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(section_heading(
-                        "Shared files",
-                        Some(format!("{} · {}", files.len(), format_bytes(total_size))),
-                        theme,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .when(!self.confirm_clear_files, |el| {
-                                el.child(
-                                    ghost_danger_button(
-                                        "share-clear-files",
-                                        icon_label("icons/delete.svg", "Clear all"),
-                                        theme,
-                                        cx,
-                                        |page, cx| {
-                                            page.confirm_clear_files = true;
-                                            cx.notify();
-                                        },
-                                    )
-                                    .debug_selector(|| "share-clear-files".into()),
-                                )
-                            })
-                            .when(self.confirm_clear_files, |el| {
-                                el.child(
-                                    action_button(
-                                        "cancel-clear-share-files",
-                                        "Cancel",
-                                        false,
-                                        theme,
-                                        cx,
-                                        |page, cx| {
-                                            page.confirm_clear_files = false;
-                                            cx.notify();
-                                        },
-                                    )
-                                    .debug_selector(|| "cancel-clear-share-files".into()),
-                                )
-                                .child(
-                                    destructive_button(
-                                        "confirm-clear-share-files",
-                                        icon_label("icons/delete.svg", "Clear all files"),
-                                        theme,
-                                        cx,
-                                        |page, cx| {
-                                            page.status = page.state.clear_files();
-                                            page.confirm_clear_files = false;
-                                            cx.notify();
-                                        },
-                                    )
-                                    .debug_selector(|| "confirm-clear-share-files".into()),
-                                )
-                            })
-                            .child(
-                                action_button(
-                                    "share-add-files",
-                                    icon_label("icons/file.svg", "Add files"),
-                                    true,
-                                    theme,
-                                    cx,
-                                    Self::add_files,
-                                )
-                                .debug_selector(|| "share-add-files".into()),
-                            ),
-                    ),
-            )
-            .children(files.iter().map(|file| {
-                let id = file.id.clone();
-                let debug_id = format!("remove-{id}");
-                file_row(&file.name, file.size, theme).child(
-                    ghost_danger_button(
-                        SharedString::from(format!("remove-{id}")),
-                        icon_label("icons/delete.svg", "Remove"),
-                        theme,
-                        cx,
-                        move |page, cx| {
-                            page.status = page.state.remove_file(&id);
-                            if page.status.files.is_empty() {
-                                page.confirm_clear_files = false;
                             }
-                            cx.notify();
-                        },
-                    )
-                    .debug_selector(move || debug_id),
+                            .flex_1()
+                            .debug_selector(|| "copy-url-0".into()),
+                        )
+                        .child(
+                            action_button(
+                                "open-url-active",
+                                "Open",
+                                false,
+                                theme,
+                                cx,
+                                move |page, cx| {
+                                    cx.open_url(&open_url);
+                                    page.error = None;
+                                    cx.notify();
+                                },
+                            )
+                            .flex_1()
+                            .tooltip(|window, cx| {
+                                gpui_component::tooltip::Tooltip::new(
+                                    "Open share page in your browser",
+                                )
+                                .build(window, cx)
+                            })
+                            .debug_selector(|| "open-url".into()),
+                        ),
                 )
-            }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(icon("icons/down.svg", 13., theme.muted_foreground))
+                                .child(format!(
+                                    "{downloads} {}",
+                                    if downloads == 1 {
+                                        "download"
+                                    } else {
+                                        "downloads"
+                                    }
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(icon("icons/up.svg", 13., theme.muted_foreground))
+                                .child(format!(
+                                    "{uploads} {}",
+                                    if uploads == 1 { "upload" } else { "uploads" }
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(icon("icons/file.svg", 13., theme.muted_foreground))
+                                .child(format!(
+                                    "{shared_count} {}",
+                                    if shared_count == 1 { "file" } else { "files" }
+                                )),
+                        ),
+                )
+            })
+            .when(entry.is_none(), |el| {
+                el.child(
+                    div()
+                        .text_center()
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .text_color(theme.muted_foreground)
+                        .child("Scan this QR code from a phone or tablet once sharing is running."),
+                )
+            })
     }
 
     fn pending_uploads(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1026,22 +1079,22 @@ fn share_pile() -> gpui::Div {
         .child(
             div()
                 .relative()
-                .left(px(8.))
-                .child(gpui::img("visuals/type-pdf.svg").size(px(86.))),
+                .left(px(6.))
+                .child(gpui::img("visuals/type-pdf.svg").size(px(68.))),
         )
         .child(
             div()
                 .relative()
-                .top(px(-10.))
-                .ml(px(-30.))
-                .mr(px(-30.))
-                .child(gpui::img("visuals/type-image.svg").size(px(106.))),
+                .top(px(-8.))
+                .ml(px(-16.))
+                .mr(px(-16.))
+                .child(gpui::img("visuals/type-image.svg").size(px(82.))),
         )
         .child(
             div()
                 .relative()
-                .right(px(7.))
-                .child(gpui::img("visuals/type-zip.svg").size(px(90.))),
+                .right(px(6.))
+                .child(gpui::img("visuals/type-zip.svg").size(px(72.))),
         )
 }
 
@@ -1082,9 +1135,7 @@ impl Render for SharePage {
         self.sync_qr_cache();
         let theme = palette();
         let tall = window.viewport_size().height >= px(640.);
-        let has_files = !self.status.files.is_empty();
-        let show_hero = has_files && self.status.running && !self.status.urls.is_empty();
-        let show_drop = !has_files;
+        let side_by_side = crate::shell::workspace_width(window, cx) >= px(720.);
 
         page_frame("share-scroll", theme)
             .size_full()
@@ -1102,10 +1153,18 @@ impl Render for SharePage {
             .when(!self.status.pending_uploads.is_empty(), |el| {
                 el.child(self.pending_uploads(theme, cx))
             })
-            .when(show_hero, |el| el.child(self.hero_card(theme, cx)))
-            .when(show_drop, |el| el.child(self.drop_hero(theme, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .min_w(px(0.))
+                    .gap(px(16.))
+                    .when(side_by_side, |el| el.flex_row().items_stretch())
+                    .when(!side_by_side, |el| el.flex_col())
+                    .child(self.files_card(theme, cx))
+                    .child(self.qr_card(side_by_side, theme, cx)),
+            )
             .child(self.browser_section(theme, cx))
-            .when(has_files, |el| el.child(self.files_section(theme, cx)))
             .when(!self.status.received_files.is_empty(), |el| {
                 el.child(self.received_files(theme, cx))
             })
@@ -1176,11 +1235,11 @@ mod tests {
             assert!(cx.debug_bounds("share-stop").is_none());
             assert!(cx.debug_bounds("upload-switch").is_none());
             assert!(cx.debug_bounds("upload-path-pill").is_none());
-            assert!(cx.debug_bounds("share-hero").is_none());
             assert!(cx.debug_bounds("pending-uploads").is_none());
             assert!(cx.debug_bounds("local-only").is_none());
 
             let dropzone = cx.debug_bounds("share-dropzone").unwrap();
+            let hero = cx.debug_bounds("share-hero").unwrap();
             let choose = cx.debug_bounds("choose-files").unwrap();
             let panel = cx.debug_bounds("browser-sharing-panel").unwrap();
             let network = cx.debug_bounds("browser-network").unwrap();
@@ -1188,9 +1247,21 @@ mod tests {
             let path = cx.debug_bounds("upload-path").unwrap();
             let folder = cx.debug_bounds("upload-folder").unwrap();
 
+            if width >= 720. {
+                assert!(
+                    dropzone.right() < hero.left(),
+                    "QR card sits beside drop hero with spacing at {width}x{height}"
+                );
+                assert_eq!(dropzone.top(), hero.top());
+            } else {
+                assert!(
+                    dropzone.bottom() < hero.top(),
+                    "QR card stacks below drop hero on narrow viewport at {width}x{height}"
+                );
+            }
             assert!(
-                dropzone.bottom() <= panel.top(),
-                "drop hero above Browser sharing panel at {width}x{height}"
+                hero.bottom() <= panel.top() && dropzone.bottom() <= panel.top(),
+                "top cards above Browser sharing panel at {width}x{height}"
             );
             assert!(
                 network.bottom() <= strip.top(),
@@ -1225,8 +1296,8 @@ mod tests {
                 "Add files button inside drop hero at {width}x{height}"
             );
             assert!(
-                panel.right() <= px(width - 16.),
-                "panel fits within {width}x{height}"
+                panel.right() <= px(width - 16.) && hero.right() <= px(width - 16.),
+                "panel and QR card fit within {width}x{height}"
             );
             assert!(
                 folder.right() <= px(width - 16.),
@@ -1265,7 +1336,7 @@ mod tests {
         );
         assert_eq!(page.read_with(&cx, |page, _| page.status.files.len()), 0);
 
-        // Active state: files present replaces the drop hero with the QR/URL hero.
+        // Server running with 0 files already displays the QR code right beside the dropzone.
         let long_name = "very_long_unspaced_filename_for_truncation_test_".repeat(4) + ".zip";
         let url_wifi = "http://192.168.100.150:65535/s/abcdefghijklmnopqrstuvwx";
         let url_eth = "http://10.0.0.42:65535/s/abcdefghijklmnopqrstuvwx";
@@ -1293,6 +1364,16 @@ mod tests {
                     url: url_local.into(),
                 },
             ];
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let empty_dropzone = cx.debug_bounds("share-dropzone").unwrap();
+        let empty_qr = cx.debug_bounds("share-qr").unwrap();
+        assert!(empty_dropzone.right() < empty_qr.left());
+
+        // Active state: files render inside the same left card beside the QR card.
+        page.update(&mut cx, |page, cx| {
             page.status.files = vec![ShareFile {
                 id: "share-1".into(),
                 name: long_name.clone(),
@@ -1319,6 +1400,7 @@ mod tests {
             assert!(cx.debug_bounds("upload-switch").is_none());
             assert!(cx.debug_bounds("upload-path-pill").is_none());
 
+            let files_card = cx.debug_bounds("share-files").unwrap();
             let hero = cx.debug_bounds("share-hero").unwrap();
             let qr = cx.debug_bounds("share-qr").unwrap();
             let copy = cx.debug_bounds("copy-url-0").unwrap();
@@ -1334,16 +1416,28 @@ mod tests {
                 "{qr:?}"
             );
             assert!(
-                qr.left() >= hero.left() && qr.right() < copy.left(),
-                "QR left of URL actions at {width}x{height}"
+                hero.contains(&qr.center()),
+                "QR stays inside QR card at {width}x{height}"
             );
+            if width >= 720. {
+                assert!(
+                    files_card.right() < hero.left(),
+                    "shared files card stays left of QR card at {width}x{height}"
+                );
+                assert_eq!(files_card.top(), hero.top());
+            } else {
+                assert!(
+                    files_card.bottom() < hero.top(),
+                    "shared files card stacks above QR card on narrow viewport at {width}x{height}"
+                );
+            }
             assert!(
                 copy.right() <= open.left() && open.right() <= hero.right(),
-                "Copy and Open fit inside hero at {width}x{height}"
+                "Copy and Open fit inside QR card at {width}x{height}"
             );
             assert!(
-                hero.bottom() <= panel.top(),
-                "hero above Browser sharing panel at {width}x{height}"
+                files_card.bottom() <= panel.top() && hero.bottom() <= panel.top(),
+                "shared files and QR card stay above Browser sharing panel at {width}x{height}"
             );
             assert!(
                 panel.top() <= network.top() && network.bottom() <= strip.top(),
@@ -1354,12 +1448,16 @@ mod tests {
                 "upload path beside Change at {width}x{height}"
             );
             assert!(
-                panel.right() <= px(width - 16.) && folder.right() <= px(width - 16.),
+                panel.right() <= px(width - 16.)
+                    && folder.right() <= px(width - 16.)
+                    && hero.right() <= px(width - 16.),
                 "no right-edge clipping at {width}x{height}"
             );
         }
 
         // Switch adapter pill and verify QR + clipboard copy follow the active adapter.
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let eth_pill = cx.debug_bounds("share-adapter-1").unwrap();
         cx.simulate_click(eth_pill.center(), Default::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1410,10 +1508,10 @@ mod tests {
         let pending = cx.debug_bounds("pending-uploads").unwrap();
         let decline = cx.debug_bounds("upload-decline").unwrap();
         let accept = cx.debug_bounds("upload-accept").unwrap();
-        let hero = cx.debug_bounds("share-hero").unwrap();
+        let files_card = cx.debug_bounds("share-files").unwrap();
         assert!(
-            pending.bottom() <= hero.top(),
-            "pending upload card sits above the hero"
+            pending.bottom() <= files_card.top(),
+            "pending upload card sits above shared files"
         );
         assert!(
             pending.top() <= px(16.),
@@ -1437,30 +1535,23 @@ mod tests {
             "accept action stays within narrow viewport"
         );
 
-        // Scroll down to verify shared files and received files render without clipping.
+        // Scroll down to verify received files render below shared files without clipping.
+        let add = cx.debug_bounds("share-add-files").unwrap();
+        assert!(add.right() <= px(576.), "add files fits narrow viewport");
         cx.simulate_event(gpui::ScrollEvent {
             position: accept.center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1200.))),
             ..Default::default()
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let add = cx.debug_bounds("share-add-files").unwrap();
         let received_open = cx.debug_bounds("received-open").unwrap();
         assert!(
-            add.bottom() < received_open.top(),
-            "shared files appear above received files"
-        );
-        assert!(
-            add.right() <= px(576.) && received_open.right() <= px(576.),
-            "file actions stay within narrow viewport"
+            received_open.right() <= px(576.),
+            "received file action stays within narrow viewport"
         );
 
-        // Scroll back up and click the loopback adapter pill to verify QR hiding and local-only sync.
-        cx.simulate_event(gpui::ScrollEvent {
-            position: add.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(1200.))),
-            ..Default::default()
-        });
+        // Switch to wide viewport and click the loopback adapter pill to verify QR hiding and local-only sync.
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let loopback_pill = cx.debug_bounds("share-adapter-2").unwrap();
         cx.simulate_click(loopback_pill.center(), Default::default());
