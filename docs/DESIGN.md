@@ -1,6 +1,6 @@
 # Siphon desktop interface
 
-Siphon is a Rust application drawn by GPUI. It draws its own 35 px caption strip over a frameless window. Minimize, maximize or restore, and close sit flush to the top-right corner at 48 px wide, using Segoe Fluent Icons (with Segoe MDL2 Assets fallback and bundled SVG outlines elsewhere), Windows 11 hover colors and native hit-testing for dragging, snap layouts and window commands. Windows keeps the resize frame. The app bundles Inter in four weights. The **Dark mode** switch in **Settings → General** switches the interface and caption between light and dark. Siphon saves the appearance and download view independently.
+Siphon is a Rust application drawn by GPUI. It draws its own 35 px caption strip over a frameless window. Minimize, maximize or restore, and close sit flush to the top-right corner at 48 px wide, using Segoe Fluent Icons (with Segoe MDL2 Assets fallback and bundled SVG outlines elsewhere), Windows 11 hover colors and native hit-testing for dragging, snap layouts and window commands. Windows keeps the resize frame. The app bundles IBM Plex Sans in four weights. The **Dark mode** switch in **Settings → General** switches the interface and caption between light and dark. Siphon saves the appearance and download view independently.
 
 The running application is the reference for the desktop layout.
 
