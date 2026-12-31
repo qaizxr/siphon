@@ -11,6 +11,7 @@ mod brand;
 
 fn main() {
     println!("cargo:rerun-if-changed=src/brand.rs");
+    println!("cargo:rerun-if-env-changed=SIPHON_UPDATE_PUBLIC_KEY");
     let mut arms = String::new();
     for group in ["icons", "visuals"] {
         let dir = Path::new("assets").join(group);

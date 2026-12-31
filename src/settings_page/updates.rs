@@ -1,36 +1,64 @@
 use super::*;
 use siphon_core::{
     async_rt,
-    updater::{self, Update},
+    format::format_bytes,
+    updater::{self, DownloadProgress, StagedUpdate, Update},
 };
 use std::time::Duration;
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
+#[derive(Clone, Debug, Default)]
+enum InstallState {
+    #[default]
+    Idle,
+    Downloading(DownloadProgress),
+    Ready(StagedUpdate),
+    Failed,
+}
+
+type CheckOutcome = Result<Option<(Update, bool, Option<StagedUpdate>)>, String>;
+
 /// Owned by Settings for the lifetime of the window. The shell mounts just
 /// the notice, so it can appear without changing routes or stealing focus.
 #[derive(Default)]
 pub(crate) struct Updater {
     available: Option<Update>,
+    in_app_capable: bool,
+    install: InstallState,
     checking: bool,
     failed: bool,
     show_notice: bool,
     next_check: Option<gpui::Task<()>>,
+    download_task: Option<gpui::Task<()>>,
+    progress_task: Option<gpui::Task<()>>,
+    abort_handle: Option<tokio::task::AbortHandle>,
 }
 
 impl Updater {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
+        if let Some(task) = async_rt::try_spawn(async {
+            let _ = tokio::task::spawn_blocking(updater::cleanup_stale_updates).await;
+        }) {
+            drop(task);
+        }
         let mut updater = Self::default();
         updater.check(cx);
         updater
     }
 
     fn check(&mut self, cx: &mut Context<Self>) {
-        if self.checking {
+        if self.checking || matches!(self.install, InstallState::Downloading(_)) {
             return;
         }
-        let Some(task) = async_rt::try_spawn(updater::check_update()) else {
+        let Some(task) = async_rt::try_spawn(async {
+            let Some((update, dismissed)) = updater::check_update().await? else {
+                return Ok(None);
+            };
+            let staged = updater::find_staged_update(&update).await;
+            Ok(Some((update, dismissed, staged)))
+        }) else {
             return; // No backend runtime in GPUI tests.
         };
         self.checking = true;
@@ -43,29 +71,38 @@ impl Updater {
         .detach();
     }
 
-    fn finish(&mut self, result: Result<Option<(Update, bool)>, String>, cx: &mut Context<Self>) {
+    fn finish(&mut self, result: CheckOutcome, cx: &mut Context<Self>) {
         self.checking = false;
         self.failed = result.is_err();
         let delay = match result {
             Ok(latest) => {
-                if let Some((update, dismissed)) = latest {
-                    if self
+                if let Some((update, dismissed, staged)) = latest {
+                    let is_new_version = self
                         .available
                         .as_ref()
-                        .is_none_or(|old| old.version() != update.version())
-                    {
+                        .is_none_or(|old| old.version() != update.version());
+                    if is_new_version {
                         self.show_notice = !dismissed;
+                        self.install = InstallState::Idle;
+                    }
+                    self.in_app_capable = update.can_in_app_update();
+                    if let Some(staged) = staged {
+                        self.in_app_capable = true;
+                        self.install = InstallState::Ready(staged);
                     }
                     self.available = Some(update);
                 } else {
                     self.available = None;
+                    self.in_app_capable = false;
+                    self.install = InstallState::Idle;
                     self.show_notice = false;
+                    updater::cancel_scheduled_install();
                 }
                 CHECK_INTERVAL
             }
             Err(err) => {
                 log::debug!("Could not check for Siphon updates: {err}");
-                // Keep a previously verified link available while offline.
+                // Keep a previously verified link or staged update available while offline.
                 RETRY_INTERVAL
             }
         };
@@ -88,11 +125,108 @@ impl Updater {
         cx.notify();
     }
 
+    fn hide_notice(&mut self, cx: &mut Context<Self>) {
+        self.show_notice = false;
+        cx.notify();
+    }
+
     fn open(&mut self, cx: &mut Context<Self>) {
         if let Some(update) = &self.available {
             cx.open_url(update.url());
             self.dismiss(cx);
         }
+    }
+
+    fn start_download(&mut self, cx: &mut Context<Self>) {
+        if !self.in_app_capable || matches!(self.install, InstallState::Downloading(_)) {
+            return;
+        }
+        if matches!(self.install, InstallState::Ready(_)) {
+            self.restart_to_update(cx);
+            return;
+        }
+        let Some(update) = self.available.clone() else {
+            return;
+        };
+        let initial = DownloadProgress {
+            downloaded: 0,
+            total: update.signed_package().and_then(|pkg| pkg.size),
+        };
+        let (tx, mut rx) = tokio::sync::watch::channel(initial);
+        let Some(task) = async_rt::try_spawn(async move {
+            updater::download_update(&update, move |progress| {
+                let _ = tx.send(progress);
+            })
+            .await
+        }) else {
+            return; // No backend runtime in GPUI tests.
+        };
+        self.abort_handle = Some(task.abort_handle());
+        self.install = InstallState::Downloading(initial);
+        self.failed = false;
+
+        self.progress_task = Some(cx.spawn(async move |this, cx| {
+            while rx.changed().await.is_ok() {
+                let progress = *rx.borrow();
+                if this
+                    .update(cx, |state, cx| {
+                        if matches!(state.install, InstallState::Downloading(_)) {
+                            state.install = InstallState::Downloading(progress);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+
+        self.download_task = Some(cx.spawn(async move |this, cx| {
+            let result = match task.await {
+                Ok(outcome) => outcome,
+                Err(err) if err.is_cancelled() => return,
+                Err(err) => Err(err.to_string()),
+            };
+            this.update(cx, |state, cx| state.finish_download(result, cx))
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    fn finish_download(&mut self, result: Result<StagedUpdate, String>, cx: &mut Context<Self>) {
+        self.download_task = None;
+        self.progress_task = None;
+        self.abort_handle = None;
+        match result {
+            Ok(staged) => {
+                self.install = InstallState::Ready(staged);
+                self.show_notice = true;
+            }
+            Err(err) => {
+                log::warn!("Siphon update download failed: {err}");
+                self.install = InstallState::Failed;
+            }
+        }
+        cx.notify();
+    }
+
+    fn cancel_download(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.abort_handle.take() {
+            handle.abort();
+        }
+        self.download_task = None;
+        self.progress_task = None;
+        self.install = InstallState::Idle;
+        cx.notify();
+    }
+
+    fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        let InstallState::Ready(staged) = &self.install else {
+            return;
+        };
+        updater::schedule_install_on_exit(staged.clone());
+        cx.quit();
     }
 }
 
@@ -101,6 +235,20 @@ fn link_label(update: &Update) -> &'static str {
         "Get installer"
     } else {
         "View release"
+    }
+}
+
+fn format_download_progress(version: &semver::Version, progress: DownloadProgress) -> String {
+    if let Some(total) = progress.total.filter(|&len| len > 0) {
+        let pct = (progress.downloaded.saturating_mul(100) / total).min(100);
+        format!("Downloading v{version}… {pct}%")
+    } else if progress.downloaded > 0 {
+        format!(
+            "Downloading v{version}… {}",
+            format_bytes(progress.downloaded)
+        )
+    } else {
+        format!("Downloading v{version}…")
     }
 }
 
@@ -123,6 +271,108 @@ impl Render for Updater {
             return gpui::Empty.into_any_element();
         };
         let theme = palette();
+        let version = update.version();
+
+        let (message, progress_ratio, buttons) = match &self.install {
+            InstallState::Idle => {
+                let text = format!("Siphon v{version} is available");
+                let primary = if self.in_app_capable {
+                    button(
+                        "update-download",
+                        "Download update",
+                        true,
+                        cx,
+                        Self::start_download,
+                    )
+                } else {
+                    button("update-open", link_label(update), true, cx, Self::open)
+                };
+                (
+                    text,
+                    None,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(button(
+                            "update-dismiss",
+                            "Dismiss",
+                            false,
+                            cx,
+                            Self::dismiss,
+                        ))
+                        .child(primary),
+                )
+            }
+            InstallState::Downloading(progress) => {
+                let text = format_download_progress(version, *progress);
+                let ratio = progress
+                    .total
+                    .filter(|&len| len > 0)
+                    .map(|total| (progress.downloaded as f32 / total as f32).clamp(0.0, 1.0));
+                (
+                    text,
+                    ratio,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(button(
+                            "update-cancel",
+                            "Cancel",
+                            false,
+                            cx,
+                            Self::cancel_download,
+                        ))
+                        .child(button("update-hide", "Hide", false, cx, Self::hide_notice)),
+                )
+            }
+            InstallState::Ready(_) => (
+                format!("Siphon v{version} is ready to install"),
+                None,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(button(
+                        "update-later",
+                        "Later",
+                        false,
+                        cx,
+                        Self::hide_notice,
+                    ))
+                    .child(button(
+                        "update-restart",
+                        "Restart to update",
+                        true,
+                        cx,
+                        Self::restart_to_update,
+                    )),
+            ),
+            InstallState::Failed => (
+                format!("Couldn’t download Siphon v{version}"),
+                None,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(button(
+                        "update-dismiss",
+                        "Dismiss",
+                        false,
+                        cx,
+                        Self::dismiss,
+                    ))
+                    .child(button(
+                        "update-retry",
+                        "Retry",
+                        true,
+                        cx,
+                        Self::start_download,
+                    )),
+            ),
+        };
+
         div()
             .debug_selector(|| "update-notice".to_owned())
             .absolute()
@@ -143,28 +393,20 @@ impl Render for Updater {
                 div()
                     .id("update-notice-text")
                     .role(gpui::Role::Status)
-                    .child(format!("Siphon v{} is available", update.version())),
+                    .child(message),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(button(
-                        "update-dismiss",
-                        "Dismiss",
-                        false,
-                        cx,
-                        Self::dismiss,
-                    ))
-                    .child(button(
-                        "update-open",
-                        link_label(update),
-                        true,
-                        cx,
-                        Self::open,
-                    )),
-            )
+            .when_some(progress_ratio, |card, ratio| {
+                card.child(
+                    div()
+                        .w_full()
+                        .h(px(3.))
+                        .rounded(px(2.))
+                        .bg(theme.border)
+                        .overflow_hidden()
+                        .child(div().h_full().w(gpui::relative(ratio)).bg(theme.primary)),
+                )
+            })
+            .child(buttons)
             .into_any_element()
     }
 }
@@ -172,22 +414,105 @@ impl Render for Updater {
 impl SettingsPage {
     pub(super) fn update_row(&self, theme: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.updater.read(cx);
-        let status = if state.checking {
+        let checking = state.checking;
+        let in_app = state.in_app_capable;
+        let available = state.available.clone();
+        let install = state.install.clone();
+        let failed = state.failed;
+
+        let status = if checking {
             "Checking for updates…".into()
-        } else if state.failed {
+        } else if let Some(update) = &available {
+            match &install {
+                InstallState::Downloading(progress) => {
+                    format_download_progress(update.version(), *progress)
+                }
+                InstallState::Ready(_) => format!("v{} ready to install", update.version()),
+                InstallState::Failed => format!("Couldn’t download v{}", update.version()),
+                InstallState::Idle if failed => "Couldn’t check for updates".into(),
+                InstallState::Idle => format!("v{} available", update.version()),
+            }
+        } else if failed {
             "Couldn’t check for updates".into()
-        } else if let Some(update) = &state.available {
-            format!("v{} available", update.version())
         } else {
             "Up to date".into()
         };
-        let link = state.available.as_ref().map(link_label);
-        let check_label = if state.failed { "Retry" } else { "Check now" };
-        let checking = state.checking;
-        Self::setting_row(
-            "App updates",
-            Some(status),
-            div()
+
+        let check_label = if failed { "Retry" } else { "Check now" };
+        let controls = match (&available, &install) {
+            (Some(_), InstallState::Downloading(_)) => div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(button("siphon-cancel", "Cancel", false, cx, |page, cx| {
+                    page.updater.update(cx, Updater::cancel_download);
+                })),
+            (Some(_), InstallState::Ready(_)) => {
+                div().flex().items_center().gap(px(8.)).child(button(
+                    "siphon-restart",
+                    "Restart to update",
+                    true,
+                    cx,
+                    |page, cx| {
+                        page.updater.update(cx, Updater::restart_to_update);
+                    },
+                ))
+            }
+            (Some(update), InstallState::Failed) => div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(button(
+                    "siphon-open",
+                    link_label(update),
+                    false,
+                    cx,
+                    |page, cx| {
+                        page.updater.update(cx, Updater::open);
+                    },
+                ))
+                .child(button(
+                    "siphon-retry-download",
+                    "Retry",
+                    true,
+                    cx,
+                    |page, cx| {
+                        page.updater.update(cx, Updater::start_download);
+                    },
+                )),
+            (available_opt, InstallState::Idle) => {
+                let link = available_opt.as_ref().map(link_label);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(!checking, |row| {
+                        row.child(
+                            button("siphon-check", check_label, false, cx, |page, cx| {
+                                page.updater.update(cx, Updater::check);
+                            })
+                            .min_w(px(96.)),
+                        )
+                    })
+                    .when_some(link, |row, label| {
+                        if in_app {
+                            row.child(button(
+                                "siphon-download",
+                                "Download update",
+                                true,
+                                cx,
+                                |page, cx| {
+                                    page.updater.update(cx, Updater::start_download);
+                                },
+                            ))
+                        } else {
+                            row.child(button("siphon-open", label, true, cx, |page, cx| {
+                                page.updater.update(cx, Updater::open);
+                            }))
+                        }
+                    })
+            }
+            (None, _) => div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -198,14 +523,10 @@ impl SettingsPage {
                         })
                         .min_w(px(96.)),
                     )
-                })
-                .when_some(link, |row, label| {
-                    row.child(button("siphon-open", label, true, cx, |page, cx| {
-                        page.updater.update(cx, Updater::open);
-                    }))
                 }),
-            theme,
-        )
+        };
+
+        Self::setting_row("App updates", Some(status), controls, theme)
     }
 }
 
@@ -213,7 +534,10 @@ impl SettingsPage {
 mod tests {
     use super::*;
     use crate::shell::Shell;
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
     use gpui::{TestAppContext, VisualTestContext};
+    use sha2::{Digest, Sha256};
 
     fn release() -> Update {
         Update::from_metadata(br#"{
@@ -221,6 +545,36 @@ mod tests {
             "assets":[{"name":"Siphon-99.0.0-Setup-x64.exe",
                 "browser_download_url":"https://github.com/qaizxr/siphon/releases/download/v99.0.0/Siphon-99.0.0-Setup-x64.exe"}]
         }"#).unwrap().unwrap()
+    }
+
+    fn signed_release() -> Update {
+        Update::from_metadata(br#"{
+            "tag_name":"v99.0.0","draft":false,"prerelease":false,
+            "assets":[
+                {"name":"Siphon-99.0.0-Setup-x64.exe",
+                 "browser_download_url":"https://github.com/qaizxr/siphon/releases/download/v99.0.0/Siphon-99.0.0-Setup-x64.exe",
+                 "size":10485760},
+                {"name":"Siphon-99.0.0-Setup-x64.exe.sha256",
+                 "browser_download_url":"https://github.com/qaizxr/siphon/releases/download/v99.0.0/Siphon-99.0.0-Setup-x64.exe.sha256"},
+                {"name":"Siphon-99.0.0-Setup-x64.exe.sha256.sig",
+                 "browser_download_url":"https://github.com/qaizxr/siphon/releases/download/v99.0.0/Siphon-99.0.0-Setup-x64.exe.sha256.sig"}
+            ]
+        }"#).unwrap().unwrap()
+    }
+
+    fn staged_release(dir: &std::path::Path, update: &Update) -> StagedUpdate {
+        let filename = &update.signed_package().unwrap().filename;
+        let installer_path = dir.join(filename);
+        let payload = b"verified-installer-bytes";
+        std::fs::write(&installer_path, payload).unwrap();
+        let digest = format!("{:x}", Sha256::digest(payload));
+        let checksum_bytes = format!("{digest} *{filename}\n").into_bytes();
+        let kp = Ed25519KeyPair::generate().unwrap();
+        let pubkey: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
+        let sig = BASE64_STANDARD.encode(kp.sign(&checksum_bytes).as_ref());
+        std::fs::write(dir.join(format!("{filename}.sha256")), &checksum_bytes).unwrap();
+        std::fs::write(dir.join(format!("{filename}.sha256.sig")), &sig).unwrap();
+        updater::find_staged_in_dir_with_key(dir, update, &pubkey).unwrap()
     }
 
     struct SettingsWithNotice {
@@ -245,7 +599,7 @@ mod tests {
             .update(|cx| {
                 gpui_component::init(cx);
                 cx.observe_new::<Updater>(|state, _, cx| {
-                    state.finish(Ok(Some((release(), false))), cx);
+                    state.finish(Ok(Some((release(), false, None))), cx);
                 })
                 .detach();
                 cx.open_window(Default::default(), |window, cx| {
@@ -291,7 +645,7 @@ mod tests {
         let page = window.root(&mut cx).unwrap();
         let updater = page.read_with(&cx, |page, _| page.updater.clone());
         updater.update(&mut cx, |state, cx| {
-            state.finish(Ok(Some((release(), true))), cx);
+            state.finish(Ok(Some((release(), true, None))), cx);
             assert!(!state.show_notice);
             state.finish(Err("offline".into()), cx);
             assert!(state.failed && !state.checking && state.next_check.is_some());
@@ -305,7 +659,7 @@ mod tests {
         cx.simulate_click(open.center(), Default::default());
         assert_eq!(cx.opened_url().as_deref(), Some(release().url()));
         updater.update(&mut cx, |state, cx| {
-            state.finish(Ok(Some((release(), false))), cx);
+            state.finish(Ok(Some((release(), false, None))), cx);
             assert!(!state.show_notice);
             state.finish(Ok(None), cx);
             assert!(!state.failed && state.available.is_none());
@@ -340,7 +694,7 @@ mod tests {
         let page = root.read_with(&cx, |root, _| root.page.clone());
         let updater = root.read_with(&cx, |root, _| root.updater.clone());
         updater.update(&mut cx, |state, cx| {
-            state.finish(Ok(Some((release(), false))), cx);
+            state.finish(Ok(Some((release(), false, None))), cx);
         });
         page.update(&mut cx, |page, cx| {
             page.draft.start_with_windows = !page.saved.start_with_windows;
@@ -356,5 +710,85 @@ mod tests {
         assert!(notice.bottom() <= save_bar.top());
         assert!(notice.right() <= px(760.));
         assert!(save_bar.bottom() <= px(520.));
+    }
+
+    #[gpui::test]
+    async fn renders_in_app_download_progress_and_restart_to_update_states(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let update = signed_release();
+        let staged = staged_release(dir.path(), &update);
+
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        let page = cx.new(|cx| {
+                            SettingsPage::new(
+                                window,
+                                cx,
+                                crate::backend::Backend::new(Default::default()),
+                            )
+                        });
+                        let updater = page.read(cx).updater.clone();
+                        SettingsWithNotice { page, updater }
+                    })
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let root = window.root(&mut cx).unwrap();
+        let updater = root.read_with(&cx, |root, _| root.updater.clone());
+
+        // 1. In-app download button appears when signed & installed.
+        updater.update(&mut cx, |state, cx| {
+            state.finish(Ok(Some((update.clone(), false, None))), cx);
+            state.in_app_capable = true;
+            cx.notify();
+        });
+        cx.simulate_scale_factor_change(1.25);
+        cx.simulate_resize(gpui::size(px(760.), px(520.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("update-download").is_some());
+        assert!(cx.debug_bounds("siphon-download").is_some());
+
+        // 2. Active download renders cancel/hide controls without browser links.
+        updater.update(&mut cx, |state, cx| {
+            state.install = InstallState::Downloading(DownloadProgress {
+                downloaded: 5_242_880,
+                total: Some(10_485_760),
+            });
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("update-cancel").is_some());
+        assert!(cx.debug_bounds("update-hide").is_some());
+        assert!(cx.debug_bounds("siphon-cancel").is_some());
+
+        // 3. Verified staged update shows "Restart to update" in both toast and settings.
+        updater.update(&mut cx, |state, cx| {
+            state.finish_download(Ok(staged.clone()), cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let restart_notice = cx.debug_bounds("update-restart").unwrap();
+        assert!(cx.debug_bounds("siphon-restart").is_some());
+        assert!(restart_notice.right() <= px(760.) && restart_notice.bottom() <= px(520.));
+
+        // Clicking "Later" hides the toast while keeping Restart to update in Settings.
+        let later = cx.debug_bounds("update-later").unwrap();
+        cx.simulate_click(later.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("update-restart").is_none());
+        assert!(cx.debug_bounds("siphon-restart").is_some());
+
+        // Clicking "Restart to update" schedules the verified installer for exit.
+        let restart_settings = cx.debug_bounds("siphon-restart").unwrap();
+        cx.simulate_click(restart_settings.center(), Default::default());
+        let scheduled = updater::take_scheduled_install().unwrap();
+        assert_eq!(scheduled.version, staged.version);
+        assert_eq!(scheduled.sha256, staged.sha256);
     }
 }

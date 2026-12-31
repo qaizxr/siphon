@@ -13,9 +13,35 @@ The [release workflow](../.github/workflows/release.yml) requires an exact
 so prerelease suffixes and build metadata are unsupported. The Windows job runs
 the locked tests and builds the x64 installer with Inno Setup 6. A separate job
 checks the tag still points at the built commit and publishes the installer,
-its SHA-256 checksum and generated release notes using the repository token.
+its SHA-256 checksum, an Ed25519 signature (when signing is configured), and
+generated release notes using the repository token.
 If a run fails, inspect the Actions log and check for a draft release before
 retrying. Keep published tags immutable.
+
+## In-app update signing (one-time setup)
+
+Installed Windows builds can download, verify, and apply updates silently on
+restart ("Restart to update") once an Ed25519 update-signing keypair is
+configured in GitHub Actions:
+
+```bash
+openssl genpkey -algorithm ED25519 -out siphon-update-private.pem
+openssl pkey -in siphon-update-private.pem -pubout -outform DER | tail -c 32 | base64 -w0
+```
+
+1. Save the full contents of `siphon-update-private.pem` as a GitHub Actions
+   **Repository Secret** named `SIPHON_UPDATE_SIGNING_KEY` (only used by the
+   isolated `publish` job).
+2. Save the single-line base64 public key as a GitHub Actions **Repository
+   Variable** named `SIPHON_UPDATE_PUBLIC_KEY` (embedded into `siphon-desktop.exe`
+   at build time).
+3. Keep `siphon-update-private.pem` stored safely offline and never commit it to
+   the repository.
+
+If a build has no embedded public key, a release has no `.sha256.sig` asset, or
+Siphon is running outside an Inno Setup installation (such as `cargo run`), the
+updater fails closed and falls back to opening the official GitHub installer or
+release page in the browser.
 
 ## Verify a download
 

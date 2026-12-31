@@ -107,4 +107,10 @@ fn main() {
         );
     });
     drop(runtime);
+    // Release the single-instance mutex before spawning any scheduled silent
+    // updater so Inno Setup can proceed as soon as this process exits.
+    drop(instance);
+    if let Err(err) = siphon_core::updater::launch_scheduled_install() {
+        log::error!("Could not launch scheduled Siphon update: {err}");
+    }
 }
