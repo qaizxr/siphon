@@ -3,35 +3,47 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-<link rel="icon" href="data:," />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23227AF3'/%3E%3Cg transform='translate(4 4)' fill='%23fff'%3E%3Cpath d='M10.25 4a.75.75 0 0 0-1.3-.5L3.45 9.5a.75.75 0 0 0 .55 1.25H20a.75.75 0 0 0 0-1.5h-9.75V4Z'/%3E%3Cpath d='M13.75 20v-5.25H4a.75.75 0 0 1 0-1.5h16a.75.75 0 0 1 .55 1.25l-5.5 6a.75.75 0 0 1-1.3-.5Z'/%3E%3C/g%3E%3C/svg%3E" />
 <link rel="apple-touch-icon" href="data:," />
 <title>Siphon — {device}</title>
 <style>
 {style}</style>
 </head>
 <body>
-  <header class="topbar">
-    <svg class="brand" viewBox="0 0 512 512" fill="none" aria-hidden="true">
-      <g transform="translate(4 4) scale(21)" fill="currentColor">
-        <path d="M10.25 4.00003C10.25 3.69074 10.0602 3.41317 9.77191 3.30105C9.48366 3.18892 9.15614 3.26524 8.94715 3.49324L3.44715 9.49324C3.24617 9.71248 3.19374 10.0298 3.3135 10.302C3.43327 10.5743 3.70259 10.75 4.00002 10.75H20C20.4142 10.75 20.75 10.4142 20.75 10C20.75 9.58582 20.4142 9.25003 20 9.25003L10.25 9.25003V4.00003Z"/>
-        <path d="M13.75 20L13.75 14.75H4.00002C3.5858 14.75 3.25002 14.4142 3.25002 14C3.25002 13.5858 3.5858 13.25 4.00002 13.25L20 13.25C20.2974 13.25 20.5668 13.4258 20.6865 13.698C20.8063 13.9703 20.7539 14.2876 20.5529 14.5068L15.0529 20.5068C14.8439 20.7348 14.5164 20.8111 14.2281 20.699C13.9399 20.5869 13.75 20.3093 13.75 20Z"/>
-      </g>
-    </svg>
-    <h1 class="topbar-title">{device}</h1>
-  </header>
-
-  <main class="canvas">
-    {upload_section}
-    <section class="section">
-      <div class="section-head">
-        <div class="section-left">
-          <h2 class="section-title">Shared files</h2>
-          <span class="count">{file_count}</span>
+  <div class="shell">
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="brand-tile" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <g fill="currentColor">
+              <path d="M10.25 4.00003C10.25 3.69074 10.0602 3.41317 9.77191 3.30105C9.48366 3.18892 9.15614 3.26524 8.94715 3.49324L3.44715 9.49324C3.24617 9.71248 3.19374 10.0298 3.3135 10.302C3.43327 10.5743 3.70259 10.75 4.00002 10.75H20C20.4142 10.75 20.75 10.4142 20.75 10C20.75 9.58582 20.4142 9.25003 20 9.25003L10.25 9.25003V4.00003Z"/>
+              <path d="M13.75 20L13.75 14.75H4.00002C3.5858 14.75 3.25002 14.4142 3.25002 14C3.25002 13.5858 3.5858 13.25 4.00002 13.25L20 13.25C20.2974 13.25 20.5668 13.4258 20.6865 13.698C20.8063 13.9703 20.7539 14.2876 20.5529 14.5068L15.0529 20.5068C14.8439 20.7348 14.5164 20.8111 14.2281 20.699C13.9399 20.5869 13.75 20.3093 13.75 20Z"/>
+            </g>
+          </svg>
         </div>
-        <button type="button" class="refresh" onclick="location.reload()">Refresh</button>
+        <div class="topbar-copy">
+          <h1 class="topbar-title">{device}</h1>
+          <span class="topbar-sub"><span class="live-dot" aria-hidden="true"></span>Siphon Share · Local network</span>
+        </div>
       </div>
-      <div class="list">{rows}</div>
-    </section>
-  </main>
+    </header>
+
+    <main class="shell">
+      <section class="card">
+        <div class="section-head">
+          <div class="section-left">
+            <h2 class="section-title">Shared files</h2>
+            <span class="count-pill">{files_summary}</span>
+          </div>
+          <button type="button" class="btn-secondary" onclick="location.reload()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+        <div class="list">{rows}</div>
+      </section>
+      {upload_section}
+    </main>
+  </div>
 </body>
 </html>

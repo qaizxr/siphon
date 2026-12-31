@@ -118,7 +118,7 @@ src/                     Application and library sources
   ui/                    Layered desktop illustrations and live charts
 assets/icons/            Bundled solid Fluent SVG icons and Siphon brand mark
 assets/visuals/          Line icons and layered SVG artwork
-assets/fonts/            Bundled IBM Plex Sans font faces and OFL license
+assets/fonts/            Bundled Inter font faces and OFL license
 assets/share/            Embedded browser templates and CSS
 tests/                   Windows integration regression suite (recovery, sharing, native frame)
 ```

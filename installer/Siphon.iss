@@ -32,7 +32,7 @@ Name: "assoc_magnet"; Description: "Handle magnet: links with Siphon"; GroupDesc
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "Siphon-MIT.txt"; Flags: ignoreversion
 Source: "{#AppBinary}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RuntimeDll}"; DestDir: "{app}"
-Source: "..\assets\fonts\OFL.txt"; DestDir: "{app}\licenses"; DestName: "IBMPlexSans-OFL.txt"; Flags: ignoreversion
+Source: "..\assets\fonts\OFL.txt"; DestDir: "{app}\licenses"; DestName: "Inter-OFL.txt"; Flags: ignoreversion
 Source: "..\assets\icons\Fluent-System-Icons-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]

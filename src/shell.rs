@@ -44,6 +44,8 @@ const TAB_HEIGHT: f32 = 41.;
 const RAIL_TAB_HEIGHT: f32 = 46.;
 const CAPTION_HEIGHT: f32 = 35.;
 const TITLEBAR_ICON_SIZE: f32 = 16.;
+const RAIL_BRAND_HEIGHT: f32 = 58.;
+const RAIL_BRAND_ICON_SIZE: f32 = 40.;
 
 const SIDEBAR_BREAKPOINT: f32 = 1060.;
 const ACTIVITY_HEIGHT: f32 = 690.;
@@ -386,9 +388,13 @@ impl Shell {
             .flex_shrink_0()
             .items_center()
             .w_full()
-            .h(px(CAPTION_HEIGHT))
+            .h(px(if compact {
+                RAIL_BRAND_HEIGHT
+            } else {
+                CAPTION_HEIGHT
+            }))
             .gap(px(8.))
-            .when(compact, |el| el.justify_center())
+            .when(compact, |el| el.justify_center().pt(px(12.)).pb(px(6.)))
             .when(!compact, |el| el.px(px(12.)))
             .window_control_area(WindowControlArea::Drag)
             .when(cfg!(not(target_os = "windows")), |el| {
@@ -397,7 +403,7 @@ impl Shell {
                 })
                 .on_double_click(|_, window, _| window.zoom_window())
             })
-            .child(titlebar_icon())
+            .child(titlebar_icon(compact))
             .when(!compact, |el| {
                 el.child(
                     div()
@@ -436,7 +442,13 @@ impl Shell {
                     .min_h_0()
                     .w_full()
                     .px(px(if compact { 9. } else { 12. }))
-                    .pt(px(if compact || !tall { 12. } else { 16. }))
+                    .pt(px(if compact {
+                        8.
+                    } else if !tall {
+                        12.
+                    } else {
+                        16.
+                    }))
                     .pb(px(15.))
                     .gap(px(3.))
                     .when(!compact && tall, |el| el.child(group("Files")))
@@ -589,10 +601,11 @@ impl Shell {
             .flex_shrink_0()
             .rounded(px(crate::ui::CONTROL_RADIUS))
             .text_size(px(15.))
-            // Active navigation is shown with the pill fill and color only;
-            // the label weight stays constant so selecting a route never
-            // bolds or re-flows the sidebar text.
-            .font_weight(gpui::FontWeight::NORMAL)
+            .font_weight(if active {
+                gpui::FontWeight::BOLD
+            } else {
+                gpui::FontWeight::NORMAL
+            })
             .whitespace_nowrap()
             .when(!active, |el| {
                 el.hover(|style| {
@@ -671,16 +684,28 @@ fn brand_rgb([r, g, b]: [u8; 3]) -> gpui::Hsla {
 }
 
 /// Renders Siphon's flat Windows app icon (`#227AF3` tile + white mark) at
-/// native 16 DIP small-caption size.
-fn titlebar_icon() -> impl IntoElement {
+/// 16 DIP in the expanded title bar, or at a button-sized 40 DIP rounded tile
+/// in the collapsed navigation rail.
+fn titlebar_icon(compact: bool) -> impl IntoElement {
+    let size = if compact {
+        RAIL_BRAND_ICON_SIZE
+    } else {
+        TITLEBAR_ICON_SIZE
+    };
+    let radius = if compact {
+        crate::ui::CONTROL_RADIUS
+    } else {
+        4.
+    };
     div()
         .debug_selector(|| "titlebar-icon".into())
         .flex()
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .size(px(TITLEBAR_ICON_SIZE))
-        .rounded(px(4.))
+        .size(px(size))
+        .when(compact, |el| el.p(px(4.)))
+        .rounded(px(radius))
         .bg(brand_rgb(crate::brand::PRIMARY))
         .child(
             svg()
@@ -1567,13 +1592,13 @@ mod tests {
         let rail_icon = cx.debug_bounds("titlebar-icon").unwrap();
         let rail_toggle = cx.debug_bounds("toggle-sidebar").unwrap();
         let rail_settings = cx.debug_bounds(Route::Settings.label()).unwrap();
-        assert_eq!(rail_brand.size.height, px(CAPTION_HEIGHT));
+        assert_eq!(rail_brand.size.height, px(RAIL_BRAND_HEIGHT));
         assert_eq!(rail_brand.top(), px(0.));
         assert_eq!(rail_brand.left(), px(0.));
         assert!(rail_brand.right() <= px(RAIL_WIDTH));
         assert_eq!(
             rail_icon.size,
-            gpui::size(px(TITLEBAR_ICON_SIZE), px(TITLEBAR_ICON_SIZE))
+            gpui::size(px(RAIL_BRAND_ICON_SIZE), px(RAIL_BRAND_ICON_SIZE))
         );
         assert!(rail_brand.contains(&rail_icon.center()));
         assert!(cx.debug_bounds("titlebar-title").is_none());
@@ -1629,16 +1654,26 @@ mod tests {
                     SIDEBAR_WIDTH
                 })
             );
+            let rail = width < SIDEBAR_BREAKPOINT;
             let brand = cx.debug_bounds("sidebar-brand").unwrap();
             let icon = cx.debug_bounds("titlebar-icon").unwrap();
-            assert_eq!(brand.size.height, px(CAPTION_HEIGHT));
+            assert_eq!(
+                brand.size.height,
+                px(if rail {
+                    RAIL_BRAND_HEIGHT
+                } else {
+                    CAPTION_HEIGHT
+                })
+            );
             assert_eq!(brand.top(), px(0.));
             assert_eq!(brand.left(), px(0.));
             assert!(brand.right() <= workspace.left());
-            assert_eq!(
-                icon.size,
-                gpui::size(px(TITLEBAR_ICON_SIZE), px(TITLEBAR_ICON_SIZE))
-            );
+            let expected_icon = if rail {
+                RAIL_BRAND_ICON_SIZE
+            } else {
+                TITLEBAR_ICON_SIZE
+            };
+            assert_eq!(icon.size, gpui::size(px(expected_icon), px(expected_icon)));
             assert!(brand.contains(&icon.center()));
             assert!(bounds[0].top() > brand.bottom());
             assert!(brand.top() < settings_rect.top());
@@ -1652,7 +1687,6 @@ mod tests {
                 assert!(toggle.left() >= settings_rect.right());
                 assert!(toggle.bottom() <= workspace.bottom() - px(12.));
             }
-            let rail = width < SIDEBAR_BREAKPOINT;
             let title = cx.debug_bounds("titlebar-title");
             assert_eq!(title.is_some(), !rail);
             if let Some(title) = title {
@@ -1671,7 +1705,9 @@ mod tests {
             let caption = cx.debug_bounds("caption").unwrap();
             assert_eq!(caption.top(), workspace.top());
             assert_eq!(caption.top(), brand.top());
-            assert_eq!(caption.bottom(), brand.bottom());
+            if !rail {
+                assert_eq!(caption.bottom(), brand.bottom());
+            }
             assert_eq!(caption.left(), workspace.left());
             assert_eq!(caption.right(), workspace.right());
             assert_eq!(caption.size.height, px(CAPTION_HEIGHT));

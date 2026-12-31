@@ -177,6 +177,30 @@ pub fn label(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
+/// Single-line label that reserves bold width so switching an active tab or
+/// segment to bold text never shifts adjacent controls.
+pub fn active_label(text: impl Into<SharedString>) -> gpui::Div {
+    let text = text.into();
+    div()
+        .relative()
+        .top(text_offset())
+        .child(
+            div()
+                .opacity(0.)
+                .font_weight(gpui::FontWeight::BOLD)
+                .child(text.clone()),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(text),
+        )
+}
+
 /// Prefix icon centered on the text input's line.
 pub fn input_icon(path: &'static str, size_px: f32, theme: &Palette) -> gpui::Div {
     div()
@@ -380,6 +404,24 @@ pub fn icon_badge(path: &'static str, side: f32, theme: &Palette) -> gpui::Div {
                 .path(path)
                 .size(px(side * 0.56))
                 .text_color(theme.accent_text),
+        )
+}
+
+/// Solid opaque rounded-square icon tile with a crisp white glyph.
+pub fn solid_icon_badge(path: &'static str, side: f32, bg: Hsla) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(side))
+        .rounded(px(side * 0.29))
+        .bg(bg.opacity(1.0))
+        .child(
+            svg()
+                .path(path)
+                .size(px(side * 0.56))
+                .text_color(gpui::white()),
         )
 }
 
@@ -852,11 +894,12 @@ pub fn segment(
         .whitespace_nowrap()
         .px(px(12.))
         .text_size(px(13.5))
-        .font_weight(gpui::FontWeight::MEDIUM)
+        .font_weight(if selected {
+            gpui::FontWeight::BOLD
+        } else {
+            gpui::FontWeight::MEDIUM
+        })
         .when(selected, |el| {
-            // Selection is conveyed by the fill, outline, shadow and color only;
-            // the label keeps the same weight so activating a button never shifts
-            // its text width or makes the label heavier.
             el.bg(theme.control_selected)
                 .border_color(theme.control_border)
                 .shadow(emboss_shadow(theme))
@@ -910,7 +953,7 @@ pub fn choice_button<T: 'static>(
     segment(id, selected, theme)
         .aria_label(label)
         .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
-        .child(self::label(label))
+        .child(self::active_label(label))
 }
 
 /// Shared perimeter for tables, settings groups and connected controls.
