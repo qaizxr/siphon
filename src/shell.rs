@@ -196,6 +196,8 @@ impl Shell {
             }
         })
         .detach();
+        let updater = settings.read(cx).updater.clone();
+        cx.observe(&updater, |_, _, cx| cx.notify()).detach();
 
         cx.bind_keys([
             KeyBinding::new("ctrl-1", NavigateDownloads, None),
@@ -464,6 +466,15 @@ impl Shell {
                         .sidebar_activity(theme, &self.sidebar_activity_focus),
                 )
             })
+            .when_some(
+                {
+                    let updater = self.settings.read(cx).updater.clone();
+                    updater
+                        .read(cx)
+                        .sidebar_widget(updater.clone(), compact, theme)
+                },
+                |el, widget| el.child(widget),
+            )
             .child(div().h(px(1.)).mx(px(8.)).mb(px(10.)).bg(theme.border))
             .child(
                 div()
@@ -1039,7 +1050,6 @@ impl Render for Shell {
                             ),
                     ),
             )
-            .child(self.settings.read(cx).updater.clone())
     }
 }
 

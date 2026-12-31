@@ -20,9 +20,10 @@ enum InstallState {
 }
 
 type CheckOutcome = Result<Option<(Update, bool, Option<StagedUpdate>)>, String>;
+type UpdaterAction = fn(&mut Updater, &mut Context<Updater>);
 
-/// Owned by Settings for the lifetime of the window. The shell mounts just
-/// the notice, so it can appear without changing routes or stealing focus.
+/// Owned by Settings for the lifetime of the window. The shell renders its
+/// compact sidebar footer card without floating over page content or stealing focus.
 #[derive(Default)]
 pub(crate) struct Updater {
     available: Option<Update>,
@@ -346,6 +347,403 @@ impl Updater {
             }
         }
     }
+
+    /// Renders the updater tucked into the sidebar footer above Settings.
+    /// In compact rail mode, collapses to a single icon button with a status
+    /// dot and descriptive tooltip.
+    pub(crate) fn sidebar_widget(
+        &self,
+        entity: Entity<Self>,
+        compact: bool,
+        theme: &Palette,
+    ) -> Option<gpui::AnyElement> {
+        let update = self.available.as_ref()?;
+        if !self.show_notice && !self.is_busy_installing() {
+            return None;
+        }
+        let version = update.version();
+        if compact {
+            return Some(self.sidebar_rail_button(entity, update, theme));
+        }
+
+        let focus_shadow = crate::ui::focus_ring(theme);
+        let close_btn =
+            |id: &'static str, aria: &'static str, action: fn(&mut Self, &mut Context<Self>)| {
+                let entity = entity.clone();
+                let hover_bg = theme.surface_hover;
+                let focus_shadow = focus_shadow.clone();
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_string())
+                    .role(gpui::Role::Button)
+                    .aria_label(aria)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .size(px(20.))
+                    .rounded(px(6.))
+                    .text_color(theme.muted_foreground)
+                    .hover(move |s| s.bg(hover_bg).text_color(theme.foreground))
+                    .focus_visible(move |s| s.shadow(focus_shadow.clone()))
+                    .on_click(move |_, _, cx| entity.update(cx, action))
+                    .child(svg().path("icons/close.svg").size(px(11.)))
+            };
+
+        let card_btn = |id: &'static str,
+                        label: &'static str,
+                        primary: bool,
+                        action: fn(&mut Self, &mut Context<Self>)| {
+            let entity = entity.clone();
+            let bg = if primary { theme.primary } else { theme.muted };
+            let hover_bg = if primary {
+                theme.primary_hover
+            } else {
+                theme.surface_hover
+            };
+            let fg = if primary {
+                theme.primary_foreground
+            } else {
+                theme.foreground
+            };
+            let border = if primary {
+                gpui::transparent_black()
+            } else {
+                theme.control_border
+            };
+            let focus_shadow = focus_shadow.clone();
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .role(gpui::Role::Button)
+                .tab_index(0)
+                .cursor_pointer()
+                .w_full()
+                .h(px(26.))
+                .px(px(8.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .text_color(fg)
+                .hover(move |s| s.bg(hover_bg))
+                .focus_visible(move |s| s.shadow(focus_shadow.clone()))
+                .on_click(move |_, _, cx| entity.update(cx, action))
+                .child(label)
+        };
+
+        let dot = |color: gpui::Hsla| {
+            div()
+                .size(px(7.))
+                .rounded(px(99.))
+                .flex_shrink_0()
+                .bg(color)
+        };
+
+        let (header, progress_ratio, action_row): (gpui::Div, Option<f32>, Option<gpui::Div>) =
+            match &self.install {
+                InstallState::Idle => {
+                    let action = if self.in_app_capable {
+                        card_btn("update-download", "Update", true, Self::start_download)
+                    } else {
+                        card_btn("update-open", link_label(update), true, Self::open)
+                    };
+                    (
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .min_w_0()
+                                    .child(dot(theme.primary))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .child(format!("v{version} available")),
+                                    ),
+                            )
+                            .child(close_btn("update-dismiss", "Dismiss update", Self::dismiss)),
+                        None,
+                        Some(div().flex().items_center().child(action)),
+                    )
+                }
+                InstallState::Downloading(progress) => {
+                    let right_label = if let Some(total) = progress.total.filter(|&len| len > 0) {
+                        let pct = (progress.downloaded.saturating_mul(100) / total).min(100);
+                        format!("{pct}%")
+                    } else if progress.downloaded > 0 {
+                        format_bytes(progress.downloaded)
+                    } else {
+                        String::new()
+                    };
+                    let ratio = progress
+                        .total
+                        .filter(|&len| len > 0)
+                        .map(|total| (progress.downloaded as f32 / total as f32).clamp(0.0, 1.0));
+                    (
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child("Downloading…"),
+                            )
+                            .when(!right_label.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.muted_foreground)
+                                        .child(right_label),
+                                )
+                            }),
+                        ratio,
+                        Some(div().flex().items_center().child(card_btn(
+                            "update-cancel",
+                            "Cancel",
+                            false,
+                            Self::cancel_download,
+                        ))),
+                    )
+                }
+                InstallState::Ready(_) => (
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .min_w_0()
+                                .child(dot(theme.success))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child(format!("v{version} ready")),
+                                ),
+                        )
+                        .child(close_btn(
+                            "update-later",
+                            "Hide update notice",
+                            Self::hide_notice,
+                        )),
+                    None,
+                    Some(div().flex().items_center().child(card_btn(
+                        "update-restart",
+                        "Restart to update",
+                        true,
+                        Self::restart_to_update,
+                    ))),
+                ),
+                InstallState::Restarting => (
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(dot(theme.success))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(format!("Preparing v{version}…")),
+                        ),
+                    None,
+                    None,
+                ),
+                InstallState::Failed => (
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .min_w_0()
+                                .child(dot(theme.destructive))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child("Update failed"),
+                                ),
+                        )
+                        .child(close_btn("update-dismiss", "Dismiss update", Self::dismiss)),
+                    None,
+                    Some(div().flex().items_center().child(card_btn(
+                        "update-retry",
+                        "Retry",
+                        true,
+                        Self::start_download,
+                    ))),
+                ),
+            };
+
+        Some(
+            div()
+                .debug_selector(|| "update-notice".to_owned())
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(7.))
+                .p(px(10.))
+                .mb(px(8.))
+                .rounded(px(crate::ui::CARD_RADIUS))
+                .bg(theme.card)
+                .border_1()
+                .border_color(theme.border)
+                .text_color(theme.foreground)
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .id("update-notice-text")
+                        .role(gpui::Role::Status)
+                        .child(header),
+                )
+                .when_some(progress_ratio, |card, ratio| {
+                    card.child(
+                        div()
+                            .w_full()
+                            .h(px(3.))
+                            .rounded(px(2.))
+                            .bg(theme.progress_track)
+                            .overflow_hidden()
+                            .child(div().h_full().w(gpui::relative(ratio)).bg(theme.primary)),
+                    )
+                })
+                .when_some(action_row, |card, row| card.child(row))
+                .into_any_element(),
+        )
+    }
+
+    fn sidebar_rail_button(
+        &self,
+        entity: Entity<Self>,
+        update: &Update,
+        theme: &Palette,
+    ) -> gpui::AnyElement {
+        let version = update.version();
+        let (id, icon, dot_color, tooltip_text, action): (
+            &'static str,
+            &'static str,
+            gpui::Hsla,
+            String,
+            Option<UpdaterAction>,
+        ) = match &self.install {
+            InstallState::Idle if self.in_app_capable => (
+                "update-download",
+                "icons/download.svg",
+                theme.primary,
+                format!("Siphon v{version} available — click to download"),
+                Some(Self::start_download),
+            ),
+            InstallState::Idle => (
+                "update-open",
+                "icons/download.svg",
+                theme.primary,
+                format!("Siphon v{version} available — {}", link_label(update)),
+                Some(Self::open),
+            ),
+            InstallState::Downloading(progress) => (
+                "update-cancel",
+                "icons/download.svg",
+                theme.primary,
+                format!(
+                    "{} — click to cancel",
+                    format_download_progress(version, *progress)
+                ),
+                Some(Self::cancel_download),
+            ),
+            InstallState::Ready(_) => (
+                "update-restart",
+                "icons/refresh.svg",
+                theme.success,
+                format!("Siphon v{version} ready — click to restart and update"),
+                Some(Self::restart_to_update),
+            ),
+            InstallState::Restarting => (
+                "update-restarting",
+                "icons/refresh.svg",
+                theme.success,
+                format!("Preparing Siphon v{version}…"),
+                None,
+            ),
+            InstallState::Failed => (
+                "update-retry",
+                "icons/alert.svg",
+                theme.destructive,
+                format!("Couldn’t download Siphon v{version} — click to retry"),
+                Some(Self::start_download),
+            ),
+        };
+
+        let hover_bg = theme.sidebar_accent;
+        let focus_shadow = crate::ui::focus_ring(theme);
+        let aria = tooltip_text.clone();
+        let mut btn = div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .role(gpui::Role::Button)
+            .aria_label(aria)
+            .tab_index(0)
+            .cursor_pointer()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .h(px(40.))
+            .rounded(px(crate::ui::CONTROL_RADIUS))
+            .bg(theme.selection)
+            .text_color(theme.sidebar_accent_foreground)
+            .hover(move |s| s.bg(hover_bg))
+            .focus_visible(move |s| s.shadow(focus_shadow.clone()))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tooltip_text.clone()).build(window, cx)
+            })
+            .child(svg().path(icon).size(px(18.)))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(7.))
+                    .right(px(11.))
+                    .size(px(7.))
+                    .rounded(px(99.))
+                    .bg(dot_color),
+            );
+        if let Some(action) = action {
+            btn = btn.on_click(move |_, _, cx| entity.update(cx, action));
+        }
+
+        div()
+            .debug_selector(|| "update-notice".to_owned())
+            .flex_shrink_0()
+            .mb(px(6.))
+            .child(btn)
+            .into_any_element()
+    }
 }
 
 fn link_label(update: &Update) -> &'static str {
@@ -381,157 +779,6 @@ fn button<T: 'static>(
     action_button(id, label, primary, theme, cx, action)
         .debug_selector(move || id.to_string())
         .tab_index(0)
-}
-
-impl Render for Updater {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(update) = self.available.as_ref().filter(|_| self.show_notice) else {
-            return gpui::Empty.into_any_element();
-        };
-        let theme = palette();
-        let version = update.version();
-
-        let (message, progress_ratio, buttons) = match &self.install {
-            InstallState::Idle => {
-                let text = format!("Siphon v{version} is available");
-                let primary = if self.in_app_capable {
-                    button(
-                        "update-download",
-                        "Download update",
-                        true,
-                        cx,
-                        Self::start_download,
-                    )
-                } else {
-                    button("update-open", link_label(update), true, cx, Self::open)
-                };
-                (
-                    text,
-                    None,
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(button(
-                            "update-dismiss",
-                            "Dismiss",
-                            false,
-                            cx,
-                            Self::dismiss,
-                        ))
-                        .child(primary),
-                )
-            }
-            InstallState::Downloading(progress) => {
-                let text = format_download_progress(version, *progress);
-                let ratio = progress
-                    .total
-                    .filter(|&len| len > 0)
-                    .map(|total| (progress.downloaded as f32 / total as f32).clamp(0.0, 1.0));
-                (
-                    text,
-                    ratio,
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(button(
-                            "update-cancel",
-                            "Cancel",
-                            false,
-                            cx,
-                            Self::cancel_download,
-                        ))
-                        .child(button("update-hide", "Hide", false, cx, Self::hide_notice)),
-                )
-            }
-            InstallState::Ready(_) => (
-                format!("Siphon v{version} is ready to install"),
-                None,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(button(
-                        "update-later",
-                        "Later",
-                        false,
-                        cx,
-                        Self::hide_notice,
-                    ))
-                    .child(button(
-                        "update-restart",
-                        "Restart to update",
-                        true,
-                        cx,
-                        Self::restart_to_update,
-                    )),
-            ),
-            InstallState::Restarting => (
-                format!("Preparing Siphon v{version}…"),
-                None,
-                div().flex().items_center(),
-            ),
-            InstallState::Failed => (
-                format!("Couldn’t download Siphon v{version}"),
-                None,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(button(
-                        "update-dismiss",
-                        "Dismiss",
-                        false,
-                        cx,
-                        Self::dismiss,
-                    ))
-                    .child(button(
-                        "update-retry",
-                        "Retry",
-                        true,
-                        cx,
-                        Self::start_download,
-                    )),
-            ),
-        };
-
-        div()
-            .debug_selector(|| "update-notice".to_owned())
-            .absolute()
-            // Clear the 52px Settings save bar (and the shell's lower gutter).
-            .bottom(px(68.))
-            .right(px(24.))
-            .occlude()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .p(px(16.))
-            .rounded(px(crate::ui::CARD_RADIUS))
-            .shadow_lg()
-            .bg(theme.card)
-            .text_color(theme.foreground)
-            .text_size(px(12.))
-            .child(
-                div()
-                    .id("update-notice-text")
-                    .role(gpui::Role::Status)
-                    .child(message),
-            )
-            .when_some(progress_ratio, |card, ratio| {
-                card.child(
-                    div()
-                        .w_full()
-                        .h(px(3.))
-                        .rounded(px(2.))
-                        .bg(theme.border)
-                        .overflow_hidden()
-                        .child(div().h_full().w(gpui::relative(ratio)).bg(theme.primary)),
-                )
-            })
-            .child(buttons)
-            .into_any_element()
-    }
 }
 
 impl SettingsPage {
@@ -704,24 +951,41 @@ mod tests {
         updater::find_staged_in_dir_with_key(dir, update, &pubkey).unwrap()
     }
 
-    struct SettingsWithNotice {
+    struct SettingsWithSidebarCard {
         page: Entity<SettingsPage>,
         updater: Entity<Updater>,
     }
 
-    impl Render for SettingsWithNotice {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+    impl Render for SettingsWithSidebarCard {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = palette();
             div()
                 .flex()
-                .flex_col()
                 .size_full()
-                .child(self.page.clone())
-                .child(self.updater.clone())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .justify_end()
+                        .w(px(226.))
+                        .px(px(12.))
+                        .pb(px(15.))
+                        .bg(theme.sidebar)
+                        .when_some(
+                            self.updater.read(cx).sidebar_widget(
+                                self.updater.clone(),
+                                false,
+                                theme,
+                            ),
+                            |el, widget| el.child(widget),
+                        ),
+                )
+                .child(div().flex_1().min_w_0().child(self.page.clone()))
         }
     }
 
     #[gpui::test]
-    async fn offers_installer_on_startup_without_opening_settings(cx: &mut TestAppContext) {
+    async fn offers_installer_in_sidebar_on_startup_expanded_and_rail(cx: &mut TestAppContext) {
         let window = cx
             .update(|cx| {
                 gpui_component::init(cx);
@@ -737,15 +1001,27 @@ mod tests {
             .unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.simulate_scale_factor_change(1.25);
-        cx.simulate_resize(gpui::size(px(760.), px(520.)));
+
+        // Expanded sidebar: card lives inside the 226px sidebar above Settings.
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("siphon-check").is_none());
         assert!(cx.opened_url().is_none());
+        let notice = cx.debug_bounds("update-notice").unwrap();
+        let workspace = cx.debug_bounds("workspace").unwrap();
+        assert!(notice.right() <= workspace.left());
+        assert!(cx.debug_bounds("update-dismiss").is_some());
         let open = cx.debug_bounds("update-open").unwrap();
-        let dismiss = cx.debug_bounds("update-dismiss").unwrap();
-        assert!(dismiss.left() > px(0.) && dismiss.right() < open.left());
-        assert!(open.right() <= px(760.) && open.bottom() <= px(520.));
-        cx.simulate_click(open.center(), Default::default());
+        assert!(open.right() <= workspace.left() && open.bottom() <= px(760.));
+
+        // Compact rail: collapses cleanly into the 78px rail and still opens the release.
+        cx.simulate_resize(gpui::size(px(760.), px(520.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rail_notice = cx.debug_bounds("update-notice").unwrap();
+        let rail_workspace = cx.debug_bounds("workspace").unwrap();
+        assert!(rail_notice.right() <= rail_workspace.left());
+        let rail_open = cx.debug_bounds("update-open").unwrap();
+        cx.simulate_click(rail_open.center(), Default::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(cx.opened_url().as_deref(), Some(release().url()));
         assert!(cx.debug_bounds("update-open").is_none());
@@ -796,7 +1072,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn notice_stays_clear_of_settings_save_bar(cx: &mut TestAppContext) {
+    async fn sidebar_card_never_overlaps_settings_save_bar(cx: &mut TestAppContext) {
         let window = cx
             .update(|cx| {
                 gpui_component::init(cx);
@@ -810,7 +1086,7 @@ mod tests {
                             )
                         });
                         let updater = page.read(cx).updater.clone();
-                        SettingsWithNotice { page, updater }
+                        SettingsWithSidebarCard { page, updater }
                     })
                 })
             })
@@ -828,14 +1104,13 @@ mod tests {
             cx.notify();
         });
         cx.simulate_scale_factor_change(1.25);
-        cx.simulate_resize(gpui::size(px(760.), px(520.)));
+        cx.simulate_resize(gpui::size(px(980.), px(520.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let notice = cx.debug_bounds("update-notice").unwrap();
         let save_bar = cx.debug_bounds("settings-save-bar").unwrap();
         assert!(!notice.intersects(&save_bar));
-        assert!(notice.bottom() <= save_bar.top());
-        assert!(notice.right() <= px(760.));
+        assert!(notice.right() <= save_bar.left());
         assert!(save_bar.bottom() <= px(520.));
     }
 
@@ -860,7 +1135,7 @@ mod tests {
                             )
                         });
                         let updater = page.read(cx).updater.clone();
-                        SettingsWithNotice { page, updater }
+                        SettingsWithSidebarCard { page, updater }
                     })
                 })
             })
@@ -877,12 +1152,12 @@ mod tests {
             cx.notify();
         });
         cx.simulate_scale_factor_change(1.25);
-        cx.simulate_resize(gpui::size(px(760.), px(520.)));
+        cx.simulate_resize(gpui::size(px(980.), px(520.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("update-download").is_some());
         assert!(cx.debug_bounds("siphon-download").is_some());
 
-        // 2. Active download renders cancel/hide controls without browser links,
+        // 2. Active download renders cancel controls without browser links,
         // and an in-flight recheck does not clobber active download state.
         let gen_id = updater.update(&mut cx, |state, cx| {
             state.download_gen = state.download_gen.wrapping_add(1);
@@ -897,7 +1172,6 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("update-cancel").is_some());
-        assert!(cx.debug_bounds("update-hide").is_some());
         assert!(cx.debug_bounds("siphon-cancel").is_some());
 
         // 3. Stale download completion with an older generation is ignored;
@@ -918,9 +1192,9 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let restart_notice = cx.debug_bounds("update-restart").unwrap();
         assert!(cx.debug_bounds("siphon-restart").is_some());
-        assert!(restart_notice.right() <= px(760.) && restart_notice.bottom() <= px(520.));
+        assert!(restart_notice.right() <= px(226.) && restart_notice.bottom() <= px(520.));
 
-        // Clicking "Later" hides the toast while keeping Restart to update in Settings.
+        // Clicking close ("Later") hides the sidebar card while keeping Restart to update in Settings.
         let later = cx.debug_bounds("update-later").unwrap();
         cx.simulate_click(later.center(), Default::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -956,7 +1230,7 @@ mod tests {
                             )
                         });
                         let updater = page.read(cx).updater.clone();
-                        SettingsWithNotice { page, updater }
+                        SettingsWithSidebarCard { page, updater }
                     })
                 })
             })
