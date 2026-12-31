@@ -1,4 +1,4 @@
-//! One editor shared by the empty state, table toolbar and list dialog.
+//! One editor shared by the empty state and the new-download dialog.
 use super::*;
 use crate::ui::art::{Scene, illustration};
 use gpui_component::tooltip::Tooltip;
