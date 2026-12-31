@@ -102,4 +102,4 @@ For pull requests, describe the change, add tests where applicable, and run the 
 
 ## License
 
-Siphon is licensed under the [MIT License](LICENSE). Bundled Inter fonts are distributed under the [SIL Open Font License](assets/fonts/OFL.txt). Third-party crates and optional media tools retain their respective licenses.
+Siphon is licensed under the [MIT License](LICENSE). Bundled IBM Plex Sans fonts are distributed under the [SIL Open Font License](assets/fonts/OFL.txt). Third-party crates and optional media tools retain their respective licenses.
