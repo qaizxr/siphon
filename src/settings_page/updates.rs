@@ -15,6 +15,7 @@ enum InstallState {
     Idle,
     Downloading(DownloadProgress),
     Ready(StagedUpdate),
+    Restarting,
     Failed,
 }
 
@@ -27,6 +28,7 @@ pub(crate) struct Updater {
     available: Option<Update>,
     in_app_capable: bool,
     install: InstallState,
+    download_gen: u64,
     checking: bool,
     failed: bool,
     show_notice: bool,
@@ -48,8 +50,15 @@ impl Updater {
         updater
     }
 
+    fn is_busy_installing(&self) -> bool {
+        matches!(
+            self.install,
+            InstallState::Downloading(_) | InstallState::Restarting
+        )
+    }
+
     fn check(&mut self, cx: &mut Context<Self>) {
-        if self.checking || matches!(self.install, InstallState::Downloading(_)) {
+        if self.checking || self.is_busy_installing() {
             return;
         }
         let Some(task) = async_rt::try_spawn(async {
@@ -73,6 +82,20 @@ impl Updater {
 
     fn finish(&mut self, result: CheckOutcome, cx: &mut Context<Self>) {
         self.checking = false;
+        if self.is_busy_installing() {
+            let delay = if result.is_ok() {
+                CHECK_INTERVAL
+            } else {
+                RETRY_INTERVAL
+            };
+            self.next_check = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                this.update(cx, Self::check).ok();
+            }));
+            cx.notify();
+            return;
+        }
+
         self.failed = result.is_err();
         let delay = match result {
             Ok(latest) => {
@@ -82,16 +105,24 @@ impl Updater {
                         .as_ref()
                         .is_none_or(|old| old.version() != update.version());
                     if is_new_version {
+                        self.download_gen = self.download_gen.wrapping_add(1);
                         self.show_notice = !dismissed;
                         self.install = InstallState::Idle;
+                        updater::cancel_scheduled_install();
                     }
                     self.in_app_capable = update.can_in_app_update();
                     if let Some(staged) = staged {
                         self.in_app_capable = true;
                         self.install = InstallState::Ready(staged);
+                    } else if matches!(self.install, InstallState::Ready(_)) {
+                        // Invalidate stale Ready state if the staged installer was
+                        // deleted, quarantined, or failed re-verification on disk.
+                        self.install = InstallState::Idle;
+                        updater::cancel_scheduled_install();
                     }
                     self.available = Some(update);
                 } else {
+                    self.download_gen = self.download_gen.wrapping_add(1);
                     self.available = None;
                     self.in_app_capable = false;
                     self.install = InstallState::Idle;
@@ -138,7 +169,7 @@ impl Updater {
     }
 
     fn start_download(&mut self, cx: &mut Context<Self>) {
-        if !self.in_app_capable || matches!(self.install, InstallState::Downloading(_)) {
+        if !self.in_app_capable || self.checking || self.is_busy_installing() {
             return;
         }
         if matches!(self.install, InstallState::Ready(_)) {
@@ -148,6 +179,7 @@ impl Updater {
         let Some(update) = self.available.clone() else {
             return;
         };
+        let expected_version = update.version().clone();
         let initial = DownloadProgress {
             downloaded: 0,
             total: update.signed_package().and_then(|pkg| pkg.size),
@@ -161,6 +193,8 @@ impl Updater {
         }) else {
             return; // No backend runtime in GPUI tests.
         };
+        self.download_gen = self.download_gen.wrapping_add(1);
+        let gen_id = self.download_gen;
         self.abort_handle = Some(task.abort_handle());
         self.install = InstallState::Downloading(initial);
         self.failed = false;
@@ -170,7 +204,9 @@ impl Updater {
                 let progress = *rx.borrow();
                 if this
                     .update(cx, |state, cx| {
-                        if matches!(state.install, InstallState::Downloading(_)) {
+                        if state.download_gen == gen_id
+                            && matches!(state.install, InstallState::Downloading(_))
+                        {
                             state.install = InstallState::Downloading(progress);
                             cx.notify();
                         }
@@ -188,20 +224,41 @@ impl Updater {
                 Err(err) if err.is_cancelled() => return,
                 Err(err) => Err(err.to_string()),
             };
-            this.update(cx, |state, cx| state.finish_download(result, cx))
-                .ok();
+            this.update(cx, |state, cx| {
+                state.finish_download(gen_id, &expected_version, result, cx);
+            })
+            .ok();
         }));
         cx.notify();
     }
 
-    fn finish_download(&mut self, result: Result<StagedUpdate, String>, cx: &mut Context<Self>) {
+    fn finish_download(
+        &mut self,
+        gen_id: u64,
+        expected_version: &semver::Version,
+        result: Result<StagedUpdate, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.download_gen != gen_id
+            || !matches!(self.install, InstallState::Downloading(_))
+            || !self
+                .available
+                .as_ref()
+                .is_some_and(|u| u.version() == expected_version)
+        {
+            return;
+        }
         self.download_task = None;
         self.progress_task = None;
         self.abort_handle = None;
         match result {
-            Ok(staged) => {
+            Ok(staged) if &staged.version == expected_version => {
                 self.install = InstallState::Ready(staged);
                 self.show_notice = true;
+            }
+            Ok(_) => {
+                log::warn!("Discarded staged update whose version did not match active release");
+                self.install = InstallState::Failed;
             }
             Err(err) => {
                 log::warn!("Siphon update download failed: {err}");
@@ -212,6 +269,10 @@ impl Updater {
     }
 
     fn cancel_download(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.install, InstallState::Downloading(_)) {
+            return;
+        }
+        self.download_gen = self.download_gen.wrapping_add(1);
         if let Some(handle) = self.abort_handle.take() {
             handle.abort();
         }
@@ -222,11 +283,63 @@ impl Updater {
     }
 
     fn restart_to_update(&mut self, cx: &mut Context<Self>) {
-        let InstallState::Ready(staged) = &self.install else {
+        let InstallState::Ready(staged) = self.install.clone() else {
             return;
         };
-        updater::schedule_install_on_exit(staged.clone());
-        cx.quit();
+        let expected_version = staged.version.clone();
+        self.download_gen = self.download_gen.wrapping_add(1);
+        let gen_id = self.download_gen;
+        let staged_for_check = staged.clone();
+        let Some(task) = async_rt::try_spawn(async move {
+            updater::verify_staged_before_restart(&staged_for_check).await
+        }) else {
+            // No backend runtime in GPUI tests.
+            updater::schedule_install_on_exit(staged);
+            cx.quit();
+            return;
+        };
+        self.install = InstallState::Restarting;
+        self.download_task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            this.update(cx, |state, cx| {
+                state.finish_restart_check(gen_id, &expected_version, staged, result, cx);
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn finish_restart_check(
+        &mut self,
+        gen_id: u64,
+        expected_version: &semver::Version,
+        staged: StagedUpdate,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.download_gen != gen_id
+            || !matches!(self.install, InstallState::Restarting)
+            || !self
+                .available
+                .as_ref()
+                .is_some_and(|u| u.version() == expected_version)
+        {
+            return;
+        }
+        self.download_task = None;
+        match result {
+            Ok(()) => {
+                updater::schedule_install_on_exit(staged);
+                cx.quit();
+            }
+            Err(err) => {
+                log::warn!("Staged Siphon update failed pre-restart verification: {err}");
+                updater::cancel_scheduled_install();
+                self.install = InstallState::Failed;
+                self.show_notice = true;
+                cx.notify();
+            }
+        }
     }
 }
 
@@ -349,6 +462,11 @@ impl Render for Updater {
                         Self::restart_to_update,
                     )),
             ),
+            InstallState::Restarting => (
+                format!("Preparing Siphon v{version}…"),
+                None,
+                div().flex().items_center(),
+            ),
             InstallState::Failed => (
                 format!("Couldn’t download Siphon v{version}"),
                 None,
@@ -428,6 +546,7 @@ impl SettingsPage {
                     format_download_progress(update.version(), *progress)
                 }
                 InstallState::Ready(_) => format!("v{} ready to install", update.version()),
+                InstallState::Restarting => format!("Preparing v{}…", update.version()),
                 InstallState::Failed => format!("Couldn’t download v{}", update.version()),
                 InstallState::Idle if failed => "Couldn’t check for updates".into(),
                 InstallState::Idle => format!("v{} available", update.version()),
@@ -458,6 +577,7 @@ impl SettingsPage {
                     },
                 ))
             }
+            (Some(_), InstallState::Restarting) => div().flex().items_center(),
             (Some(update), InstallState::Failed) => div()
                 .flex()
                 .items_center()
@@ -471,15 +591,17 @@ impl SettingsPage {
                         page.updater.update(cx, Updater::open);
                     },
                 ))
-                .child(button(
-                    "siphon-retry-download",
-                    "Retry",
-                    true,
-                    cx,
-                    |page, cx| {
-                        page.updater.update(cx, Updater::start_download);
-                    },
-                )),
+                .when(in_app, |row| {
+                    row.child(button(
+                        "siphon-retry-download",
+                        "Retry",
+                        true,
+                        cx,
+                        |page, cx| {
+                            page.updater.update(cx, Updater::start_download);
+                        },
+                    ))
+                }),
             (available_opt, InstallState::Idle) => {
                 let link = available_opt.as_ref().map(link_label);
                 div()
@@ -755,22 +877,38 @@ mod tests {
         assert!(cx.debug_bounds("update-download").is_some());
         assert!(cx.debug_bounds("siphon-download").is_some());
 
-        // 2. Active download renders cancel/hide controls without browser links.
-        updater.update(&mut cx, |state, cx| {
+        // 2. Active download renders cancel/hide controls without browser links,
+        // and an in-flight recheck does not clobber active download state.
+        let gen_id = updater.update(&mut cx, |state, cx| {
+            state.download_gen = state.download_gen.wrapping_add(1);
             state.install = InstallState::Downloading(DownloadProgress {
                 downloaded: 5_242_880,
                 total: Some(10_485_760),
             });
-            cx.notify();
+            state.finish(Ok(None), cx);
+            assert!(matches!(state.install, InstallState::Downloading(_)));
+            assert!(state.available.is_some());
+            state.download_gen
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("update-cancel").is_some());
         assert!(cx.debug_bounds("update-hide").is_some());
         assert!(cx.debug_bounds("siphon-cancel").is_some());
 
-        // 3. Verified staged update shows "Restart to update" in both toast and settings.
+        // 3. Stale download completion with an older generation is ignored;
+        // matching generation transitions to Ready.
         updater.update(&mut cx, |state, cx| {
-            state.finish_download(Ok(staged.clone()), cx);
+            state.finish_download(
+                gen_id.wrapping_sub(1),
+                update.version(),
+                Err("stale".into()),
+                cx,
+            );
+            assert!(matches!(state.install, InstallState::Downloading(_)));
+            state.finish_download(gen_id, update.version(), Ok(staged.clone()), cx);
+            // A queued cancel arriving after completion cannot clobber Ready.
+            state.cancel_download(cx);
+            assert!(matches!(state.install, InstallState::Ready(_)));
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let restart_notice = cx.debug_bounds("update-restart").unwrap();
@@ -790,5 +928,65 @@ mod tests {
         let scheduled = updater::take_scheduled_install().unwrap();
         assert_eq!(scheduled.version, staged.version);
         assert_eq!(scheduled.sha256, staged.sha256);
+    }
+
+    #[gpui::test]
+    async fn invalidates_stale_ready_state_and_surfaces_pre_restart_failure(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let update = signed_release();
+        let staged = staged_release(dir.path(), &update);
+
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        let page = cx.new(|cx| {
+                            SettingsPage::new(
+                                window,
+                                cx,
+                                crate::backend::Backend::new(Default::default()),
+                            )
+                        });
+                        let updater = page.read(cx).updater.clone();
+                        SettingsWithNotice { page, updater }
+                    })
+                })
+            })
+            .await
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let root = window.root(&mut cx).unwrap();
+        let updater = root.read_with(&cx, |root, _| root.updater.clone());
+
+        // Start in Ready state, then recheck reports staged file missing -> resets to Idle.
+        updater.update(&mut cx, |state, cx| {
+            state.finish(Ok(Some((update.clone(), false, Some(staged.clone())))), cx);
+            assert!(matches!(state.install, InstallState::Ready(_)));
+            state.finish(Ok(Some((update.clone(), false, None))), cx);
+            assert!(matches!(state.install, InstallState::Idle));
+            assert!(updater::take_scheduled_install().is_none());
+        });
+
+        // Pre-restart verification failure transitions to Failed and shows notice without scheduling.
+        updater.update(&mut cx, |state, cx| {
+            state.finish(Ok(Some((update.clone(), false, Some(staged.clone())))), cx);
+            state.download_gen = state.download_gen.wrapping_add(1);
+            let gen_id = state.download_gen;
+            state.install = InstallState::Restarting;
+            state.show_notice = false;
+            state.finish_restart_check(
+                gen_id,
+                update.version(),
+                staged.clone(),
+                Err("hash mismatch".into()),
+                cx,
+            );
+            assert!(matches!(state.install, InstallState::Failed));
+            assert!(state.show_notice);
+            assert!(updater::take_scheduled_install().is_none());
+        });
     }
 }

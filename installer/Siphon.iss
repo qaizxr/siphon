@@ -80,6 +80,7 @@ Filename: "{app}\{#AppExe}"; Flags: nowait skipifnotsilent; Check: ShouldRelaunc
 [Code]
 const
   SYNCHRONIZE = $00100000;
+  WAIT_OBJECT_0 = $00000000;
   WAIT_TIMEOUT = $00000102;
 
 function OpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): THandle;
@@ -123,8 +124,9 @@ begin
       begin
         try
           WaitRes := WaitForSingleObject(ProcHandle, 30000);
-          if WaitRes = WAIT_TIMEOUT then
+          if WaitRes <> WAIT_OBJECT_0 then
           begin
+            Log(Format('Waiting for parent Siphon process %d did not succeed (result=%u).', [WaitPid, WaitRes]));
             Result := False;
             Exit;
           end;

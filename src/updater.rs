@@ -9,9 +9,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex as AsyncMutex;
@@ -40,7 +41,11 @@ const USER_AGENT: &str = concat!("Siphon/", env!("CARGO_PKG_VERSION"));
 const EMBEDDED_PUBLIC_KEY_B64: &str = "";
 
 static SCHEDULED_INSTALL: Mutex<Option<StagedUpdate>> = Mutex::new(None);
-static UPDATE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
+fn update_lock() -> &'static Arc<AsyncMutex<()>> {
+    static LOCK: OnceLock<Arc<AsyncMutex<()>>> = OnceLock::new();
+    LOCK.get_or_init(|| Arc::new(AsyncMutex::new(())))
+}
 
 #[derive(Deserialize)]
 struct Release {
@@ -193,15 +198,125 @@ fn has_inno_uninstaller(dir: &Path) -> bool {
     })
 }
 
-/// Returns the installation directory when Siphon is running from a Windows
-/// Inno Setup installation (rather than `cargo run` or a portable directory).
+fn normalize_dir_for_compare(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy().replace('/', "\\");
+    let stripped = if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(plain) = text.strip_prefix(r"\\?\") {
+        plain.to_string()
+    } else {
+        text
+    };
+    let trimmed = if stripped.len() > 3 {
+        stripped.trim_end_matches('\\')
+    } else {
+        stripped.as_str()
+    };
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn paths_match_install_dir(exe_dir: &Path, registered_location: &Path) -> bool {
+    normalize_dir_for_compare(exe_dir) == normalize_dir_for_compare(registered_location)
+}
+
+#[cfg(windows)]
+fn registered_inno_install_location() -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{
+        Foundation::ERROR_SUCCESS,
+        System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
+            RegOpenKeyExW, RegQueryValueExW,
+        },
+    };
+
+    const MAX_VALUE_BYTES: u32 = 16 * 1024;
+    let subkey: Vec<u16> = OsStr::new(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\com.hammerscale.siphon_is1",
+    )
+    .encode_wide()
+    .chain(std::iter::once(0))
+    .collect();
+    let value_name: Vec<u16> = OsStr::new("InstallLocation")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut key: HKEY = null_mut();
+    let open_status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+    };
+    if open_status != ERROR_SUCCESS || key.is_null() {
+        return None;
+    }
+
+    let result = (|| {
+        let mut kind = 0u32;
+        let mut byte_len = 0u32;
+        let query_len = unsafe {
+            RegQueryValueExW(
+                key,
+                value_name.as_ptr(),
+                null(),
+                &mut kind,
+                null_mut(),
+                &mut byte_len,
+            )
+        };
+        if query_len != ERROR_SUCCESS
+            || (kind != REG_SZ && kind != REG_EXPAND_SZ)
+            || !(2..=MAX_VALUE_BYTES).contains(&byte_len)
+        {
+            return None;
+        }
+        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+        let query_val = unsafe {
+            RegQueryValueExW(
+                key,
+                value_name.as_ptr(),
+                null(),
+                &mut kind,
+                buf.as_mut_ptr().cast::<u8>(),
+                &mut byte_len,
+            )
+        };
+        if query_val != ERROR_SUCCESS || (kind != REG_SZ && kind != REG_EXPAND_SZ) {
+            return None;
+        }
+        let units = (byte_len as usize / 2).min(buf.len());
+        let len = buf[..units].iter().position(|&c| c == 0).unwrap_or(units);
+        let text = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+        (!text.is_empty()).then(|| PathBuf::from(text))
+    })();
+
+    unsafe { RegCloseKey(key) };
+    result
+}
+
+/// Returns the installation directory when Siphon is running from its own
+/// per-user Windows Inno Setup installation (rather than `cargo run`, a
+/// portable copy, or another application's directory).
 pub fn installed_app_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().ok()?;
         let dir = exe.parent()?.to_path_buf();
         dir.parent()?;
-        has_inno_uninstaller(&dir).then_some(dir)
+        let registered = registered_inno_install_location()?;
+        (paths_match_install_dir(&dir, &registered) && has_inno_uninstaller(&dir)).then_some(dir)
     }
     #[cfg(not(windows))]
     {
@@ -317,6 +432,27 @@ fn asset_http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("Could not prepare update download client: {e}"))
 }
 
+fn read_file_capped(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|e| format!("Could not open {label}: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Could not inspect {label}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{label} is not a regular file."));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!("{label} exceeded maximum allowed size."));
+    }
+    let mut out = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| format!("Could not read {label}: {e}"))?;
+    if out.len() > max_bytes {
+        return Err(format!("{label} exceeded maximum allowed size."));
+    }
+    Ok(out)
+}
+
 pub fn verify_checksum_signature(
     checksum_bytes: &[u8],
     signature_text: &str,
@@ -324,6 +460,9 @@ pub fn verify_checksum_signature(
 ) -> Result<(), String> {
     if checksum_bytes.is_empty() || checksum_bytes.len() > MAX_CHECKSUM_BYTES {
         return Err("Update checksum payload has an invalid size.".into());
+    }
+    if signature_text.len() > MAX_SIGNATURE_BYTES {
+        return Err("Update signature payload exceeded maximum allowed size.".into());
     }
     let sig_bytes = BASE64_STANDARD
         .decode(signature_text.trim())
@@ -376,9 +515,22 @@ pub fn parse_signed_checksum(
     matched.ok_or_else(|| "Update checksum file is empty.".into())
 }
 
-fn sha256_file_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
-    use std::io::Read;
-    let mut file = File::open(path).map_err(|e| format!("Could not open staged installer: {e}"))?;
+fn open_installer_locked_read(path: &Path) -> Result<File, String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        // Allow concurrent readers / CreateProcessW image mapping while blocking
+        // any writer or deleter from mutating the file between verification and launch.
+        opts.share_mode(FILE_SHARE_READ);
+    }
+    opts.open(path)
+        .map_err(|e| format!("Could not open staged installer: {e}"))
+}
+
+fn sha256_open_file_capped(file: &mut File, max_bytes: u64) -> Result<String, String> {
     let meta = file
         .metadata()
         .map_err(|e| format!("Could not inspect staged installer: {e}"))?;
@@ -405,6 +557,28 @@ fn sha256_file_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
         hasher.update(&buf[..read]);
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn sha256_file_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("Could not open staged installer: {e}"))?;
+    sha256_open_file_capped(&mut file, max_bytes)
+}
+
+fn verify_and_lock_staged_file(
+    installer_path: &Path,
+    checksum_bytes: &[u8],
+    signature_text: &str,
+    expected_filename: &str,
+    public_key: &[u8; 32],
+) -> Result<(String, File), String> {
+    verify_checksum_signature(checksum_bytes, signature_text, public_key)?;
+    let expected_sha256 = parse_signed_checksum(checksum_bytes, expected_filename)?;
+    let mut locked = open_installer_locked_read(installer_path)?;
+    let actual_sha256 = sha256_open_file_capped(&mut locked, MAX_INSTALLER_BYTES)?;
+    if actual_sha256 != expected_sha256 {
+        return Err("Staged installer failed SHA-256 verification.".into());
+    }
+    Ok((expected_sha256, locked))
 }
 
 pub fn verify_staged_files(
@@ -441,8 +615,11 @@ pub fn find_staged_in_dir_with_key(
     if !installer_path.is_file() || !checksum_path.is_file() || !signature_path.is_file() {
         return None;
     }
-    let checksum_bytes = fs::read(&checksum_path).ok()?;
-    let signature_text = fs::read_to_string(&signature_path).ok()?;
+    let checksum_bytes =
+        read_file_capped(&checksum_path, MAX_CHECKSUM_BYTES, "staged checksum").ok()?;
+    let signature_bytes =
+        read_file_capped(&signature_path, MAX_SIGNATURE_BYTES, "staged signature").ok()?;
+    let signature_text = String::from_utf8(signature_bytes).ok()?;
     let sha256 = verify_staged_files(
         &installer_path,
         &checksum_bytes,
@@ -473,6 +650,23 @@ pub async fn find_staged_update(update: &Update) -> Option<StagedUpdate> {
         .await
         .ok()
         .flatten()
+}
+
+/// Re-verifies a staged update before quitting so verification failures can be
+/// surfaced in-app instead of terminating silently.
+pub async fn verify_staged_before_restart(staged: &StagedUpdate) -> Result<(), String> {
+    let pubkey = configured_public_key()
+        .ok_or_else(|| "Update verification key is not configured.".to_string())?;
+    let _install_dir = installed_app_dir()
+        .ok_or_else(|| "Siphon is not running from an installed directory.".to_string())?;
+    let current = Version::parse(env!("CARGO_PKG_VERSION"))
+        .map_err(|e| format!("Invalid current version: {e}"))?;
+    let staged = staged.clone();
+    tokio::task::spawn_blocking(move || {
+        verify_staged_for_launch(&staged, &current, &pubkey).map(|_| ())
+    })
+    .await
+    .map_err(|e| format!("Could not verify staged update: {e}"))?
 }
 
 fn parse_staged_filename_version(name: &str) -> Option<Version> {
@@ -561,7 +755,10 @@ pub async fn download_update(
     update: &Update,
     on_progress: impl Fn(DownloadProgress) + Send + Sync + 'static,
 ) -> Result<StagedUpdate, String> {
-    let _guard = UPDATE_LOCK.lock().await;
+    // Hold an owned mutex guard so that moving it into the final `spawn_blocking`
+    // closure keeps the lock held until persistence and cleanup finish, even if
+    // the caller cancels this async future mid-finalization.
+    let guard = update_lock().clone().lock_owned().await;
 
     let pubkey = configured_public_key()
         .ok_or_else(|| "In-app update verification key is not configured.".to_string())?;
@@ -621,6 +818,7 @@ pub async fn download_update(
             let cleanup_dir = dir.clone();
             let keep_ver = update.version().clone();
             tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let _guard = guard;
                 prefs::atomic_write_bytes(&cs_path, &cs_bytes)?;
                 prefs::atomic_write_bytes(&sig_path, &sig_bytes)?;
                 if let Ok(current) = Version::parse(env!("CARGO_PKG_VERSION")) {
@@ -727,6 +925,7 @@ pub async fn download_update(
     let cleanup_dir = dir.clone();
     let keep_ver = update.version().clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let _guard = guard;
         temp_path
             .persist(&final_installer_path)
             .map_err(|e| format!("Could not finalize staged installer: {e}"))?;
@@ -769,10 +968,14 @@ pub fn take_scheduled_install() -> Option<StagedUpdate> {
 }
 
 pub fn build_installer_args(install_dir: &Path, wait_pid: u32) -> Vec<OsString> {
-    let dir_str = install_dir
-        .to_string_lossy()
-        .trim_end_matches(['\\', '/'])
-        .to_string();
+    let raw = install_dir.to_string_lossy();
+    // Preserve trailing backslash on drive roots (e.g. `C:\`) so Inno Setup
+    // does not interpret `C:` as the current directory on drive C.
+    let dir_str = if install_dir.parent().is_some() {
+        raw.trim_end_matches(['\\', '/'])
+    } else {
+        raw.as_ref()
+    };
     vec![
         OsString::from("/VERYSILENT"),
         OsString::from("/SUPPRESSMSGBOXES"),
@@ -785,6 +988,49 @@ pub fn build_installer_args(install_dir: &Path, wait_pid: u32) -> Vec<OsString> 
     ]
 }
 
+fn verify_staged_for_launch(
+    staged: &StagedUpdate,
+    current: &Version,
+    public_key: &[u8; 32],
+) -> Result<File, String> {
+    if !staged.version.cmp_precedence(current).is_gt() {
+        return Err(
+            "Refusing to launch an update that is not newer than the current version.".into(),
+        );
+    }
+    let (verified_sha256, locked_handle) = verify_and_lock_staged_file(
+        &staged.installer_path,
+        &staged.checksum_bytes,
+        &staged.signature_text,
+        &staged.filename,
+        public_key,
+    )?;
+    if verified_sha256 != staged.sha256 {
+        return Err("Staged installer hash changed before launch.".into());
+    }
+    Ok(locked_handle)
+}
+
+fn launch_staged_with(
+    staged: &StagedUpdate,
+    current: &Version,
+    public_key: Option<[u8; 32]>,
+    install_dir: Option<&Path>,
+    spawn_fn: impl FnOnce(&Path, Vec<OsString>) -> Result<(), String>,
+) -> Result<(), String> {
+    let pubkey =
+        public_key.ok_or_else(|| "Update verification key is not configured.".to_string())?;
+    let install_dir = install_dir
+        .ok_or_else(|| "Siphon is not running from an installed directory.".to_string())?;
+
+    // Hold a deny-write/deny-delete read handle across hashing and spawn so
+    // the verified binary cannot be swapped out before CreateProcessW maps it.
+    let _locked_handle = verify_staged_for_launch(staged, current, &pubkey)?;
+
+    let args = build_installer_args(install_dir, std::process::id());
+    spawn_fn(&staged.installer_path, args)
+}
+
 /// Re-verifies and launches a scheduled update installer right before process
 /// termination. Returns `Ok(true)` if an installer was launched, `Ok(false)` if
 /// no update was scheduled.
@@ -792,40 +1038,40 @@ pub fn launch_scheduled_install() -> Result<bool, String> {
     let Some(staged) = take_scheduled_install() else {
         return Ok(false);
     };
-    let pubkey = configured_public_key()
-        .ok_or_else(|| "Update verification key is not configured.".to_string())?;
-    let install_dir = installed_app_dir()
-        .ok_or_else(|| "Siphon is not running from an installed directory.".to_string())?;
     let current = Version::parse(env!("CARGO_PKG_VERSION"))
         .map_err(|e| format!("Invalid current version: {e}"))?;
-    if !staged.version.cmp_precedence(&current).is_gt() {
-        return Err(
-            "Refusing to launch an update that is not newer than the current version.".into(),
-        );
-    }
-
-    // Re-verify signature and SHA-256 on disk right before executing to prevent
-    // TOCTOU tampering between download and restart.
-    let verified_sha256 = verify_staged_files(
-        &staged.installer_path,
-        &staged.checksum_bytes,
-        &staged.signature_text,
-        &staged.filename,
-        &pubkey,
+    let install_dir = installed_app_dir();
+    launch_staged_with(
+        &staged,
+        &current,
+        configured_public_key(),
+        install_dir.as_deref(),
+        |path, args| {
+            Command::new(path)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Could not launch Siphon updater: {e}"))
+        },
     )?;
-    if verified_sha256 != staged.sha256 {
-        return Err("Staged installer hash changed before launch.".into());
-    }
+    Ok(true)
+}
 
-    let args = build_installer_args(&install_dir, std::process::id());
-    Command::new(&staged.installer_path)
-        .args(args)
+/// Best-effort relaunch of the current Siphon executable if launching a
+/// scheduled update fails after the UI has already exited.
+pub fn relaunch_current_app() -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Could not locate current Siphon executable: {e}"))?;
+    Command::new(exe)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Could not launch Siphon updater: {e}"))?;
-    Ok(true)
+        .map(|_| ())
+        .map_err(|e| format!("Could not relaunch Siphon: {e}"))
 }
 
 /// Returns a newer release and whether the user has already dismissed it.
@@ -895,6 +1141,22 @@ mod tests {
         let kp = Ed25519KeyPair::generate().unwrap();
         let pubkey: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
         (kp, pubkey)
+    }
+
+    fn write_signed_staged(dir: &Path, payload: &[u8]) -> (Update, StagedUpdate, [u8; 32]) {
+        let update = parse(&signed_metadata("v2.10.0"), "2.9.9")
+            .unwrap()
+            .unwrap();
+        let (kp, pubkey) = generate_keypair();
+        let (installer_path, checksum_path, sig_path) = staged_paths(dir, FILE);
+        fs::write(&installer_path, payload).unwrap();
+        let digest = format!("{:x}", Sha256::digest(payload));
+        let checksum_bytes = format!("{digest} *{FILE}\n").into_bytes();
+        let sig_b64 = BASE64_STANDARD.encode(kp.sign(&checksum_bytes).as_ref());
+        fs::write(&checksum_path, &checksum_bytes).unwrap();
+        fs::write(&sig_path, &sig_b64).unwrap();
+        let staged = find_staged_in_dir_with_key(dir, &update, &pubkey).unwrap();
+        (update, staged, pubkey)
     }
 
     #[test]
@@ -1021,6 +1283,10 @@ mod tests {
         assert!(parse_public_key_b64("").is_err());
         assert!(parse_public_key_b64("not-valid-base64!!!").is_err());
 
+        // Oversized signature is rejected before base64 decoding.
+        let huge_sig = "A".repeat(MAX_SIGNATURE_BYTES + 1);
+        assert!(verify_checksum_signature(&checksum_bytes, &huge_sig, &pubkey).is_err());
+
         // Wrong public key is rejected.
         let (_, other_pubkey) = generate_keypair();
         assert!(
@@ -1064,25 +1330,23 @@ mod tests {
     }
 
     #[test]
-    fn finds_valid_staged_update_and_cleans_stale_files() {
+    fn finds_valid_staged_update_rejects_oversized_metadata_and_cleans_stale_files() {
         let dir = tempfile::tempdir().unwrap();
-        let update = parse(&signed_metadata("v2.10.0"), "2.9.9")
-            .unwrap()
-            .unwrap();
-        let (kp, pubkey) = generate_keypair();
+        let (update, staged, pubkey) = write_signed_staged(dir.path(), b"staged-installer-content");
         let (installer_path, checksum_path, sig_path) = staged_paths(dir.path(), FILE);
-
-        let payload = b"staged-installer-content";
-        fs::write(&installer_path, payload).unwrap();
-        let digest = format!("{:x}", Sha256::digest(payload));
-        let checksum_bytes = format!("{digest} *{FILE}\n").into_bytes();
-        let sig_b64 = BASE64_STANDARD.encode(kp.sign(&checksum_bytes).as_ref());
-        fs::write(&checksum_path, &checksum_bytes).unwrap();
-        fs::write(&sig_path, &sig_b64).unwrap();
-
-        let staged = find_staged_in_dir_with_key(dir.path(), &update, &pubkey).unwrap();
         assert_eq!(staged.version, Version::parse("2.10.0").unwrap());
-        assert_eq!(staged.sha256, digest);
+
+        // Oversized staged checksum file is rejected without allocating beyond the cap.
+        let saved_checksum = fs::read(&checksum_path).unwrap();
+        fs::write(&checksum_path, vec![b'x'; MAX_CHECKSUM_BYTES + 1]).unwrap();
+        assert!(find_staged_in_dir_with_key(dir.path(), &update, &pubkey).is_none());
+        fs::write(&checksum_path, saved_checksum).unwrap();
+
+        // Oversized staged signature file is rejected.
+        let saved_sig = fs::read(&sig_path).unwrap();
+        fs::write(&sig_path, vec![b'A'; MAX_SIGNATURE_BYTES + 1]).unwrap();
+        assert!(find_staged_in_dir_with_key(dir.path(), &update, &pubkey).is_none());
+        fs::write(&sig_path, saved_sig).unwrap();
 
         // Add older installer and leftover temp file; cleanup removes them while keeping 2.10.0.
         let old_file = dir.path().join("Siphon-2.9.9-Setup-x64.exe");
@@ -1102,6 +1366,68 @@ mod tests {
         assert!(!installer_path.exists());
         assert!(!checksum_path.exists());
         assert!(!sig_path.exists());
+    }
+
+    #[test]
+    fn launch_guard_enforces_key_install_dir_version_integrity_and_read_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, staged, pubkey) = write_signed_staged(dir.path(), b"verified-payload");
+        let current = Version::parse("2.9.9").unwrap();
+
+        // Refuses missing key.
+        assert!(
+            launch_staged_with(&staged, &current, None, Some(dir.path()), |_, _| Ok(())).is_err()
+        );
+        // Refuses non-installed directory.
+        assert!(launch_staged_with(&staged, &current, Some(pubkey), None, |_, _| Ok(())).is_err());
+        // Refuses downgrade / same version.
+        let same_ver = Version::parse("2.10.0").unwrap();
+        assert!(
+            launch_staged_with(
+                &staged,
+                &same_ver,
+                Some(pubkey),
+                Some(dir.path()),
+                |_, _| Ok(())
+            )
+            .is_err()
+        );
+
+        // Valid launch holds a deny-write lock on Windows during the spawn callback.
+        let mut spawned = false;
+        launch_staged_with(
+            &staged,
+            &current,
+            Some(pubkey),
+            Some(dir.path()),
+            |path, args| {
+                spawned = true;
+                assert_eq!(path, staged.installer_path);
+                assert!(args.iter().any(|a| a == "/SIPHONRELAUNCH"));
+                #[cfg(windows)]
+                {
+                    // Concurrent write or delete is blocked while the verification handle is held.
+                    assert!(fs::OpenOptions::new().write(true).open(path).is_err());
+                    assert!(fs::remove_file(path).is_err());
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(spawned);
+
+        // Tampering after staging causes launch refusal.
+        fs::write(&staged.installer_path, b"swapped-payload").unwrap();
+        assert!(
+            launch_staged_with(
+                &staged,
+                &current,
+                Some(pubkey),
+                Some(dir.path()),
+                |_, _| Ok(())
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1127,8 +1453,9 @@ mod tests {
     }
 
     #[test]
-    fn detects_inno_uninstaller_and_formats_silent_args() {
+    fn matches_install_dir_and_formats_silent_args_including_drive_root() {
         let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
         assert!(!has_inno_uninstaller(dir.path()));
 
         fs::write(dir.path().join("unins000.exe"), b"").unwrap();
@@ -1136,6 +1463,10 @@ mod tests {
         assert!(!is_inno_uninstaller_name("unins00.exe"));
         assert!(!is_inno_uninstaller_name("uninsabc.exe"));
         assert!(is_inno_uninstaller_name("UNINS001.EXE"));
+
+        let with_slash = PathBuf::from(format!("{}\\", dir.path().display()));
+        assert!(paths_match_install_dir(dir.path(), &with_slash));
+        assert!(!paths_match_install_dir(dir.path(), other.path()));
 
         let args = build_installer_args(Path::new(r"C:\Users\Alice Smith\Programs\Siphon\"), 4242);
         let strings: Vec<String> = args
@@ -1155,5 +1486,19 @@ mod tests {
                 "/SIPHONRELAUNCH",
             ]
         );
+
+        let root_args = build_installer_args(Path::new(r"C:\"), 99);
+        assert!(root_args.iter().any(|a| a.to_string_lossy() == r"/DIR=C:\"));
+    }
+
+    #[test]
+    fn configured_public_key_matches_build_env_when_set() {
+        if let Some(raw) = option_env!("SIPHON_UPDATE_PUBLIC_KEY")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let expected = parse_public_key_b64(raw).expect("valid SIPHON_UPDATE_PUBLIC_KEY");
+            assert_eq!(configured_public_key(), Some(expected));
+        }
     }
 }

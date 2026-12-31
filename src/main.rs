@@ -112,5 +112,8 @@ fn main() {
     drop(instance);
     if let Err(err) = siphon_core::updater::launch_scheduled_install() {
         log::error!("Could not launch scheduled Siphon update: {err}");
+        if let Err(relaunch_err) = siphon_core::updater::relaunch_current_app() {
+            log::error!("Could not relaunch Siphon after updater failure: {relaunch_err}");
+        }
     }
 }
