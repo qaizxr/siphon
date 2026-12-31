@@ -148,10 +148,8 @@ impl Source<'_> {
                 window_action_button(label, content, false, theme, cx, move |page, window, cx| {
                     page.run_command(&key, command, window, cx)
                 })
-                .px(px(8.))
+                .px(px(10.))
                 .text_size(px(13.))
-                .bg(gpui::transparent_black())
-                .border_color(gpui::transparent_black())
                 .aria_label(label)
                 .aria_description(command.description())
                 .tooltip(move |window, cx| {

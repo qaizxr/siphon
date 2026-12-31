@@ -126,9 +126,7 @@ pub fn storage_dir() -> PathBuf {
 }
 
 fn default_download_dir() -> PathBuf {
-    dirs::download_dir()
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(std::env::temp_dir))
-        .join("Siphon")
+    dirs::download_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_else(std::env::temp_dir))
 }
 
 pub fn now_secs() -> u64 {

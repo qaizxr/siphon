@@ -5,7 +5,6 @@
 
 mod assets;
 mod backend;
-#[cfg(test)]
 mod brand;
 mod downloads_page;
 mod fonts;

@@ -128,18 +128,14 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_and_docs_icons_use_the_glossy_brand_logo() {
-        for path in [
-            concat!(env!("CARGO_MANIFEST_DIR"), "/assets/visuals/siphon.svg"),
-            concat!(env!("CARGO_MANIFEST_DIR"), "/docs/images/brand.svg"),
-        ] {
-            let svg = std::fs::read_to_string(path).unwrap();
-            assert!(svg.contains("linearGradient"), "{path}");
-            assert!(svg.contains("#52c7ff"), "{path}");
-            assert!(svg.contains("#237ff9"), "{path}");
-            assert!(svg.contains("#2255d3"), "{path}");
-            assert!(svg.contains("#fff"), "{path}");
-        }
+    fn docs_icon_uses_the_glossy_brand_logo() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/images/brand.svg");
+        let svg = std::fs::read_to_string(path).unwrap();
+        assert!(svg.contains("linearGradient"), "{path}");
+        assert!(svg.contains("#52c7ff"), "{path}");
+        assert!(svg.contains("#237ff9"), "{path}");
+        assert!(svg.contains("#2255d3"), "{path}");
+        assert!(svg.contains("#fff"), "{path}");
     }
 
     #[cfg(all(windows, target_env = "msvc"))]

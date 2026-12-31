@@ -512,18 +512,7 @@ fn styled_action(
     .child(self::label(text))
 }
 
-/// Quiet text action used in toolbars and inspectors.
-pub fn plain_action_button<T: 'static>(
-    id: impl Into<ElementId>,
-    label: impl Into<ActionLabel>,
-    theme: &Palette,
-    cx: &mut Context<T>,
-    action: impl Fn(&mut T, &mut Context<T>) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    plain_action(id, label, theme).on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
-}
-
-/// Like [`plain_action_button`], for handlers that also need the window.
+/// Quiet text action used in toolbars and inspectors that also need the window.
 pub fn window_plain_action_button<T: 'static>(
     id: impl Into<ElementId>,
     label: impl Into<ActionLabel>,
@@ -855,29 +844,31 @@ pub fn segment(
         .h(px(29.))
         .rounded(px(SEGMENT_RADIUS))
         .bg(gpui::transparent_black())
+        .border_1()
+        .border_color(gpui::transparent_black())
         .role(gpui::Role::RadioButton)
         .aria_toggled(selected.into())
         .gap(px(6.))
         .whitespace_nowrap()
-        .px(px(13.))
+        .px(px(12.))
         .text_size(px(13.5))
         .font_weight(gpui::FontWeight::MEDIUM)
         .when(selected, |el| {
-            // Selection is conveyed by the fill, shadow and color only; the
-            // label keeps the same weight so activating a button never shifts
+            // Selection is conveyed by the fill, outline, shadow and color only;
+            // the label keeps the same weight so activating a button never shifts
             // its text width or makes the label heavier.
             el.bg(theme.control_selected)
-                .shadow(vec![
-                    gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0x0d21421f).into())
-                        .blur_radius(px(3.)),
-                    gpui::BoxShadow::new(px(0.), px(0.), gpui::rgba(0x1426480d).into())
-                        .spread_radius(px(1.)),
-                ])
+                .border_color(theme.control_border)
+                .shadow(emboss_shadow(theme))
                 .text_color(theme.foreground)
         })
         .when(!selected, |el| {
-            el.text_color(theme.muted_foreground)
-                .hover(|style| style.bg(theme.overlay).text_color(theme.foreground))
+            el.text_color(theme.muted_foreground).hover(|style| {
+                style
+                    .bg(theme.overlay)
+                    .border_color(theme.border)
+                    .text_color(theme.foreground)
+            })
         })
 }
 
@@ -891,6 +882,8 @@ pub fn animated_segment(
 ) -> impl IntoElement {
     let resting_bg = gpui::transparent_black();
     let selected_bg = theme.control_selected;
+    let resting_border = gpui::transparent_black();
+    let selected_border = theme.control_border;
     let fg_off = theme.muted_foreground;
     let fg_on = theme.foreground;
     el.with_spring(
@@ -899,6 +892,7 @@ pub fn animated_segment(
         move |el, phase| {
             let p = phase.0.clamp(0.0, 1.0);
             el.bg(blend_color(resting_bg, selected_bg, p))
+                .border_color(blend_color(resting_border, selected_border, p))
                 .text_color(blend_color(fg_off, fg_on, p))
         },
     )
@@ -931,7 +925,7 @@ pub fn group_frame(theme: &Palette) -> gpui::Div {
         ])
 }
 
-/// Segmented tab track: 35px tall with a 3px inset around 29px cells.
+/// Segmented tab track: 35px tall with a 1px outline and 2px padding around 29px cells.
 pub fn segment_strip(theme: &Palette) -> gpui::Div {
     div()
         .flex()
@@ -939,9 +933,11 @@ pub fn segment_strip(theme: &Palette) -> gpui::Div {
         .items_center()
         .min_w_0()
         .gap(px(1.))
-        .p(px(3.))
+        .p(px(2.))
         .rounded(px(10.))
         .bg(theme.control_track)
+        .border_1()
+        .border_color(theme.control_border)
         .shadow(vec![
             gpui::BoxShadow::new(px(0.), px(1.), gpui::rgba(0x00000009).into())
                 .blur_radius(px(2.))
@@ -963,10 +959,6 @@ pub fn item_list(theme: &Palette, rows: impl IntoIterator<Item = gpui::AnyElemen
 }
 
 /// Recognizable file types in the queue, history and library.
-pub fn file_tile(name: &str, fallback: &'static str, theme: &Palette) -> gpui::Div {
-    file_art(name, fallback, 28., theme)
-}
-
 pub fn file_art(name: &str, fallback: &'static str, side: f32, theme: &Palette) -> gpui::Div {
     let ext = name
         .rsplit_once('.')
@@ -980,10 +972,11 @@ pub fn file_art(name: &str, fallback: &'static str, side: f32, theme: &Palette) 
         (_, "mp3" | "m4a" | "flac" | "aac" | "wav" | "ogg" | "opus") => {
             Some("visuals/type-audio.svg")
         }
-        (_, "pdf") => Some("visuals/type-pdf.svg"),
+        (_, "pdf" | "doc" | "docx" | "txt" | "md") => Some("visuals/type-pdf.svg"),
         ("icons/clapperboard.svg", _) | (_, "mp4" | "avi" | "mov" | "mkv" | "webm") => {
             Some("visuals/type-film.svg")
         }
+        ("icons/file.svg", _) | ("visuals/file.svg", _) => Some("visuals/type-file.svg"),
         _ => None,
     };
     let tile = div()
@@ -1629,16 +1622,24 @@ mod tests {
             assert_eq!(track.size.height, px(35.));
             assert_eq!(a.size.height, px(29.));
             let theme = crate::theme::palette();
-            assert!(
-                quads
-                    .iter()
-                    .any(|q| q.background == theme.control_track.into()
-                        && q.bounds.left().0 == f32::from(track.left()) * scale)
-            );
+            assert!(quads.iter().any(|q| {
+                q.background == theme.control_track.into()
+                    && q.bounds.left().0 == f32::from(track.left()) * scale
+            }));
+            assert!(quads.iter().any(|q| {
+                q.border_color == theme.control_border
+                    && q.border_widths.top.0 > 0.
+                    && q.bounds.left().0 == f32::from(track.left()) * scale
+            }));
             assert!(quads.iter().any(|q| {
                 q.background == theme.control_selected.into()
                     && q.bounds.left().0 == f32::from(a.left()) * scale
                     && q.corner_radii.top_left.0 == SEGMENT_RADIUS * scale
+            }));
+            assert!(quads.iter().any(|q| {
+                q.border_color == theme.control_border
+                    && q.border_widths.top.0 > 0.
+                    && q.bounds.left().0 == f32::from(a.left()) * scale
             }));
         }
     }

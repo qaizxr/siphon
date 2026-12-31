@@ -609,7 +609,7 @@ impl SettingsPage {
             ("Serde", "MIT OR Apache-2.0"),
             ("zip", "MIT"),
             ("qrcode", "MIT OR Apache-2.0"),
-            ("Inter", "SIL OFL 1.1"),
+            ("IBM Plex Sans", "SIL OFL 1.1"),
             ("Fluent System Icons", "MIT"),
             ("yt-dlp, FFmpeg, Node.js", "Installed separately"),
         ];

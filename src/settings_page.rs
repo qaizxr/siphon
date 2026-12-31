@@ -763,7 +763,7 @@ impl SettingsPage {
             "FFmpeg" => Some("visuals/media.svg"),
             "Node.js" => Some("visuals/controls.svg"),
             "Diagnostics report" => Some("visuals/file.svg"),
-            "Version" => Some("visuals/siphon.svg"),
+            "Version" => Some("icons/brand.svg"),
             "License" => Some("visuals/file.svg"),
             "Source code" => Some("icons/link.svg"),
             _ => None,

@@ -80,10 +80,10 @@ pub fn illustration(scene: Scene, scale: f32) -> gpui::Div {
                         )
                 }))
             })
-            .child(layer("visuals/device.svg", 176., 132.).with_animation(
+            .child(layer("visuals/device.svg", 148., 148.).with_animation(
                 "device-in",
                 rise(280),
-                move |el, p| el.top(px((34. + 18. * (1. - p)) * scale)).opacity(p),
+                move |el, p| el.top(px((26. + 18. * (1. - p)) * scale)).opacity(p),
             )),
     }
 }

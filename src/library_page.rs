@@ -247,9 +247,12 @@ impl Render for LibraryPage {
                 .aria_selected(selected)
                 .tab_index(0)
                 .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
-                .h(px(28.))
                 .when(show_counts, |el| {
-                    el.child(crate::ui::label(count.to_string()).text_color(theme.muted_foreground))
+                    el.child(crate::ui::label(count.to_string()).text_color(if selected {
+                        theme.foreground.opacity(0.82)
+                    } else {
+                        theme.muted_foreground
+                    }))
                 });
                 crate::ui::animated_segment(
                     button,
