@@ -1,11 +1,11 @@
-//! IBM Plex Sans, SIL Open Font License (assets/fonts/OFL.txt).
+//! Inter, SIL Open Font License (assets/fonts/OFL.txt).
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use gpui::App;
 
-pub const FAMILY: &str = "IBM Plex Sans";
+pub const FAMILY: &str = "Inter";
 
 /// Native Windows caption glyph font when the system provides one.
 ///
@@ -33,22 +33,17 @@ pub fn caption_icon_font() -> Option<&'static str> {
     })
 }
 
-const IBM_PLEX_SANS: [&[u8]; 4] = [
-    include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexSans-Bold.ttf"),
+const INTER: [&[u8]; 4] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Bold.ttf"),
 ];
 
 /// Registers the bundled fonts with GPUI's text system. Returns whether they
 /// were accepted; the app falls back to the system font when they are not.
 pub fn load(cx: &App) -> bool {
     cx.text_system()
-        .add_fonts(
-            IBM_PLEX_SANS
-                .iter()
-                .map(|font| Cow::Borrowed(*font))
-                .collect(),
-        )
+        .add_fonts(INTER.iter().map(|font| Cow::Borrowed(*font)).collect())
         .is_ok()
 }

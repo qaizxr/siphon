@@ -1,20 +1,30 @@
-<section class="section">
+<section class="card">
   <div class="section-head">
-    <h2 class="section-title">Send to {device}</h2>
+    <div class="section-left">
+      <h2 class="section-title">Send to {device}</h2>
+    </div>
+    <button type="button" id="clearQueue" class="btn-ghost hidden">Clear finished</button>
   </div>
-    <label class="picker" id="pickerLabel">
-      <input id="picker" type="file" multiple />
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-      <div class="picker-text">
-        <span class="picker-title">Choose files to send</span>
-        <span class="picker-sub">Transfers start after approval on the other device.</span>
-      </div>
-    </label>
-    <div id="queue" class="queue" aria-live="polite"></div>
+  <label class="dropzone" id="pickerLabel">
+    <input id="picker" type="file" multiple />
+    <div class="drop-badge" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+    </div>
+    <div class="drop-copy">
+      <span class="drop-title">Drop files here or tap to choose</span>
+      <span class="drop-sub">Approval is requested on {device} before each transfer starts.</span>
+    </div>
+    <span class="btn drop-cta" aria-hidden="true">Choose files</span>
+  </label>
+  <div id="queue" class="queue" aria-live="polite"></div>
 </section>
 <script>
 const picker = document.getElementById('picker');
+const dropzone = document.getElementById('pickerLabel');
 const queueEl = document.getElementById('queue');
+const clearBtn = document.getElementById('clearQueue');
+const pendingQueue = [];
+let processing = false;
 
 function fmtSize(b) {{
   if (!b) return '0 B';
@@ -24,11 +34,27 @@ function fmtSize(b) {{
   return (i === 0 ? v : v.toFixed(v >= 10 ? 1 : 2)) + ' ' + u[i];
 }}
 
+function syncClearButton() {{
+  const hasFinished = queueEl.querySelector('.up-row[data-done="1"]') !== null;
+  clearBtn.classList.toggle('hidden', !hasFinished);
+}}
+
+clearBtn.addEventListener('click', () => {{
+  queueEl.querySelectorAll('.up-row[data-done="1"]').forEach((el) => el.remove());
+  syncClearButton();
+}});
+
+function setState(row, text, kind) {{
+  const state = row.querySelector('.up-state');
+  state.textContent = text;
+  state.className = 'up-state' + (kind ? ' ' + kind : '');
+}}
+
 function uploadOne(file, row) {{
   return new Promise(async (resolve, reject) => {{
     const fill = row.querySelector('.bar-fill');
-    const state = row.querySelector('.up-state');
-    state.textContent = 'Waiting…';
+    fill.classList.add('waiting');
+    setState(row, 'Waiting for approval…', 'wait');
     let approval = '';
     try {{
       const req = await fetch('/s/{token}/request-upload', {{
@@ -46,16 +72,29 @@ function uploadOne(file, row) {{
           : req.status === 404 ? 'Link expired'
           : req.status === 500 || req.status === 501 ? 'Server error'
           : 'Declined';
-        state.textContent = msg;
-        state.classList.add('err');
+        fill.classList.remove('waiting');
+        fill.classList.add('err');
+        fill.style.width = '100%';
+        setState(row, msg, 'err');
+        row.dataset.done = '1';
+        syncClearButton();
         return reject(new Error(msg));
       }}
       approval = data.id || '';
     }} catch (err) {{
-      state.textContent = 'Error';
-      state.classList.add('err');
+      fill.classList.remove('waiting');
+      fill.classList.add('err');
+      fill.style.width = '100%';
+      setState(row, 'Connection error', 'err');
+      row.dataset.done = '1';
+      syncClearButton();
       return reject(err);
     }}
+
+    fill.classList.remove('waiting');
+    fill.style.width = '0%';
+    setState(row, 'Uploading…', 'active');
+    const startedAt = performance.now();
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/s/{token}/upload', true);
     xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
@@ -64,60 +103,109 @@ function uploadOne(file, row) {{
       if (e.lengthComputable && e.total > 0) {{
         const pct = Math.round((e.loaded / e.total) * 100);
         fill.style.width = pct + '%';
-        state.textContent = pct + '%';
+        const elapsed = (performance.now() - startedAt) / 1000;
+        const speed = elapsed > 0.25 && e.loaded > 0 ? ' · ' + fmtSize(e.loaded / elapsed) + '/s' : '';
+        setState(row, pct + '%' + speed, 'active');
       }}
     }};
     xhr.onload = () => {{
+      row.dataset.done = '1';
       if (xhr.status >= 200 && xhr.status < 300) {{
         fill.style.width = '100%';
         fill.classList.add('done');
-        state.textContent = 'Sent';
-        state.classList.add('ok');
+        setState(row, 'Sent', 'ok');
+        syncClearButton();
         resolve();
       }} else {{
-        state.textContent = 'Failed';
-        state.classList.add('err');
+        fill.style.width = '100%';
+        fill.classList.add('err');
+        setState(row, 'Failed', 'err');
+        syncClearButton();
         reject(new Error(xhr.responseText || 'Upload failed'));
       }}
     }};
     xhr.onerror = () => {{
-      state.textContent = 'Error';
-      state.classList.add('err');
+      row.dataset.done = '1';
+      fill.style.width = '100%';
+      fill.classList.add('err');
+      setState(row, 'Connection error', 'err');
+      syncClearButton();
       reject(new Error('Network error'));
     }};
     xhr.send(file);
   }});
 }}
 
-picker.addEventListener('change', async () => {{
-  const files = Array.from(picker.files || []);
-  picker.value = '';
+async function drainQueue() {{
+  if (processing) return;
+  processing = true;
+  while (pendingQueue.length > 0) {{
+    const {{ file, row }} = pendingQueue.shift();
+    try {{
+      await uploadOne(file, row);
+    }} catch (_) {{}}
+  }}
+  processing = false;
+}}
+
+function enqueueFiles(fileList) {{
+  const files = Array.from(fileList || []);
   if (!files.length) return;
-  const items = files.map((file) => {{
+  for (const file of files) {{
     const row = document.createElement('div');
     row.className = 'up-row';
-    const meta = document.createElement('div');
-    meta.className = 'up-top';
+    const top = document.createElement('div');
+    top.className = 'up-top';
+    const info = document.createElement('div');
+    info.className = 'up-file';
     const nm = document.createElement('span');
     nm.className = 'up-name';
     nm.textContent = file.name;
+    const sz = document.createElement('span');
+    sz.className = 'up-size';
+    sz.textContent = fmtSize(file.size);
+    info.append(nm, sz);
     const st = document.createElement('span');
     st.className = 'up-state';
-    st.textContent = 'Queued · ' + fmtSize(file.size);
-    meta.append(nm, st);
+    st.textContent = 'Queued';
+    top.append(info, st);
     const track = document.createElement('div');
     track.className = 'bar';
     const fill = document.createElement('div');
     fill.className = 'bar-fill';
     track.appendChild(fill);
-    row.append(meta, track);
+    row.append(top, track);
     queueEl.prepend(row);
-    return {{ file, row }};
-  }});
-  for (const {{ file, row }} of items) {{
-    try {{
-      await uploadOne(file, row);
-    }} catch (_) {{}}
+    pendingQueue.push({{ file, row }});
+  }}
+  drainQueue();
+}}
+
+picker.addEventListener('change', () => {{
+  enqueueFiles(picker.files);
+  picker.value = '';
+}});
+
+let dragDepth = 0;
+dropzone.addEventListener('dragenter', (e) => {{
+  e.preventDefault();
+  dragDepth++;
+  dropzone.classList.add('drag-over');
+}});
+dropzone.addEventListener('dragover', (e) => {{
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+}});
+dropzone.addEventListener('dragleave', () => {{
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropzone.classList.remove('drag-over');
+}});
+dropzone.addEventListener('drop', (e) => {{
+  e.preventDefault();
+  dragDepth = 0;
+  dropzone.classList.remove('drag-over');
+  if (e.dataTransfer && e.dataTransfer.files) {{
+    enqueueFiles(e.dataTransfer.files);
   }}
 }});
 </script>

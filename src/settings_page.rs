@@ -28,10 +28,11 @@ enum Section {
     Torrents,
     Transfers,
     Advanced,
+    Licenses,
     About,
 }
 
-const SECTIONS: [(Section, &str, &str, &str); 6] = [
+const SECTIONS: [(Section, &str, &str, &str); 7] = [
     (
         Section::General,
         "General",
@@ -61,6 +62,12 @@ const SECTIONS: [(Section, &str, &str, &str); 6] = [
         "Advanced",
         "visuals/controls.svg",
         "settings-advanced",
+    ),
+    (
+        Section::Licenses,
+        "Licenses",
+        "visuals/file.svg",
+        "settings-licenses",
     ),
     (Section::About, "About", "icons/info.svg", "settings-about"),
 ];
@@ -740,32 +747,32 @@ impl SettingsPage {
             )
     }
 
-    fn row_icon(title: &str) -> Option<&'static str> {
+    fn row_badge(title: &str) -> Option<(&'static str, u32)> {
         match title {
-            "App updates" => Some("icons/refresh.svg"),
-            "Device name" => Some("visuals/transfer.svg"),
-            "Start with Windows" => Some("visuals/power.svg"),
-            "Dark mode" => Some("visuals/moon.svg"),
-            "Watch clipboard for links" => Some("visuals/clipboard.svg"),
-            "Notify when download completes" => Some("visuals/done.svg"),
-            "Download folder" => Some("visuals/folder.svg"),
-            "Duplicate files" => Some("icons/copy.svg"),
-            "Extract ZIP files automatically" => Some("visuals/archive.svg"),
-            "Network merging" => Some("visuals/networks.svg"),
-            "Max simultaneous downloads" => Some("visuals/downloads.svg"),
-            "Download speed limit" => Some("visuals/speed.svg"),
-            "Upload speed limit" => Some("icons/up.svg"),
-            "Don't seed torrents" => Some("visuals/magnet.svg"),
-            "Remove torrent after completion" => Some("icons/delete.svg"),
-            "Auto-accept files from paired devices" => Some("icons/link.svg"),
-            "Transfer port" => Some("visuals/networks.svg"),
-            "yt-dlp" => Some("icons/download.svg"),
-            "FFmpeg" => Some("visuals/media.svg"),
-            "Node.js" => Some("visuals/controls.svg"),
-            "Diagnostics report" => Some("visuals/file.svg"),
-            "Version" => Some("icons/brand.svg"),
-            "License" => Some("visuals/file.svg"),
-            "Source code" => Some("icons/link.svg"),
+            "App updates" => Some(("icons/refresh.svg", 0x227af3)),
+            "Device name" => Some(("visuals/transfer.svg", 0x0d9488)),
+            "Start with Windows" => Some(("visuals/power.svg", 0x16a34a)),
+            "Dark mode" => Some(("visuals/moon.svg", 0x4f46e5)),
+            "Watch clipboard for links" => Some(("visuals/clipboard.svg", 0xea580c)),
+            "Notify when download completes" => Some(("visuals/done.svg", 0xe11d48)),
+            "Download folder" => Some(("visuals/folder.svg", 0x0284c7)),
+            "Duplicate files" => Some(("icons/copy.svg", 0x7c3aed)),
+            "Extract ZIP files automatically" => Some(("visuals/archive.svg", 0xd97706)),
+            "Network merging" => Some(("visuals/networks.svg", 0x0d9488)),
+            "Max simultaneous downloads" => Some(("visuals/downloads.svg", 0x2563eb)),
+            "Download speed limit" => Some(("visuals/speed.svg", 0x0891b2)),
+            "Upload speed limit" => Some(("icons/up.svg", 0x059669)),
+            "Don't seed torrents" => Some(("visuals/magnet.svg", 0x9333ea)),
+            "Remove torrent after completion" => Some(("icons/delete.svg", 0xdc2626)),
+            "Auto-accept files from paired devices" => Some(("icons/link.svg", 0x16a34a)),
+            "Transfer port" => Some(("visuals/networks.svg", 0x0891b2)),
+            "yt-dlp" => Some(("icons/download.svg", 0xe11d48)),
+            "FFmpeg" => Some(("visuals/media.svg", 0x7c3aed)),
+            "Node.js" => Some(("visuals/controls.svg", 0x15803d)),
+            "Diagnostics report" => Some(("visuals/file.svg", 0x475569)),
+            "Version" => Some(("icons/brand.svg", 0x227af3)),
+            "License" => Some(("visuals/file.svg", 0x059669)),
+            "Source code" => Some(("icons/link.svg", 0x4f46e5)),
             _ => None,
         }
     }
@@ -781,8 +788,12 @@ impl SettingsPage {
             .min_w(px(0.))
             .min_h(px(68.))
             .py(px(14.))
-            .when_some(Self::row_icon(title), |el, icon| {
-                el.child(crate::ui::icon_badge(icon, 41., theme))
+            .when_some(Self::row_badge(title), |el, (icon, color)| {
+                el.child(crate::ui::solid_icon_badge(
+                    icon,
+                    41.,
+                    gpui::rgb(color).into(),
+                ))
             })
             .child(
                 div()
@@ -936,7 +947,7 @@ impl SettingsPage {
                         select(page, value, window, cx);
                         page.autosave(cx);
                     }))
-                    .child(crate::ui::label(text));
+                    .child(crate::ui::active_label(text));
                 crate::ui::animated_segment(
                     seg,
                     SharedString::from(format!("spring-{id}")),
@@ -977,7 +988,7 @@ impl SettingsPage {
                             .aria_selected(active)
                             .gap(px(7.))
                             .text_size(px(13.))
-                            .px(px(if show_icons { 11. } else { 8. }))
+                            .px(px(if show_icons { 11. } else { 6. }))
                             .when(show_icons, |el| {
                                 el.child(svg().path(icon).size(px(16.)).flex_shrink_0().text_color(
                                     if active {
@@ -987,7 +998,7 @@ impl SettingsPage {
                                     },
                                 ))
                             })
-                            .child(crate::ui::label(label))
+                            .child(crate::ui::active_label(label))
                             .on_click(cx.listener(
                                 move |page, _, _, cx| {
                                     page.section = section;
@@ -1017,6 +1028,7 @@ impl Render for SettingsPage {
             Section::Torrents => self.torrents_section(theme, cx).into_any_element(),
             Section::Transfers => self.transfers_section(theme, cx).into_any_element(),
             Section::Advanced => self.advanced_section(theme, cx).into_any_element(),
+            Section::Licenses => self.licenses_section(theme).into_any_element(),
             Section::About => self.about_section(theme, cx).into_any_element(),
         };
 
@@ -1042,7 +1054,7 @@ impl Render for SettingsPage {
                     .gap(px(16.))
                     .child(crate::ui::page_header_row("Settings", "", div(), theme))
                     .child(self.section_tabs(
-                        crate::shell::workspace_width(window, cx) >= px(700.),
+                        crate::shell::workspace_width(window, cx) >= px(820.),
                         theme,
                         cx,
                     ))
@@ -1343,10 +1355,34 @@ mod tests {
         assert!(page.read_with(&cx, |page, _| page.draft == Settings::from(&page.saved)));
     }
 
+    #[test]
+    fn settings_row_icons_use_distinct_solid_colors() {
+        let general = [
+            "App updates",
+            "Device name",
+            "Start with Windows",
+            "Dark mode",
+            "Watch clipboard for links",
+            "Notify when download completes",
+        ];
+        let colors: std::collections::HashSet<u32> = general
+            .iter()
+            .map(|title| {
+                let (_, color) = SettingsPage::row_badge(title).unwrap();
+                let hsla: gpui::Hsla = gpui::rgb(color).into();
+                assert_eq!(hsla.a, 1.0, "{title} badge must be solid");
+                color
+            })
+            .collect();
+        assert_eq!(colors.len(), general.len());
+    }
+
     #[gpui::test]
-    async fn about_tab_shows_version_licenses_and_hammerscale_links(cx: &mut TestAppContext) {
+    async fn about_and_licenses_tabs_are_separate_and_hammerscale_logo_opens_site(
+        cx: &mut TestAppContext,
+    ) {
         let (_page, mut cx) = settings_window(cx).await;
-        cx.simulate_resize(gpui::size(px(1180.), px(1400.)));
+        cx.simulate_resize(gpui::size(px(1180.), px(1000.)));
         draw(&mut cx);
         click(&mut cx, "settings-about");
         let version = cx.debug_bounds("about-version").unwrap();
@@ -1360,18 +1396,13 @@ mod tests {
         assert!(source_row.contains(&source.center()));
         assert!(version.top() > version_row.top() && version.bottom() < version_row.bottom());
         assert!(license.top() > license_row.top() && license.bottom() < license_row.bottom());
-        assert!(cx.debug_bounds("settings-license-Tokio").is_some());
-        assert!(
-            cx.debug_bounds("settings-license-Fluent System Icons")
-                .is_some()
-        );
+        assert!(cx.debug_bounds("settings-license-Tokio").is_none());
+        assert!(cx.debug_bounds("about-hammerscale-link").is_none());
 
         let attribution = cx.debug_bounds("about-hammerscale").unwrap();
-        let link = cx.debug_bounds("about-hammerscale-link").unwrap();
         let logo = cx.debug_bounds("about-hammerscale-logo").unwrap();
         let form = cx.debug_bounds("settings-scroll").unwrap();
-        assert!(link.top() > attribution.top() && link.bottom() < attribution.bottom());
-        assert!(logo.top() > link.bottom() && logo.bottom() <= attribution.bottom());
+        assert!(logo.top() > attribution.top() && logo.bottom() <= attribution.bottom());
         assert!(attribution.right() <= form.right() && attribution.bottom() <= form.bottom());
 
         cx.simulate_click(source.center(), Default::default());
@@ -1383,9 +1414,14 @@ mod tests {
         cx.simulate_click(logo.center(), Default::default());
         draw(&mut cx);
         assert_eq!(cx.opened_url().as_deref(), Some("https://hammerscale.net"));
-        cx.simulate_click(link.center(), Default::default());
-        draw(&mut cx);
-        assert_eq!(cx.opened_url().as_deref(), Some("https://hammerscale.net"));
+
+        click(&mut cx, "settings-licenses");
+        assert!(cx.debug_bounds("settings-license-Tokio").is_some());
+        assert!(
+            cx.debug_bounds("settings-license-Fluent System Icons")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("about-hammerscale").is_none());
     }
 
     #[gpui::test]

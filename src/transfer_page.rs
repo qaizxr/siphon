@@ -505,7 +505,7 @@ impl TransferPage {
                                 .size(px(14.))
                                 .when(selected, |el| el.text_color(theme.accent_text)),
                         )
-                        .child(crate::ui::label(label))
+                        .child(crate::ui::active_label(label))
                     }),
             )
     }

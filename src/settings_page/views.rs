@@ -594,11 +594,7 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    pub(super) fn about_section(
-        &self,
-        theme: &Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn licenses_section(&self, theme: &Palette) -> impl IntoElement {
         let licenses = [
             ("GPUI & GPUI Component", "Apache-2.0"),
             ("Tokio", "MIT"),
@@ -609,7 +605,7 @@ impl SettingsPage {
             ("Serde", "MIT OR Apache-2.0"),
             ("zip", "MIT"),
             ("qrcode", "MIT OR Apache-2.0"),
-            ("IBM Plex Sans", "SIL OFL 1.1"),
+            ("Inter", "SIL OFL 1.1"),
             ("Fluent System Icons", "MIT"),
             ("yt-dlp, FFmpeg, Node.js", "Installed separately"),
         ];
@@ -618,6 +614,14 @@ impl SettingsPage {
             .map(|(name, license)| Self::license_row(name, license, theme))
             .collect::<Vec<_>>();
 
+        Self::group("Open-source licenses", None, license_rows, theme)
+    }
+
+    pub(super) fn about_section(
+        &self,
+        theme: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -661,45 +665,20 @@ impl SettingsPage {
                 ],
                 theme,
             ))
-            .child(Self::group(
-                "Open-source licenses",
-                None,
-                license_rows,
-                theme,
-            ))
             .child(
                 div()
                     .debug_selector(|| "about-hammerscale".into())
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(2.))
+                    .gap(px(6.))
                     .pt(px(4.))
                     .pb(px(10.))
                     .child(
                         div()
                             .text_size(px(13.))
                             .text_color(theme.muted_foreground)
-                            .child("Built by Hammerscale"),
-                    )
-                    .child(
-                        div()
-                            .id("about-hammerscale-link")
-                            .debug_selector(|| "about-hammerscale-link".into())
-                            .role(gpui::Role::Link)
-                            .aria_label("hammerscale.net")
-                            .tab_index(0)
-                            .cursor_pointer()
-                            .rounded(px(6.))
-                            .px(px(6.))
-                            .text_size(px(13.))
-                            .text_color(theme.accent_text)
-                            .hover(|style| style.underline())
-                            .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.open_url("https://hammerscale.net");
-                            }))
-                            .child("hammerscale.net"),
+                            .child("Built by"),
                     )
                     .child(
                         div()
@@ -709,12 +688,15 @@ impl SettingsPage {
                             .aria_label("Hammerscale")
                             .tab_index(0)
                             .cursor_pointer()
-                            .mt(px(10.))
                             .rounded(px(12.))
                             .px(px(12.))
                             .py(px(8.))
                             .hover(|style| style.bg(theme.surface_hover.opacity(0.5)))
                             .focus_visible(|style| style.shadow(crate::ui::focus_ring(theme)))
+                            .tooltip(|window, cx| {
+                                gpui_component::tooltip::Tooltip::new("hammerscale.net")
+                                    .build(window, cx)
+                            })
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.open_url("https://hammerscale.net");
                             }))
