@@ -7,7 +7,7 @@ The running application is the reference for the desktop layout.
 ## Layout
 
 - [Shell](../src/shell.rs) owns navigation and window shortcuts. The selected route has a tinted background and an accent icon. Tooltips identify routes and shortcuts in either mode.
-- The sidebar is 226 px wide. Its header places the 34 px glossy Siphon mark and 21 px semibold name at the top, and **Ctrl+B** animates between the sidebar and a 78 px icon rail. The collapsed rail centers the mark at the top, while the footer pairs **Settings** with the rounded collapse button or stacks the expand button beneath it in the rail. Windows narrower than 1060 px always use the rail and hide the toggle. Use `workspace_width(window, cx)` for available page width.
+- The sidebar is 226 px wide. Its header places the 34 px glossy Siphon mark and 21 px semibold name at the top, and **Ctrl+B** animates between the sidebar and a 78 px icon rail. The collapsed rail centers the mark at the top, while the footer pairs **Settings** with the rounded collapse button or stacks the full-width expand button beneath it in the rail. Windows narrower than 1060 px always use the rail and hide the toggle. Use `workspace_width(window, cx)` for available page width.
 - The initial window is 1180 × 760. The minimum is 760 × 520. At heights of 690 px and above, the expanded sidebar shows live download activity. Short windows give priority to actions and file rows.
 - **List** is the default Downloads view. Each file has artwork, a status and actions. Open **New download** or press **Ctrl+L** to enter a link or choose a torrent. An empty queue shows the editor directly.
 - **Table** uses the icon rail, an inline link editor and compact sortable columns. Optional columns disappear as space narrows. The view switch keeps the search, status filter, selection and link draft.
@@ -56,7 +56,7 @@ Use [shared controls](../src/ui.rs) for consistent focus, text alignment and spa
 | --- | --- |
 | Sidebar header | 91 px high at full height (43 px in short windows), 34 px glossy app icon with a 10 px gap and 21 px semibold name |
 | Sidebar footer | Settings tab with the collapse button beside it, or centered beneath it in the icon rail |
-| Sidebar toggle | 34 px rounded square (9 px radius) in the sidebar footer, with an 18 px collapse icon and 20 px expand icon |
+| Sidebar toggle | 41 px rounded square (10 px radius) beside Settings, or full-width at 46 px high in the icon rail, with a 20 px icon |
 | Sidebar tab | 41 px high; 46 px in the icon rail |
 | Caption button | 48 px wide in the 35 px caption strip |
 | List row | 98 px high, 71 px when complete |
