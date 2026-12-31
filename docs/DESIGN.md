@@ -12,7 +12,7 @@ The running application is the reference for the desktop layout.
 - **Downloads** uses a single list view. Each file has Fluent Color artwork, a status and square outlined row actions matching the Download history button. Open **New download** or press **Ctrl+L** to enter a link or choose a torrent. An empty queue shows the editor directly.
 - **Share** keeps the file drop/list card on the left and a dedicated QR code card beside it on the right (stacking on narrow windows), so adding files keeps them in place inside the left card while the QR code remains visible next to them.
 - Empty views describe one next step. Use [layered icons](../src/ui/art.rs) at the size of desktop illustrations. Keep the surrounding space available for dragging files.
-- Settings sections keep independent scroll positions. Changes remain in a draft until the user saves or discards them.
+- Settings sections keep independent scroll positions. Changes save automatically as they are made.
 
 ## Windows commands
 

@@ -1,5 +1,7 @@
 //! Settings page: preferences form.
 
+use std::time::Duration;
+
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
@@ -17,6 +19,8 @@ use crate::ui::{
     toggle_visual, window_action_button,
 };
 
+const TEXT_SAVE_DELAY: Duration = Duration::from_millis(400);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     General,
@@ -24,9 +28,10 @@ enum Section {
     Torrents,
     Transfers,
     Advanced,
+    About,
 }
 
-const SECTIONS: [(Section, &str, &str, &str); 5] = [
+const SECTIONS: [(Section, &str, &str, &str); 6] = [
     (
         Section::General,
         "General",
@@ -57,6 +62,7 @@ const SECTIONS: [(Section, &str, &str, &str); 5] = [
         "visuals/controls.svg",
         "settings-advanced",
     ),
+    (Section::About, "About", "icons/info.svg", "settings-about"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +148,7 @@ pub struct SettingsPage {
     deps: Option<MediaDependencies>,
     deps_busy: bool,
     installing: Option<&'static str>,
-    saved_message: Option<SharedString>,
+    pending_text_save: Option<gpui::Task<()>>,
     tool_message: Option<SharedString>,
     tool_error: Option<SharedString>,
     error: Option<SharedString>,
@@ -154,7 +160,10 @@ impl SettingsPage {
         cx: &mut Context<Self>,
         backend: crate::backend::Backend,
     ) -> Self {
+        #[cfg(not(test))]
         let saved = prefs::snapshot();
+        #[cfg(test)]
+        let saved = Prefs::default();
         let draft = Settings::from(&saved);
         let device_name =
             cx.new(|cx| InputState::new(window, cx).default_value(saved.device_name.clone()));
@@ -171,52 +180,77 @@ impl SettingsPage {
                 .default_value(format_limit(saved.upload_limit_kbps, SpeedUnit::Mb))
         });
 
-        cx.subscribe(&device_name, |page, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                page.draft.device_name = page.device_name.read(cx).value().to_string();
-                page.saved_message = None;
-                cx.notify();
-            }
-        })
+        cx.subscribe(
+            &device_name,
+            |page, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    page.draft.device_name = page.device_name.read(cx).value().to_string();
+                    page.schedule_text_save(cx);
+                    cx.notify();
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => page.autosave(cx),
+                InputEvent::Focus => {}
+            },
+        )
         .detach();
-        cx.subscribe(&port, |page, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
+        cx.subscribe(&port, |page, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => {
                 page.port_text = page.port.read(cx).value().to_string();
-                page.saved_message = None;
+                page.schedule_text_save(cx);
                 cx.notify();
             }
+            InputEvent::Blur | InputEvent::PressEnter { .. } => page.autosave(cx),
+            InputEvent::Focus => {}
         })
         .detach();
-        cx.subscribe(&max_concurrent, |page, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                page.max_text = page.max_concurrent.read(cx).value().to_string();
-                page.saved_message = None;
-                cx.notify();
-            }
-        })
+        cx.subscribe(
+            &max_concurrent,
+            |page, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    page.max_text = page.max_concurrent.read(cx).value().to_string();
+                    page.schedule_text_save(cx);
+                    cx.notify();
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => page.autosave(cx),
+                InputEvent::Focus => {}
+            },
+        )
         .detach();
-        cx.subscribe(&speed_limit, |page, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                page.speed_text = page.speed_limit.read(cx).value().to_string();
-                page.saved_message = None;
-                cx.notify();
-            }
-        })
+        cx.subscribe(
+            &speed_limit,
+            |page, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    page.speed_text = page.speed_limit.read(cx).value().to_string();
+                    page.schedule_text_save(cx);
+                    cx.notify();
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => page.autosave(cx),
+                InputEvent::Focus => {}
+            },
+        )
         .detach();
-        cx.subscribe(&upload_limit, |page, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                page.upload_text = page.upload_limit.read(cx).value().to_string();
-                page.saved_message = None;
-                cx.notify();
-            }
-        })
+        cx.subscribe(
+            &upload_limit,
+            |page, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    page.upload_text = page.upload_limit.read(cx).value().to_string();
+                    page.schedule_text_save(cx);
+                    cx.notify();
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => page.autosave(cx),
+                InputEvent::Focus => {}
+            },
+        )
         .detach();
 
         subscribe_events(
             cx,
             &["prefs-updated", "peers-updated"],
             |page, _payload, cx| {
-                page.saved = prefs::snapshot();
+                #[cfg(not(test))]
+                {
+                    page.saved = prefs::snapshot();
+                }
                 page.refresh_adapters(cx);
                 cx.notify();
             },
@@ -247,7 +281,7 @@ impl SettingsPage {
             deps: None,
             deps_busy: false,
             installing: None,
-            saved_message: None,
+            pending_text_save: None,
             tool_message: None,
             tool_error: None,
             error: None,
@@ -301,50 +335,51 @@ impl SettingsPage {
         }
     }
 
-    fn is_dirty(&self) -> bool {
-        let saved = &self.saved;
-        self.draft != Settings::from(saved)
-            || self.port_text != saved.port.to_string()
-            || self.max_text != saved.max_concurrent_downloads.to_string()
-            || self.speed_text != format_limit(saved.speed_limit_kbps, self.speed_unit)
-            || self.upload_text != format_limit(saved.upload_limit_kbps, self.upload_unit)
+    fn schedule_text_save(&mut self, cx: &mut Context<Self>) {
+        self.pending_text_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TEXT_SAVE_DELAY).await;
+            this.update(cx, |page, cx| {
+                page.autosave(cx);
+            })
+            .ok();
+        }));
     }
 
-    fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let saved = self.saved.clone();
-        self.device_name.update(cx, |state, cx| {
-            state.set_value(saved.device_name.clone(), window, cx)
-        });
-        self.port.update(cx, |state, cx| {
-            state.set_value(saved.port.to_string(), window, cx)
-        });
-        self.max_concurrent.update(cx, |state, cx| {
-            state.set_value(saved.max_concurrent_downloads.to_string(), window, cx)
-        });
-        self.speed_text = format_limit(saved.speed_limit_kbps, self.speed_unit);
-        self.upload_text = format_limit(saved.upload_limit_kbps, self.upload_unit);
-        let speed_text = self.speed_text.clone();
-        self.speed_limit
-            .update(cx, |state, cx| state.set_value(speed_text, window, cx));
-        let upload_text = self.upload_text.clone();
-        self.upload_limit
-            .update(cx, |state, cx| state.set_value(upload_text, window, cx));
-        self.port_text = saved.port.to_string();
-        self.max_text = saved.max_concurrent_downloads.to_string();
+    fn persist_settings(&mut self, next: Settings) -> Result<Prefs, String> {
+        #[cfg(test)]
+        {
+            let mut saved = self.saved.clone();
+            next.apply(&mut saved);
+            Ok(saved)
+        }
+        #[cfg(not(test))]
+        {
+            if let Err(message) = std::fs::create_dir_all(&next.download_dir) {
+                return Err(format!("Cannot create download folder: {message}"));
+            }
+            let previous = prefs::snapshot();
+            let startup_changed = next.start_with_windows != previous.start_with_windows;
+            if startup_changed
+                && let Err(err) = platform::set_start_with_windows(next.start_with_windows)
+            {
+                return Err(err);
+            }
+            let result = prefs::update(|current| next.apply(current));
+            if result.is_err()
+                && startup_changed
+                && let Err(rollback) = platform::set_start_with_windows(previous.start_with_windows)
+            {
+                eprintln!("Failed to roll back start_with_windows: {rollback}");
+            }
+            result
+        }
     }
 
-    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.draft = Settings::from(&self.saved);
-        self.sync_inputs(window, cx);
-        self.error = None;
-        self.saved_message = None;
-        cx.notify();
-    }
+    fn autosave(&mut self, cx: &mut Context<Self>) {
+        self.pending_text_save = None;
 
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fail = |page: &mut Self, cx: &mut Context<Self>, message: String| {
             page.error = Some(message.into());
-            page.saved_message = None;
             cx.notify();
         };
 
@@ -388,33 +423,18 @@ impl SettingsPage {
         if let Err(message) = prefs::normalize_for_save(&mut next) {
             return fail(self, cx, message);
         }
-
-        if let Err(message) = std::fs::create_dir_all(&next.download_dir) {
-            return fail(
-                self,
-                cx,
-                format!("Cannot create download folder: {message}"),
-            );
+        if next == Settings::from(&self.saved) {
+            self.error = None;
+            cx.notify();
+            return;
         }
 
-        let previous = prefs::snapshot();
-        let startup_changed = next.start_with_windows != previous.start_with_windows;
-        if startup_changed
-            && let Err(err) = platform::set_start_with_windows(next.start_with_windows)
-        {
-            return fail(self, cx, err);
-        }
-        let result = prefs::update(|current| next.apply(current));
-        if result.is_err()
-            && startup_changed
-            && let Err(rollback) = platform::set_start_with_windows(previous.start_with_windows)
-        {
-            eprintln!("Failed to roll back start_with_windows: {rollback}");
-        }
-
-        match result {
+        #[cfg(not(test))]
+        let previous_port = self.saved.port;
+        match self.persist_settings(next) {
             Ok(saved) => {
-                if saved.port != previous.port {
+                #[cfg(not(test))]
+                if saved.port != previous_port {
                     siphon_core::lan::start(self.backend.lan.clone());
                 }
                 let torrents = self.backend.torrents.clone();
@@ -425,16 +445,12 @@ impl SettingsPage {
                     async move { torrents.apply_limits(download_limit, upload_limit).await },
                     |_page, (), _cx| {},
                 );
-                self.saved = saved.clone();
-                self.draft = Settings::from(&saved);
-                self.sync_inputs(window, cx);
+                self.saved = saved;
+                self.draft = Settings::from(&self.saved);
                 self.error = None;
-                self.saved_message = Some("Settings saved.".into());
-                window.refresh();
             }
             Err(message) => {
                 self.error = Some(message.into());
-                self.saved_message = None;
             }
         }
         cx.notify();
@@ -445,7 +461,6 @@ impl SettingsPage {
             Ok(kbps) => kbps,
             Err(message) => {
                 self.error = Some(message.into());
-                self.saved_message = None;
                 cx.notify();
                 return;
             }
@@ -464,7 +479,6 @@ impl SettingsPage {
             Ok(kbps) => kbps,
             Err(message) => {
                 self.error = Some(message.into());
-                self.saved_message = None;
                 cx.notify();
                 return;
             }
@@ -717,7 +731,7 @@ impl SettingsPage {
                     .flex_col()
                     .flex_shrink_0()
                     .min_w(px(0.))
-                    .px(px(20.))
+                    .px(px(14.))
                     .children(rows.into_iter().enumerate().map(|(index, row)| {
                         div()
                             .when(index > 0, |el| el.border_t_1().border_color(theme.border))
@@ -730,21 +744,28 @@ impl SettingsPage {
         match title {
             "App updates" => Some("icons/refresh.svg"),
             "Device name" => Some("visuals/transfer.svg"),
+            "Start with Windows" => Some("visuals/power.svg"),
             "Dark mode" => Some("visuals/moon.svg"),
             "Watch clipboard for links" => Some("visuals/clipboard.svg"),
             "Notify when download completes" => Some("visuals/done.svg"),
             "Download folder" => Some("visuals/folder.svg"),
             "Duplicate files" => Some("icons/copy.svg"),
+            "Extract ZIP files automatically" => Some("visuals/archive.svg"),
             "Network merging" => Some("visuals/networks.svg"),
             "Max simultaneous downloads" => Some("visuals/downloads.svg"),
             "Download speed limit" => Some("visuals/speed.svg"),
             "Upload speed limit" => Some("icons/up.svg"),
+            "Don't seed torrents" => Some("visuals/magnet.svg"),
+            "Remove torrent after completion" => Some("icons/delete.svg"),
             "Auto-accept files from paired devices" => Some("icons/link.svg"),
             "Transfer port" => Some("visuals/networks.svg"),
             "yt-dlp" => Some("icons/download.svg"),
             "FFmpeg" => Some("visuals/media.svg"),
             "Node.js" => Some("visuals/controls.svg"),
             "Diagnostics report" => Some("visuals/file.svg"),
+            "Version" => Some("icons/brand.svg"),
+            "License" => Some("visuals/file.svg"),
+            "Source code" => Some("icons/link.svg"),
             _ => None,
         }
     }
@@ -823,8 +844,7 @@ impl SettingsPage {
     ) -> gpui::AnyElement {
         let change = move |page: &mut Self, cx: &mut Context<Self>| {
             set(&mut page.draft, !checked);
-            page.saved_message = None;
-            cx.notify();
+            page.autosave(cx);
         };
         Self::row(title, description.map(str::to_owned), theme)
             .id(SharedString::from(format!("setting-row-{title}")))
@@ -847,14 +867,13 @@ impl SettingsPage {
 
     fn appearance_setting_row(&self, theme: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let checked = crate::theme::dark_mode();
-        let change = move |page: &mut Self, cx: &mut Context<Self>| {
+        let change = move |_page: &mut Self, cx: &mut Context<Self>| {
             let enabled = !crate::theme::dark_mode();
             crate::theme::set_dark_mode(enabled, cx);
             #[cfg(not(test))]
             if let Err(error) = prefs::update(|p| p.dark_mode = enabled) {
                 log::warn!("Could not save appearance: {error}");
             }
-            page.saved_message = None;
             cx.notify();
         };
         Self::row(
@@ -915,8 +934,7 @@ impl SettingsPage {
                     .debug_selector(move || id.to_owned())
                     .on_click(cx.listener(move |page, _, window, cx| {
                         select(page, value, window, cx);
-                        page.saved_message = None;
-                        cx.notify();
+                        page.autosave(cx);
                     }))
                     .child(crate::ui::label(text));
                 crate::ui::animated_segment(
@@ -986,69 +1004,6 @@ impl SettingsPage {
                 ),
         )
     }
-
-    fn footer(&self, theme: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let dirty = self.is_dirty();
-        div()
-            .debug_selector(|| "settings-save-bar".into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(8.))
-            .min_h(px(32.))
-            .text_size(px(12.))
-            .child(
-                crate::ui::label(concat!("Siphon ", env!("CARGO_PKG_VERSION")))
-                    .debug_selector(|| "settings-version".into())
-                    .text_color(theme.muted_foreground),
-            )
-            .child(div().flex_1())
-            .when(dirty, |el| {
-                el.child(
-                    div()
-                        .id("settings-unsaved")
-                        .role(gpui::Role::Status)
-                        .text_color(theme.warning)
-                        .child(crate::ui::label("Unsaved changes")),
-                )
-                .child(
-                    window_action_button(
-                        "discard-settings",
-                        "Discard",
-                        false,
-                        theme,
-                        cx,
-                        Self::discard,
-                    )
-                    .map(Self::control_focus)
-                    .debug_selector(|| "discard-settings".into()),
-                )
-            })
-            .when_some(
-                self.saved_message
-                    .clone()
-                    .filter(|_| !dirty && self.error.is_none()),
-                |el, msg| {
-                    el.child(
-                        div()
-                            .id("settings-saved")
-                            .role(gpui::Role::Status)
-                            .debug_selector(|| "settings-saved".into())
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .text_color(theme.success)
-                            .child(
-                                svg()
-                                    .path("icons/check.svg")
-                                    .size(px(14.))
-                                    .text_color(theme.success),
-                            )
-                            .child(crate::ui::label(msg)),
-                    )
-                },
-            )
-    }
 }
 mod updates;
 mod views;
@@ -1062,18 +1017,8 @@ impl Render for SettingsPage {
             Section::Torrents => self.torrents_section(theme, cx).into_any_element(),
             Section::Transfers => self.transfers_section(theme, cx).into_any_element(),
             Section::Advanced => self.advanced_section(theme, cx).into_any_element(),
+            Section::About => self.about_section(theme, cx).into_any_element(),
         };
-
-        let save_button = window_action_button(
-            "save-settings",
-            crate::ui::icon_label("icons/check.svg", "Save changes"),
-            true,
-            theme,
-            cx,
-            Self::save,
-        )
-        .map(Self::control_focus)
-        .debug_selector(|| "save-settings".into());
 
         div()
             .flex()
@@ -1095,12 +1040,7 @@ impl Render for SettingsPage {
                     .min_w_0()
                     .min_h_0()
                     .gap(px(16.))
-                    .child(crate::ui::page_header_row(
-                        "Settings",
-                        "",
-                        save_button,
-                        theme,
-                    ))
+                    .child(crate::ui::page_header_row("Settings", "", div(), theme))
                     .child(self.section_tabs(
                         crate::shell::workspace_width(window, cx) >= px(700.),
                         theme,
@@ -1112,6 +1052,7 @@ impl Render for SettingsPage {
                             .aria_label(SECTIONS[self.section as usize].1)
                             .debug_selector(|| "settings-scroll".into())
                             .p(px(0.))
+                            .pr(px(16.))
                             .child(crate::ui::fade_in_view(
                                 ("settings-section", self.section as usize),
                                 div().flex_shrink_0().child(section),
@@ -1130,8 +1071,7 @@ impl Render for SettingsPage {
                                 .text_color(theme.destructive)
                                 .child(message),
                         )
-                    })
-                    .child(self.footer(theme, cx)),
+                    }),
             )
     }
 }
@@ -1195,10 +1135,13 @@ mod tests {
         for width in [592., 1180.] {
             cx.simulate_resize(gpui::size(px(width), px(760.)));
             draw(&mut cx);
+            let form = cx.debug_bounds("settings-scroll").unwrap();
             let panel = cx.debug_bounds("settings-panel-Application").unwrap();
             let field = cx.debug_bounds("settings-row-Device name").unwrap();
             let startup = cx.debug_bounds("settings-row-Start with Windows").unwrap();
             let dark = cx.debug_bounds("settings-row-Dark mode").unwrap();
+            // Reserve the 16 px scrollbar gutter outside the panel.
+            assert!(panel.right() <= form.right() - px(16.));
             assert_eq!(startup.top() - field.bottom(), px(1.));
             assert_eq!(dark.top() - startup.bottom(), px(1.));
             let (scale, quads) =
@@ -1217,8 +1160,9 @@ mod tests {
                 assert!(panel.top() < row.top() && row.bottom() < panel.bottom());
                 assert!(row.top() < control.top() && control.bottom() < row.bottom());
                 assert_eq!(row.right(), control.right());
-                // 1 px panel border + 20 px panel padding.
-                assert_eq!(panel.right() - control.right(), px(21.));
+                // 1 px panel border + 14 px panel padding on both sides.
+                assert_eq!(row.left() - panel.left(), px(15.));
+                assert_eq!(panel.right() - control.right(), px(15.));
             }
         }
     }
@@ -1249,8 +1193,14 @@ mod tests {
                     && track.bottom() < form.top(),
                 "settings tab track at {width}: {track:?} vs {form:?}"
             );
-            assert!(track.left() < initial[0].left() && initial[4].right() < track.right());
+            assert!(
+                track.left() < initial[0].left()
+                    && initial[SECTIONS.len() - 1].right() < track.right()
+            );
             assert!(track.top() < initial[0].top() && initial[0].bottom() < track.bottom());
+            assert!(cx.debug_bounds("settings-save-bar").is_none());
+            assert!(cx.debug_bounds("settings-version").is_none());
+            assert!(cx.debug_bounds("save-settings").is_none());
             if width >= 1180. {
                 assert!(
                     track.size.width < form.size.width - px(100.),
@@ -1269,21 +1219,20 @@ mod tests {
                 assert_eq!(tab.size.height, px(29.));
                 assert!(tab.left() >= form.left() && tab.right() <= form.right());
                 assert!(tab.bottom() < form.top());
-                let version = cx.debug_bounds("settings-version").unwrap();
-                assert!(version.top() > form.bottom() && version.bottom() <= px(height));
+                assert!(form.bottom() <= px(height));
             }
         }
     }
 
     #[gpui::test]
-    async fn edits_survive_navigation_and_save_errors_stay_visible(cx: &mut TestAppContext) {
+    async fn edits_autosave_across_navigation_and_errors_stay_visible(cx: &mut TestAppContext) {
         let (page, mut cx) = settings_window(cx).await;
         cx.simulate_resize(gpui::size(px(592.), px(356.)));
         draw(&mut cx);
-        let version = cx.debug_bounds("settings-version").unwrap();
-        let header_save = cx.debug_bounds("save-settings").unwrap();
-        assert!(header_save.bottom() <= px(76.));
+        assert!(cx.debug_bounds("save-settings").is_none());
         assert!(cx.debug_bounds("discard-settings").is_none());
+        assert!(cx.debug_bounds("settings-save-bar").is_none());
+        assert!(cx.debug_bounds("settings-version").is_none());
         let form = cx.debug_bounds("settings-scroll").unwrap();
         cx.simulate_event(gpui::ScrollEvent {
             position: form.center(),
@@ -1292,7 +1241,8 @@ mod tests {
         });
         draw(&mut cx);
         click(&mut cx, "settings-row-Watch clipboard for links");
-        assert!(page.read_with(&cx, |page, _| page.is_dirty()));
+        assert!(page.read_with(&cx, |page, _| page.saved.clipboard_watcher));
+        assert!(page.read_with(&cx, |page, _| page.draft == Settings::from(&page.saved)));
         click(&mut cx, "settings-downloads");
         let policy_track = cx.debug_bounds("settings-group-Duplicate files").unwrap();
         let keep_both = cx.debug_bounds("policy-keep-both").unwrap();
@@ -1301,6 +1251,10 @@ mod tests {
         assert!(policy_track.top() < keep_both.top() && skip.bottom() < policy_track.bottom());
         assert_eq!(keep_both.top(), skip.top());
         click(&mut cx, "policy-skip");
+        assert_eq!(
+            page.read_with(&cx, |page, _| page.saved.conflict_policy),
+            ConflictPolicy::Skip
+        );
         let form = cx.debug_bounds("settings-scroll").unwrap();
         cx.simulate_event(gpui::ScrollEvent {
             position: form.center(),
@@ -1311,10 +1265,13 @@ mod tests {
         let unit = cx.debug_bounds("speed-unit-gb").unwrap();
         assert!(unit.right() <= form.right() && unit.bottom() <= form.bottom());
         click(&mut cx, "speed-unit-gb");
+        assert_eq!(
+            page.read_with(&cx, |page, _| page.speed_unit),
+            SpeedUnit::Gb
+        );
         click(&mut cx, "settings-advanced");
         page.update_in(&mut cx, |page, window, cx| {
-            assert_ne!(page.draft.clipboard_watcher, page.saved.clipboard_watcher);
-            assert_eq!(page.draft.conflict_policy, ConflictPolicy::Skip);
+            assert_eq!(page.saved.conflict_policy, ConflictPolicy::Skip);
             assert_eq!(page.speed_unit, SpeedUnit::Gb);
             page.port.update(cx, |input, cx| {
                 input.set_value("80", window, cx);
@@ -1323,25 +1280,52 @@ mod tests {
         });
         draw(&mut cx);
         assert!(page.read_with(&cx, |page, _| page.port_text == "80"));
-        click(&mut cx, "save-settings");
+        assert!(page.read_with(&cx, |page, _| page.error.is_none()));
+        cx.executor().advance_clock(Duration::from_millis(399));
+        draw(&mut cx);
+        assert!(page.read_with(&cx, |page, _| page.error.is_none()));
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        draw(&mut cx);
         let error = cx.debug_bounds("settings-error").unwrap();
-        let save = cx.debug_bounds("save-settings").unwrap();
-        let discard = cx.debug_bounds("discard-settings").unwrap();
-        assert_eq!(save, header_save);
-        assert!(error.bottom() <= version.top() && error.bottom() <= discard.top());
-        assert!(version.right() < discard.left());
-        assert!(discard.right() <= px(592. - 16.));
-        assert!(save.right() <= px(592. - 16.));
-        click(&mut cx, "discard-settings");
-        assert!(!page.read_with(&cx, |page, _| page.is_dirty()));
-        assert!(cx.debug_bounds("discard-settings").is_none());
+        let form = cx.debug_bounds("settings-scroll").unwrap();
+        assert!(error.top() >= form.bottom());
+        assert!(error.bottom() <= px(356. - 16.));
+        assert!(!page.read_with(&cx, |page, _| page.saved.port == 80));
+
+        // Blur or Enter flushes a pending edit immediately and clears the error
+        // once the value is valid.
+        page.update_in(&mut cx, |page, window, cx| {
+            page.port.update(cx, |input, cx| {
+                input.set_value("8080", window, cx);
+                cx.emit(InputEvent::Change);
+                cx.emit(InputEvent::Blur);
+            });
+        });
+        draw(&mut cx);
+        assert_eq!(page.read_with(&cx, |page, _| page.saved.port), 8080);
         assert!(cx.debug_bounds("settings-error").is_none());
-        assert_eq!(cx.debug_bounds("save-settings").unwrap(), header_save);
-        assert_eq!(cx.debug_bounds("settings-version").unwrap(), version);
+        assert!(page.read_with(&cx, |page, _| page.port_text == "8080"));
+
+        // The 400 ms debounce saves valid text without needing a blur.
+        page.update_in(&mut cx, |page, window, cx| {
+            page.port.update(cx, |input, cx| {
+                input.set_value("9090", window, cx);
+                cx.emit(InputEvent::Change);
+            });
+        });
+        draw(&mut cx);
+        assert_eq!(page.read_with(&cx, |page, _| page.saved.port), 8080);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        draw(&mut cx);
+        assert_eq!(page.read_with(&cx, |page, _| page.saved.port), 9090);
     }
 
     #[gpui::test]
-    async fn dark_mode_switch_applies_immediately_without_dirtying_draft(cx: &mut TestAppContext) {
+    async fn dark_mode_switch_applies_immediately_without_touching_settings(
+        cx: &mut TestAppContext,
+    ) {
         let (page, mut cx) = settings_window(cx).await;
         cx.simulate_resize(gpui::size(px(1180.), px(760.)));
         draw(&mut cx);
@@ -1353,10 +1337,55 @@ mod tests {
 
         click(&mut cx, "settings-row-Dark mode");
         assert_eq!(crate::theme::dark_mode(), !initial);
-        assert!(!page.read_with(&cx, |page, _| page.is_dirty()));
+        assert!(page.read_with(&cx, |page, _| page.draft == Settings::from(&page.saved)));
         click(&mut cx, "settings-control-Dark mode");
         assert_eq!(crate::theme::dark_mode(), initial);
-        assert!(!page.read_with(&cx, |page, _| page.is_dirty()));
+        assert!(page.read_with(&cx, |page, _| page.draft == Settings::from(&page.saved)));
+    }
+
+    #[gpui::test]
+    async fn about_tab_shows_version_licenses_and_hammerscale_links(cx: &mut TestAppContext) {
+        let (_page, mut cx) = settings_window(cx).await;
+        cx.simulate_resize(gpui::size(px(1180.), px(1400.)));
+        draw(&mut cx);
+        click(&mut cx, "settings-about");
+        let version = cx.debug_bounds("about-version").unwrap();
+        let license = cx.debug_bounds("about-license").unwrap();
+        let source = cx.debug_bounds("open-source-code").unwrap();
+        let version_row = cx.debug_bounds("settings-row-Version").unwrap();
+        let license_row = cx.debug_bounds("settings-row-License").unwrap();
+        let source_row = cx.debug_bounds("settings-row-Source code").unwrap();
+        assert!(version_row.contains(&version.center()));
+        assert!(license_row.contains(&license.center()));
+        assert!(source_row.contains(&source.center()));
+        assert!(version.top() > version_row.top() && version.bottom() < version_row.bottom());
+        assert!(license.top() > license_row.top() && license.bottom() < license_row.bottom());
+        assert!(cx.debug_bounds("settings-license-Tokio").is_some());
+        assert!(
+            cx.debug_bounds("settings-license-Fluent System Icons")
+                .is_some()
+        );
+
+        let attribution = cx.debug_bounds("about-hammerscale").unwrap();
+        let link = cx.debug_bounds("about-hammerscale-link").unwrap();
+        let logo = cx.debug_bounds("about-hammerscale-logo").unwrap();
+        let form = cx.debug_bounds("settings-scroll").unwrap();
+        assert!(link.top() > attribution.top() && link.bottom() < attribution.bottom());
+        assert!(logo.top() > link.bottom() && logo.bottom() <= attribution.bottom());
+        assert!(attribution.right() <= form.right() && attribution.bottom() <= form.bottom());
+
+        cx.simulate_click(source.center(), Default::default());
+        draw(&mut cx);
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/qaizxr/siphon")
+        );
+        cx.simulate_click(logo.center(), Default::default());
+        draw(&mut cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://hammerscale.net"));
+        cx.simulate_click(link.center(), Default::default());
+        draw(&mut cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://hammerscale.net"));
     }
 
     #[gpui::test]
@@ -1364,7 +1393,6 @@ mod tests {
         let (page, mut cx) = settings_window(cx).await;
         draw(&mut cx);
         cx.update(|window, cx| {
-            window.focus_next(cx);
             window.focus_next(cx);
             window.focus_next(cx);
         });

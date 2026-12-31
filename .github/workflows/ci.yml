@@ -27,3 +27,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Compile Inno Setup script smoke check
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            Write-Host "Inno Setup 6 not pre-installed on runner; skipping smoke check."
+            exit 0
+          }
+          $tmp = Join-Path $env:RUNNER_TEMP 'siphon-iss-check'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $dummyExe = Join-Path $tmp 'siphon-desktop.exe'
+          $dummyDll = Join-Path $tmp 'vcruntime140.dll'
+          $dummyIco = Get-ChildItem -Path target\debug\build -Recurse -Filter siphon.ico |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $dummyIco) { throw 'Could not locate generated siphon.ico.' }
+          Set-Content -Path $dummyExe -Value 'stub' -NoNewline
+          Set-Content -Path $dummyDll -Value 'stub' -NoNewline
+          & $compiler /Qp "/O$tmp" '/DAppVersion=0.0.1' "/DAppBinary=$dummyExe" "/DAppIcon=$dummyIco" "/DRuntimeDll=$dummyDll" installer/Siphon.iss
+          if ($LASTEXITCODE) { throw 'Inno Setup script compilation failed.' }

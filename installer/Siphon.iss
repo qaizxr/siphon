@@ -75,8 +75,74 @@ Root: HKCU; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: str
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,Siphon}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Flags: nowait skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate
 
 [Code]
+const
+  SYNCHRONIZE = $00100000;
+  WAIT_OBJECT_0 = $00000000;
+  WAIT_TIMEOUT = $00000102;
+
+function OpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(hHandle: THandle; dwMilliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function HasCommandLineSwitch(const Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(I), Name) = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function InitializeSetup(): Boolean;
+var
+  WaitPidText: String;
+  WaitPid: Integer;
+  ProcHandle: THandle;
+  WaitRes: DWORD;
+begin
+  Result := True;
+  WaitPidText := Trim(ExpandConstant('{param:SIPHONWAITPID|}'));
+  if WaitPidText <> '' then
+  begin
+    WaitPid := StrToIntDef(WaitPidText, 0);
+    if WaitPid > 0 then
+    begin
+      ProcHandle := OpenProcess(SYNCHRONIZE, False, WaitPid);
+      if ProcHandle <> 0 then
+      begin
+        try
+          WaitRes := WaitForSingleObject(ProcHandle, 30000);
+          if WaitRes <> WAIT_OBJECT_0 then
+          begin
+            Log(Format('Waiting for parent Siphon process %d did not succeed (result=%u).', [WaitPid, WaitRes]));
+            Result := False;
+            Exit;
+          end;
+        finally
+          CloseHandle(ProcHandle);
+        end;
+      end;
+    end;
+  end;
+end;
+
+function ShouldRelaunchAfterSilentUpdate(): Boolean;
+begin
+  Result := HasCommandLineSwitch('/SIPHONRELAUNCH');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   RunKey, Command, ExpectedCommand, ExpectedIcon, Value: String;
