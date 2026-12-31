@@ -1,9 +1,9 @@
 Microsoft Fluent System Icons (Filled & Color)
 https://github.com/microsoft/fluentui-system-icons
 Source package @fluentui/svg-icons 1.1.348 (filled 16px/20px UI icons in assets/icons/
-and Color 24px/32px/48px file & device icons in assets/visuals/).
+and Color 24px/32px/48px file, device & empty-state icons in assets/visuals/).
 The SVGs use Siphon's filenames; UI icons inherit the current color.
-The Siphon mark, magnet, maximize (square) and restore are original artwork.
+The Siphon mark and magnet are original artwork.
 
 MIT License
 
