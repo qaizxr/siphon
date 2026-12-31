@@ -44,6 +44,11 @@ const IBM_PLEX_SANS: [&[u8]; 4] = [
 /// were accepted; the app falls back to the system font when they are not.
 pub fn load(cx: &App) -> bool {
     cx.text_system()
-        .add_fonts(IBM_PLEX_SANS.iter().map(|font| Cow::Borrowed(*font)).collect())
+        .add_fonts(
+            IBM_PLEX_SANS
+                .iter()
+                .map(|font| Cow::Borrowed(*font))
+                .collect(),
+        )
         .is_ok()
 }
