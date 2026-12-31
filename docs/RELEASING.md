@@ -26,6 +26,7 @@ configured in GitHub Actions:
 
 ```bash
 openssl genpkey -algorithm ED25519 -out siphon-update-private.pem
+openssl pkey -in siphon-update-private.pem -pubout -out siphon-update-public.pem
 openssl pkey -in siphon-update-private.pem -pubout -outform DER | tail -c 32 | base64 -w0
 ```
 
@@ -36,7 +37,8 @@ openssl pkey -in siphon-update-private.pem -pubout -outform DER | tail -c 32 | b
    Variable** named `SIPHON_UPDATE_PUBLIC_KEY` (embedded into `siphon-desktop.exe`
    at build time).
 3. Keep `siphon-update-private.pem` stored safely offline and never commit it to
-   the repository.
+   the repository. Optionally share `siphon-update-public.pem` in release notes
+   or documentation so users can verify `.sha256.sig` locally.
 
 If a build has no embedded public key, a release has no `.sha256.sig` asset, or
 Siphon is running outside its registered per-user Inno Setup installation (such

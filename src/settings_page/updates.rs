@@ -57,8 +57,19 @@ impl Updater {
         )
     }
 
+    fn schedule_next_check(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.next_check = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, Self::check).ok();
+        }));
+    }
+
     fn check(&mut self, cx: &mut Context<Self>) {
-        if self.checking || self.is_busy_installing() {
+        if self.checking {
+            return;
+        }
+        if self.is_busy_installing() {
+            self.schedule_next_check(RETRY_INTERVAL, cx);
             return;
         }
         let Some(task) = async_rt::try_spawn(async {
@@ -88,10 +99,7 @@ impl Updater {
             } else {
                 RETRY_INTERVAL
             };
-            self.next_check = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(delay).await;
-                this.update(cx, Self::check).ok();
-            }));
+            self.schedule_next_check(delay, cx);
             cx.notify();
             return;
         }
@@ -137,10 +145,7 @@ impl Updater {
                 RETRY_INTERVAL
             }
         };
-        self.next_check = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            this.update(cx, Self::check).ok();
-        }));
+        self.schedule_next_check(delay, cx);
         cx.notify();
     }
 
