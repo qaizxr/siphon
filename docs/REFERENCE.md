@@ -8,7 +8,7 @@
 - Pending download recovery records: `%LOCALAPPDATA%\Siphon\pending\`
 - Siphon-managed media tools: `%LOCALAPPDATA%\Siphon\bin\` (`yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`, `node.exe`)
 - Speed test history: `%LOCALAPPDATA%\Siphon\speedtest-history.json`
-- Default download folder: `Downloads\Siphon` (configurable in Settings)
+- Default download folder: `Downloads` (configurable in Settings)
 - In-progress direct downloads: hidden `.siphon-{id}.part` and `.siphon-{id}.state.json` files in the destination folder until finished or removed (legacy `.leach-{id}.part` and `.leach-{id}.state.json` files from older versions are still recognized, resumed, and cleaned up).
 
 Media tool resolution:
