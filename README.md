@@ -4,7 +4,7 @@
   <p>A native Windows download manager, multi-adapter accelerator, and LAN file transfer app built with Rust and GPUI.</p>
 
   <p>
-    <a href="https://github.com/qaizxr/siphon/releases/download/v3.0.1/Siphon-3.0.1-Setup-x64.exe"><img alt="Download Siphon v3.0.1 for Windows x64" src="https://img.shields.io/badge/Download-Windows_x64_v3.0.1-1C7ED6?style=flat-square&logo=windows11&logoColor=white"></a>
+    <a href="https://github.com/qaizxr/siphon/releases/download/v3.0.2/Siphon-3.0.2-Setup-x64.exe"><img alt="Download Siphon v3.0.2 for Windows x64" src="https://img.shields.io/badge/Download-Windows_x64_v3.0.2-1C7ED6?style=flat-square&logo=windows11&logoColor=white"></a>
     <a href="https://github.com/qaizxr/siphon/releases/latest"><img alt="Release Notes" src="https://img.shields.io/github/v/release/qaizxr/siphon?style=flat-square&logo=github&color=2d333b"></a>
     <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-2d333b?style=flat-square"></a>
   </p>
@@ -18,9 +18,9 @@
   </p>
 </div>
 
-![Siphon downloads view showing active, paused, and completed items with a live bandwidth graph](docs/images/downloads.png)
+![Siphon downloads page in dark mode with a link field and empty state](docs/images/downloads.png)
 
-*Screenshots show the current Windows source build with sample data.*
+*Screenshots show the current Windows source build in dark mode.*
 
 ## Features
 
@@ -39,36 +39,36 @@
 ### Networks
 Combine Ethernet, Wi-Fi, and other active adapters to merge throughput.
 
-![Networks page merging Ethernet and Wi-Fi throughput](docs/images/networks.png)
+![Networks page in dark mode with live bandwidth graphs and adapter list](docs/images/networks.png)
 
 ### LAN Transfer
 Send files and folders directly between paired PCs on your local network.
 
-![LAN Transfer page sending a folder to a paired laptop](docs/images/transfer.png)
+![LAN Transfer page in dark mode searching for nearby devices](docs/images/transfer.png)
 
 ### Browser Share
 Share files to any device via QR code, with approval-gated incoming uploads.
 
-![Browser Share page with QR code, shared files, and upload folder settings](docs/images/share.png)
+![Browser Share page in dark mode with QR code, share controls, and upload folder settings](docs/images/share.png)
 
 ### Speed Test
 Test download speed, upload speed, ping, and jitter per network adapter.
 
-![Speed Test page showing download, upload, ping, and jitter](docs/images/speed-test.png)
+![Speed Test page in dark mode showing download speed gauge, upload, ping, and jitter](docs/images/speed-test.png)
 
 ## Quick Start
 
-1. [Download Siphon 3.0.1 for Windows x64](https://github.com/qaizxr/siphon/releases/download/v3.0.1/Siphon-3.0.1-Setup-x64.exe) (Windows 10 or 11). Setup installs for the current user, adds a Start menu shortcut, and can register `.torrent` files and `magnet:` links.
+1. [Download Siphon 3.0.2 for Windows x64](https://github.com/qaizxr/siphon/releases/download/v3.0.2/Siphon-3.0.2-Setup-x64.exe) (Windows 10 or 11). Setup installs for the current user, adds a Start menu shortcut, and can register `.torrent` files and `magnet:` links.
 2. In **Downloads**, press <kbd>Ctrl</kbd> + <kbd>L</kbd>, paste a file, media, or magnet link, and press <kbd>Enter</kbd>. To add a `.torrent` file, press <kbd>Ctrl</kbd> + <kbd>O</kbd> or drop it on the window.
 3. For media downloads, open **Settings → Advanced** to install or check `yt-dlp`, `FFmpeg`, and `Node.js`.
 
 Use the **Dark mode** switch in **Settings → General** to change the appearance. Siphon remembers your choice.
 
 > [!NOTE]
-> The installer is unsigned, so Windows may display a publisher warning. You can verify the file against the [release SHA-256 checksum](https://github.com/qaizxr/siphon/releases/download/v3.0.1/Siphon-3.0.1-Setup-x64.exe.sha256):
+> The installer is unsigned, so Windows may display a publisher warning. You can verify the file against the [release SHA-256 checksum](https://github.com/qaizxr/siphon/releases/download/v3.0.2/Siphon-3.0.2-Setup-x64.exe.sha256):
 >
 > ```powershell
-> Get-FileHash .\Siphon-3.0.1-Setup-x64.exe -Algorithm SHA256
+> Get-FileHash .\Siphon-3.0.2-Setup-x64.exe -Algorithm SHA256
 > ```
 
 <details>
