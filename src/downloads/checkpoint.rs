@@ -90,6 +90,31 @@ pub(super) fn save_checkpoint(
     }
 }
 
+/// Starts a checkpoint save without blocking the download loop. The caller is
+/// responsible for awaiting the returned handle before starting another save
+/// or exiting, so checkpoint writes never race each other.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_checkpoint_save(
+    file: &Arc<File>,
+    path: &Path,
+    etag: Option<&str>,
+    origin: Option<&str>,
+    allow_untagged: bool,
+    total: u64,
+    chunks: &Mutex<HashSet<u64>>,
+    saved_count: usize,
+) -> Option<(usize, tokio::task::JoinHandle<Result<(), String>>)> {
+    let state = snapshot(etag, origin, allow_untagged, total, chunks, saved_count)?;
+    let count = state.completed.len();
+    let file = file.clone();
+    let path = path.to_path_buf();
+    let handle = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        file.sync_data().map_err(|e| e.to_string())?;
+        write_resume_state(&path, &state)
+    });
+    Some((count, handle))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn save_checkpoint_async(
     file: &Arc<File>,

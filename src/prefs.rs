@@ -4,7 +4,10 @@ pub use settings::Settings;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -165,10 +168,16 @@ pub fn normalize_for_save(prefs: &mut Settings) -> Result<(), String> {
 
 struct PrefsState {
     load_error: Option<String>,
-    prefs: Mutex<Prefs>,
+    prefs: RwLock<Arc<Prefs>>,
 }
 
 static STATE: OnceLock<PrefsState> = OnceLock::new();
+/// Hot-path mirror of `Prefs::speed_limit_kbps`, updated on every committed
+/// change so download workers can check it without cloning all preferences.
+static SPEED_LIMIT_KBPS: AtomicU64 = AtomicU64::new(0);
+/// Serializes preference writers without holding the prefs lock across the
+/// disk write and fsync.
+static UPDATE_LOCK: Mutex<()> = Mutex::new(());
 
 fn state() -> &'static PrefsState {
     STATE.get_or_init(|| {
@@ -211,19 +220,30 @@ fn state() -> &'static PrefsState {
                 prefs.download_dir
             );
         }
+        SPEED_LIMIT_KBPS.store(prefs.speed_limit_kbps, Ordering::Relaxed);
         PrefsState {
             load_error,
-            prefs: Mutex::new(prefs),
+            prefs: RwLock::new(Arc::new(prefs)),
         }
     })
 }
 
 pub fn snapshot() -> Prefs {
+    snapshot_arc().as_ref().clone()
+}
+
+/// Cheap snapshot for callers that only need to read preferences.
+pub fn snapshot_arc() -> Arc<Prefs> {
     state()
         .prefs
-        .lock()
+        .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
+}
+
+/// Cheap hot-path accessor for the download speed limit.
+pub fn speed_limit_kbps() -> u64 {
+    SPEED_LIMIT_KBPS.load(Ordering::Relaxed)
 }
 
 /// Writes `payload` to `path` via a synced temp file in the same directory,
@@ -272,12 +292,16 @@ pub fn ensure_writable() -> Result<(), String> {
 
 pub fn update(f: impl FnOnce(&mut Prefs)) -> Result<Prefs, String> {
     ensure_writable()?;
-    let mut guard = state().prefs.lock().unwrap_or_else(|e| e.into_inner());
-    let mut next = guard.clone();
+    let _update = UPDATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut next = snapshot();
     f(&mut next);
+    // Persist without holding the prefs lock so readers never block on fsync.
     save_locked(&next)?;
-    *guard = next.clone();
-    drop(guard);
+    SPEED_LIMIT_KBPS.store(next.speed_limit_kbps, Ordering::Relaxed);
+    {
+        let mut guard = state().prefs.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Arc::new(next.clone());
+    }
     crate::events::emit("prefs-updated", ());
     Ok(next)
 }
@@ -322,7 +346,7 @@ pub fn try_add_history(record: HistoryRecord) -> Result<(), String> {
 pub fn is_trusted(ip: &str) -> bool {
     state()
         .prefs
-        .lock()
+        .read()
         .unwrap_or_else(|e| e.into_inner())
         .trusted
         .iter()
