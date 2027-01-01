@@ -34,7 +34,8 @@ async fn multi_chunk_download_requires_a_strong_validator() {
 async fn single_stream_reports_deferred_final_write_failure() {
     use tokio::io::AsyncWriteExt;
     let temp = tempfile::NamedTempFile::new().unwrap();
-    let mut file = tokio::fs::File::open(temp.path()).await.unwrap();
+    let file = tokio::fs::File::open(temp.path()).await.unwrap();
+    let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, file);
     // A read-only handle accepts the queued write, then fails on the blocking thread.
     file.write_all(b"last block").await.unwrap();
     let err = finish_single(&mut file, 10).await.unwrap_err();
@@ -43,8 +44,9 @@ async fn single_stream_reports_deferred_final_write_failure() {
 
 #[tokio::test]
 async fn single_stream_checks_actual_length_before_publication() {
-    let mut file = tokio::fs::File::from_std(tempfile::tempfile().unwrap());
+    let file = tokio::fs::File::from_std(tempfile::tempfile().unwrap());
     file.set_len(3).await.unwrap();
+    let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, file);
     let err = finish_single(&mut file, 4).await.unwrap_err();
     assert!(err.contains("3 of 4 bytes"), "{err}");
     finish_single(&mut file, 3).await.unwrap();

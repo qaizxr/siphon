@@ -1,4 +1,6 @@
-use super::checkpoint::{ReusableChunks, chunk_len, reusable_chunks, save_checkpoint_async};
+use super::checkpoint::{
+    ReusableChunks, chunk_len, reusable_chunks, save_checkpoint_async, spawn_checkpoint_save,
+};
 use super::{
     CHUNK_SIZE, DownloadManager, MAX_WORKERS, SpeedMeter, StopKind, current_stop,
     filename_from_headers, update_progress, wait_for_stop, wait_until,
@@ -30,7 +32,7 @@ async fn throttle_download(
     abort_rx: Option<&watch::Receiver<bool>>,
     ctrl_rx: Option<&watch::Receiver<WorkerMode>>,
 ) -> bool {
-    if bytes == 0 {
+    if bytes == 0 || prefs::speed_limit_kbps() == 0 {
         return true;
     }
     static BUCKET: OnceLock<Mutex<RateBucket>> = OnceLock::new();
@@ -44,7 +46,7 @@ async fn throttle_download(
 
     let mut charged = false;
     loop {
-        let limit_kbps = prefs::snapshot().speed_limit_kbps;
+        let limit_kbps = prefs::speed_limit_kbps();
         if limit_kbps == 0 {
             let mut guard = bucket.lock().unwrap_or_else(|e| e.into_inner());
             guard.last_limit_kbps = 0;
@@ -726,6 +728,32 @@ fn write_at_all(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result
     Ok(())
 }
 
+/// Flushes a write batch on the blocking pool and returns the buffer for reuse
+/// so workers do not allocate a fresh 256 KiB allocation per batch.
+async fn flush_write_buf(
+    file: &Arc<File>,
+    buf: &mut Vec<u8>,
+    offset: &mut u64,
+) -> Result<(), String> {
+    let data = std::mem::take(buf);
+    let pos = *offset;
+    *offset += data.len() as u64;
+    let file = file.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let result = write_at_all(&file, &data, pos);
+        (result, data)
+    })
+    .await;
+    match result {
+        Ok((result, mut data)) => {
+            data.clear();
+            *buf = data;
+            result.map_err(|e| format!("Disk write failed: {e}"))
+        }
+        Err(e) => Err(format!("Disk write failed: {e}")),
+    }
+}
+
 #[cfg(windows)]
 fn write_at(file: &File, buf: &[u8], offset: u64) -> std::io::Result<usize> {
     use std::os::windows::fs::FileExt;
@@ -1295,6 +1323,7 @@ async fn download_segmented_with_routes(
     }
 
     let mut last_checkpoint = Instant::now();
+    let mut checkpoint_task: Option<(usize, tokio::task::JoinHandle<Result<(), String>>)> = None;
     let start = Instant::now();
     let mut meter = SpeedMeter::new(completed_bytes);
     let mut worker_error: Option<String> = None;
@@ -1356,10 +1385,25 @@ async fn download_segmented_with_routes(
                 }
             }
             _ = tick.tick(), if !draining => {
+                if checkpoint_task
+                    .as_ref()
+                    .is_some_and(|(_, handle)| handle.is_finished())
+                    && let Some((count, handle)) = checkpoint_task.take()
+                {
+                    match handle.await {
+                        Ok(Ok(())) => saved_count = count,
+                        Ok(Err(err)) => {
+                            log::warn!("Could not save download progress: {err}");
+                        }
+                        Err(err) => log::warn!("Could not save download progress: {err}"),
+                    }
+                }
                 let bytes = downloaded.load(Ordering::Relaxed);
                 let now = Instant::now();
-                if now.duration_since(last_checkpoint) >= Duration::from_secs(3) {
-                    save_checkpoint_async(
+                if checkpoint_task.is_none()
+                    && now.duration_since(last_checkpoint) >= Duration::from_secs(10)
+                {
+                    checkpoint_task = spawn_checkpoint_save(
                         &file,
                         state_path,
                         etag,
@@ -1367,9 +1411,8 @@ async fn download_segmented_with_routes(
                         allow_untagged,
                         total,
                         &completed_chunks,
-                        &mut saved_count,
-                    )
-                    .await;
+                        saved_count,
+                    );
                     last_checkpoint = now;
                 }
                 meter.update(bytes, 0.0);
@@ -1396,6 +1439,14 @@ async fn download_segmented_with_routes(
                     let _ = abort_tx.send(true);
                 }
             }
+        }
+    }
+
+    if let Some((count, handle)) = checkpoint_task.take() {
+        match handle.await {
+            Ok(Ok(())) => saved_count = count,
+            Ok(Err(err)) => log::warn!("Could not save download progress: {err}"),
+            Err(err) => log::warn!("Could not save download progress: {err}"),
         }
     }
 
@@ -1598,20 +1649,6 @@ async fn worker_loop(
                     const WRITE_BATCH_BYTES: usize = 256 * 1024;
                     let mut write_buf = Vec::with_capacity(WRITE_BATCH_BYTES);
                     let mut write_offset = start;
-                    let flush_buf = |file: &Arc<File>, buf: &mut Vec<u8>, off: &mut u64| {
-                        let data = std::mem::replace(buf, Vec::with_capacity(WRITE_BATCH_BYTES));
-                        let file_clone = file.clone();
-                        let pos = *off;
-                        *off += data.len() as u64;
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                write_at_all(&file_clone, &data, pos)
-                            })
-                            .await
-                            .map_err(|e| format!("Disk write failed: {e}"))?
-                            .map_err(|e| format!("Disk write failed: {e}"))
-                        }
-                    };
 
                     loop {
                         let next = tokio::select! {
@@ -1657,7 +1694,8 @@ async fn worker_loop(
                                 }
                                 if write_buf.len() >= WRITE_BATCH_BYTES
                                     && let Err(err) =
-                                        flush_buf(file, &mut write_buf, &mut write_offset).await
+                                        flush_write_buf(file, &mut write_buf, &mut write_offset)
+                                            .await
                                 {
                                     failed = Some(err);
                                     break;
@@ -1677,7 +1715,8 @@ async fn worker_loop(
 
                     if failed.is_none()
                         && !write_buf.is_empty()
-                        && let Err(err) = flush_buf(file, &mut write_buf, &mut write_offset).await
+                        && let Err(err) =
+                            flush_write_buf(file, &mut write_buf, &mut write_offset).await
                     {
                         failed = Some(err);
                     }
@@ -1726,11 +1765,15 @@ async fn worker_loop(
     }
 }
 
-async fn finish_single(file: &mut tokio::fs::File, downloaded: u64) -> Result<(), String> {
+async fn finish_single(
+    file: &mut tokio::io::BufWriter<tokio::fs::File>,
+    downloaded: u64,
+) -> Result<(), String> {
     // Tokio can defer the last write error until flush, even if sync_data succeeds.
     tokio::io::AsyncWriteExt::flush(file)
         .await
         .map_err(|e| format!("Disk flush failed: {e}"))?;
+    let file = file.get_mut();
     file.sync_data()
         .await
         .map_err(|e| format!("Disk sync failed: {e}"))?;
@@ -1779,9 +1822,10 @@ pub(super) async fn download_single(
             );
         }
         let total = response.content_length().unwrap_or(total_hint);
-        let mut file = tokio::fs::File::create(temp_path)
+        let file = tokio::fs::File::create(temp_path)
             .await
             .map_err(|e| format!("Could not open file: {e}"))?;
+        let mut file = tokio::io::BufWriter::with_capacity(256 * 1024, file);
         let mut stream = response.bytes_stream();
         let mut downloaded = 0u64;
         let mut meter = SpeedMeter::new(0);
@@ -1805,17 +1849,14 @@ pub(super) async fn download_single(
                         let _ = fs::remove_file(temp_path);
                         return Ok(());
                     }
-                    let tick_speed = meter.update(downloaded, 0.25);
-                    update_progress(manager, id, stop_rx, |item| {
-                        item.downloaded_bytes = downloaded;
-                        if total > 0 {
-                            item.total_bytes = total;
-                        }
-                        if let Some(speed) = tick_speed {
+                    if let Some(speed) = meter.update(downloaded, 0.25) {
+                        update_progress(manager, id, stop_rx, |item| {
+                            item.downloaded_bytes = downloaded;
+                            if total > 0 {
+                                item.total_bytes = total;
+                            }
                             item.speed_bps = speed;
-                        }
-                    });
-                    if tick_speed.is_some() {
+                        });
                         events::emit("downloads-updated", ());
                     }
                 }
