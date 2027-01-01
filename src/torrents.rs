@@ -399,7 +399,6 @@ impl TorrentManager {
     }
 
     pub async fn list(&self) -> Result<Vec<TorrentItem>, String> {
-        let _mutation = self.mutation.lock().await;
         {
             let guard = self.session.lock().await;
             if guard.is_none() && !has_persisted_torrents() {
@@ -412,16 +411,21 @@ impl TorrentManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let mut entries: Vec<(TorrentItem, Arc<librqbit::ManagedTorrent>)> =
-            session.with_torrents(|iter| {
-                iter.map(|(id, handle)| (dto(id, handle, seq_ids.contains(&id)), handle.clone()))
-                    .collect()
-            });
+        let handles: Vec<(usize, Arc<librqbit::ManagedTorrent>)> =
+            session.with_torrents(|iter| iter.map(|(id, handle)| (id, handle.clone())).collect());
+        let mut entries: Vec<(TorrentItem, Arc<librqbit::ManagedTorrent>)> = handles
+            .into_iter()
+            .map(|(id, handle)| {
+                let item = dto(id, &handle, seq_ids.contains(&id));
+                (item, handle)
+            })
+            .collect();
         entries.sort_by_key(|item| std::cmp::Reverse(item.0.id));
 
         // Collect new history records under a brief lock, then write them
         // without holding it (saving history fsyncs the prefs file).
-        let history = prefs::snapshot().history;
+        let prefs_snapshot = prefs::snapshot();
+        let history = &prefs_snapshot.history;
         let mut pending: Vec<(usize, String, &'static str, prefs::HistoryRecord)> = Vec::new();
         {
             let recorded = self.recorded.lock().unwrap_or_else(|e| e.into_inner());
@@ -465,16 +469,44 @@ impl TorrentManager {
         let mut changed = false;
         let mut recorded_now: Vec<(usize, String, &'static str)> = Vec::new();
         let mut history_failed: HashSet<String> = HashSet::new();
+        let mut to_save = Vec::new();
         for (id, hash, status, record) in pending {
-            if !already_recorded(&history, &record, id) {
-                if let Err(err) = prefs::try_add_history(record) {
-                    log::warn!("Failed to save torrent history: {err}");
-                    history_failed.insert(hash);
-                    continue;
-                }
-                changed = true;
+            if already_recorded(history, &record, id) {
+                recorded_now.push((id, hash, status));
+            } else {
+                to_save.push((id, hash, status, record));
             }
-            recorded_now.push((id, hash, status));
+        }
+        if !to_save.is_empty() {
+            // History writes fsync the prefs file; keep them off the async
+            // workers and out of the mutation lock.
+            match crate::async_rt::spawn_blocking(move || {
+                to_save
+                    .into_iter()
+                    .map(|(id, hash, status, record)| {
+                        let result = prefs::try_add_history(record);
+                        (id, hash, status, result)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            {
+                Ok(results) => {
+                    for (id, hash, status, result) in results {
+                        match result {
+                            Ok(()) => {
+                                changed = true;
+                                recorded_now.push((id, hash, status));
+                            }
+                            Err(err) => {
+                                log::warn!("Failed to save torrent history: {err}");
+                                history_failed.insert(hash);
+                            }
+                        }
+                    }
+                }
+                Err(err) => log::warn!("Failed to save torrent history: {err}"),
+            }
         }
         if !recorded_now.is_empty() {
             let mut recorded = self.recorded.lock().unwrap_or_else(|e| e.into_inner());
@@ -485,51 +517,62 @@ impl TorrentManager {
         if changed {
             events::emit("history-updated", ());
         }
-        let prefs = prefs::snapshot();
-        if prefs.remove_completed_torrents {
+        if prefs_snapshot.remove_completed_torrents {
             let finished: Vec<_> = entries
                 .iter()
                 .filter(|(item, _)| item.finished && !history_failed.contains(&item.hash))
                 .map(|(item, handle)| (item.id, handle.info_hash()))
                 .collect();
-            let mut deleted_hashes = HashSet::new();
-            for (id, info_hash) in finished {
-                if session
-                    .delete(TorrentIdOrHash::Hash(info_hash), false)
-                    .await
-                    .is_ok()
-                {
-                    self.stop_sequential_task(id);
-                    self.sequential_ids
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&id);
-                    self.manual_seeding
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&id);
-                    self.recorded
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&id);
-                    deleted_hashes.insert(info_hash);
+            if !finished.is_empty() {
+                let _mutation = self.mutation.lock().await;
+                let mut deleted_hashes = HashSet::new();
+                for (id, info_hash) in finished {
+                    if session
+                        .delete(TorrentIdOrHash::Hash(info_hash), false)
+                        .await
+                        .is_ok()
+                    {
+                        self.stop_sequential_task(id);
+                        self.sequential_ids
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&id);
+                        self.manual_seeding
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&id);
+                        self.recorded
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&id);
+                        deleted_hashes.insert(info_hash);
+                    }
+                }
+                if !deleted_hashes.is_empty() {
+                    entries.retain(|(_, handle)| !deleted_hashes.contains(&handle.info_hash()));
+                    events::emit("torrents-updated", ());
                 }
             }
-            if !deleted_hashes.is_empty() {
-                entries.retain(|(_, handle)| !deleted_hashes.contains(&handle.info_hash()));
-                events::emit("torrents-updated", ());
-            }
-        } else if prefs.dont_seed_torrents {
+        } else if prefs_snapshot.dont_seed_torrents {
             let manual_seeding = self
                 .manual_seeding
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            for (item, handle) in &mut entries {
-                if item.finished
-                    && item.state == TorrentState::Seeding
-                    && !manual_seeding.contains(&item.id)
-                {
+            let candidates: Vec<usize> = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, (item, _))| {
+                    item.finished
+                        && item.state == TorrentState::Seeding
+                        && !manual_seeding.contains(&item.id)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            if !candidates.is_empty() {
+                let _mutation = self.mutation.lock().await;
+                for index in candidates {
+                    let (item, handle) = &mut entries[index];
                     let still_same = session
                         .get(TorrentIdOrHash::Hash(handle.info_hash()))
                         .is_some_and(|current| Arc::ptr_eq(&current, handle));
