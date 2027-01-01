@@ -461,8 +461,8 @@ impl DownloadsPage {
                             page.was_active = false;
                         }
                         if tick.is_multiple_of(2)
-                            && !page.torrent_items.is_empty()
                             && !page.torrents_refreshing
+                            && page.torrent_items.iter().any(TorrentItem::is_active)
                         {
                             page.refresh_torrents(cx);
                         }
