@@ -514,24 +514,88 @@ impl Drop for IpcServerGuard {
 }
 
 #[cfg(windows)]
+fn current_user_sid_bytes() -> Option<Vec<u8>> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        Security::{GetLengthSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+
+    struct TokenHandle(HANDLE);
+    impl Drop for TokenHandle {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    let mut raw_token: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) } == 0 {
+        return None;
+    }
+    let token = TokenHandle(raw_token);
+
+    let mut needed = 0u32;
+    let _ =
+        unsafe { GetTokenInformation(token.0, TokenUser, std::ptr::null_mut(), 0, &mut needed) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buffer = vec![0usize; (needed as usize).div_ceil(std::mem::size_of::<usize>())];
+    let mut returned = 0u32;
+    if unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &mut returned,
+        )
+    } == 0
+    {
+        return None;
+    }
+    if (returned as usize) < std::mem::size_of::<TOKEN_USER>() {
+        return None;
+    }
+    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+    if user.User.Sid.is_null() {
+        return None;
+    }
+    let sid_len = unsafe { GetLengthSid(user.User.Sid) } as usize;
+    if sid_len == 0 {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(user.User.Sid.cast::<u8>(), sid_len) }.to_vec())
+}
+
+#[cfg(windows)]
+fn default_ipc_pipe_name_for(session_id: u32, user_sid: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(user_sid);
+    let digest = format!("{:x}", hasher.finalize());
+    format!(
+        r"\\.\pipe\com.hammerscale.siphon.ipc.s{session_id}.{}",
+        &digest[..16]
+    )
+}
+
+#[cfg(windows)]
 fn default_ipc_pipe_name() -> String {
-    use sha2::Digest as _;
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
     let mut session_id = 0u32;
     let pid = unsafe { GetCurrentProcessId() };
     let _ = unsafe { ProcessIdToSessionId(pid, &mut session_id) };
-    let user = std::env::var("USERNAME")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(user.as_bytes());
-    let digest = format!("{:x}", hasher.finalize());
-    format!(
-        r"\\.\pipe\com.hammerscale.siphon.ipc.s{session_id}.{}",
-        &digest[..16]
-    )
+    let user_sid = current_user_sid_bytes().unwrap_or_else(|| {
+        log::warn!("Could not read current user SID; using session-only IPC pipe identity");
+        Vec::new()
+    });
+    default_ipc_pipe_name_for(session_id, &user_sid)
 }
 
 #[cfg(windows)]
@@ -837,6 +901,62 @@ fn focus_existing_window_by_title() {
     }
 }
 
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+enum SingleInstanceMutex {
+    Acquired,
+    AlreadyRunning,
+    AccessDenied,
+    Unavailable,
+}
+
+#[cfg(windows)]
+fn classify_single_instance_mutex(handle_is_null: bool, last_error: u32) -> SingleInstanceMutex {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
+
+    if handle_is_null {
+        if last_error == ERROR_ACCESS_DENIED {
+            SingleInstanceMutex::AccessDenied
+        } else {
+            SingleInstanceMutex::Unavailable
+        }
+    } else if last_error == ERROR_ALREADY_EXISTS {
+        SingleInstanceMutex::AlreadyRunning
+    } else {
+        SingleInstanceMutex::Acquired
+    }
+}
+
+#[cfg(windows)]
+fn forward_to_existing_instance(launch: &LaunchArgs) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+
+    let should_focus = !launch.start_minimized || !launch.torrent_sources.is_empty();
+    let payload = ForwardPayload {
+        sources: launch.torrent_sources.clone(),
+        focus: should_focus,
+    };
+    let forwarded_pid = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .ok()
+        .and_then(|rt| {
+            rt.block_on(forward_to_pipe(&default_ipc_pipe_name(), &payload))
+                .ok()
+        });
+    if should_focus {
+        if let Some(pid) = forwarded_pid {
+            unsafe {
+                AllowSetForegroundWindow(pid);
+            }
+            let _ = focus_process_window(pid);
+        } else {
+            focus_existing_window_by_title();
+        }
+    }
+}
+
 /// Ensures only one Siphon instance runs per user session. When an instance is
 /// already running, forwards any incoming `magnet:` / `.torrent` payloads over
 /// single-instance IPC, restores and focuses the existing window, and returns `None`.
@@ -846,53 +966,47 @@ pub fn acquire_single_instance_with_launch(launch: &LaunchArgs) -> Option<Instan
         use std::os::windows::ffi::OsStrExt;
         use std::ptr::{null, null_mut};
         use windows_sys::Win32::{
-            Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError},
+            Foundation::{CloseHandle, GetLastError, SetLastError},
             System::Threading::CreateMutexW,
-            UI::WindowsAndMessaging::AllowSetForegroundWindow,
         };
 
         let name: Vec<u16> = OsStr::new(r"Local\com.hammerscale.siphon.single-instance")
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
+        unsafe {
+            SetLastError(0);
+        }
         let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
-        if handle.is_null() {
-            return Some(InstanceGuard {
-                handle: null_mut(),
-                ipc: None,
-            });
-        }
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            let should_focus = !launch.start_minimized || !launch.torrent_sources.is_empty();
-            let payload = ForwardPayload {
-                sources: launch.torrent_sources.clone(),
-                focus: should_focus,
-            };
-            let forwarded_pid = tokio::runtime::Builder::new_current_thread()
-                .enable_io()
-                .enable_time()
-                .build()
-                .ok()
-                .and_then(|rt| {
-                    rt.block_on(forward_to_pipe(&default_ipc_pipe_name(), &payload))
-                        .ok()
-                });
-            if should_focus {
-                if let Some(pid) = forwarded_pid {
-                    unsafe {
-                        AllowSetForegroundWindow(pid);
-                    }
-                    let _ = focus_process_window(pid);
-                } else {
-                    focus_existing_window_by_title();
+        let last_error = unsafe { GetLastError() };
+        match classify_single_instance_mutex(handle.is_null(), last_error) {
+            SingleInstanceMutex::Acquired => Some(InstanceGuard { handle, ipc: None }),
+            SingleInstanceMutex::AlreadyRunning => {
+                forward_to_existing_instance(launch);
+                unsafe {
+                    CloseHandle(handle);
                 }
+                None
             }
-            unsafe {
-                CloseHandle(handle);
+            SingleInstanceMutex::AccessDenied => {
+                // An existing mutex we cannot open (for example one created by an
+                // elevated instance) still means another Siphon owns this session.
+                log::warn!(
+                    "Single-instance mutex is inaccessible; forwarding to existing instance"
+                );
+                forward_to_existing_instance(launch);
+                None
             }
-            return None;
+            SingleInstanceMutex::Unavailable => {
+                log::warn!(
+                    "Could not create single-instance mutex (error {last_error}); continuing without single-instance guard"
+                );
+                Some(InstanceGuard {
+                    handle: null_mut(),
+                    ipc: None,
+                })
+            }
         }
-        Some(InstanceGuard { handle, ipc: None })
     }
     #[cfg(not(windows))]
     {
@@ -1184,6 +1298,43 @@ mod tests {
         let rel_lower = rel_arg.to_string_lossy().to_ascii_lowercase();
         let parsed_rel = parse_launch_args([rel_arg.to_string_lossy().into_owned(), rel_lower]);
         assert_eq!(parsed_rel.torrent_sources, vec![expected_abs]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ipc_pipe_name_uses_stable_user_sid() {
+        let sid = current_user_sid_bytes().expect("current process user SID");
+        assert!(!sid.is_empty());
+        assert_eq!(current_user_sid_bytes().unwrap(), sid);
+
+        let name = default_ipc_pipe_name_for(7, &sid);
+        assert!(name.starts_with(r"\\.\pipe\com.hammerscale.siphon.ipc.s7."));
+        assert_eq!(default_ipc_pipe_name_for(7, &sid), name);
+        assert_ne!(name, default_ipc_pipe_name_for(7, b"different-user"));
+        assert_ne!(name, default_ipc_pipe_name_for(8, &sid));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn single_instance_mutex_results_are_classified() {
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
+
+        assert_eq!(
+            classify_single_instance_mutex(false, 0),
+            SingleInstanceMutex::Acquired
+        );
+        assert_eq!(
+            classify_single_instance_mutex(false, ERROR_ALREADY_EXISTS),
+            SingleInstanceMutex::AlreadyRunning
+        );
+        assert_eq!(
+            classify_single_instance_mutex(true, ERROR_ACCESS_DENIED),
+            SingleInstanceMutex::AccessDenied
+        );
+        assert_eq!(
+            classify_single_instance_mutex(true, 1234),
+            SingleInstanceMutex::Unavailable
+        );
     }
 
     #[test]
