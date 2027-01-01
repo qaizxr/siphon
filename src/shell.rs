@@ -296,6 +296,8 @@ impl Shell {
     fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         if self.route != route {
             self.route = route;
+            self.networks
+                .update(cx, |page, cx| page.set_active(route == Route::Networks, cx));
             if route == Route::SpeedTest {
                 self.speedtest
                     .update(cx, |page, cx| page.refresh_adapters(cx));

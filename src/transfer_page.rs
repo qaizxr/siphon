@@ -142,21 +142,24 @@ impl TransferPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, lan: LanState) -> Self {
         let text =
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste a link or short note…"));
-        subscribe_events(
-            cx,
-            &[
-                "pairing-updated",
-                "offers-updated",
-                "transfers-updated",
-                "snippets-updated",
-            ],
-            |page, _payload, cx| {
-                page.reload();
-                cx.notify();
-            },
-        );
+        subscribe_events(cx, &["pairing-updated"], |page, _payload, cx| {
+            page.reload_pairs();
+            cx.notify();
+        });
+        subscribe_events(cx, &["offers-updated"], |page, _payload, cx| {
+            page.reload_offers();
+            cx.notify();
+        });
+        subscribe_events(cx, &["transfers-updated"], |page, _payload, cx| {
+            page.reload_transfers();
+            cx.notify();
+        });
+        subscribe_events(cx, &["snippets-updated"], |page, _payload, cx| {
+            page.reload_snippets();
+            cx.notify();
+        });
         subscribe_events(cx, &["peers-updated"], |page, _payload, cx| {
-            page.reload();
+            page.reload_peers();
             page.refresh_adapters(cx);
             cx.notify();
         });
@@ -211,15 +214,35 @@ impl TransferPage {
     }
 
     fn reload(&mut self) {
+        self.reload_peers();
+        self.reload_pairs();
+        self.reload_offers();
+        self.reload_transfers();
+        self.reload_snippets();
+    }
+
+    fn reload_peers(&mut self) {
         self.peers = lan::peers_list(&self.lan);
+    }
+
+    fn reload_pairs(&mut self) {
         self.pairs = lan::pairs_list(&self.lan);
+    }
+
+    fn reload_offers(&mut self) {
         self.offers = lan::offers_list(&self.lan);
         let offer_ids: HashSet<&str> = self.offers.iter().map(|offer| offer.id.as_str()).collect();
         self.offer_destinations
             .retain(|id, _| offer_ids.contains(id.as_str()));
         self.offer_policies
             .retain(|id, _| offer_ids.contains(id.as_str()));
+    }
+
+    fn reload_transfers(&mut self) {
         self.transfers = lan::transfers_list(&self.lan);
+    }
+
+    fn reload_snippets(&mut self) {
         self.snippets = lan::snippets_list(&self.lan);
     }
 
