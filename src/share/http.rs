@@ -284,14 +284,9 @@ pub(super) async fn handle_http(
         .await;
     }
 
-    let (token, files, file_identities, upload_dir) = {
+    let token = {
         let guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (
-            guard.token.clone(),
-            guard.files.clone(),
-            guard.file_identities.clone(),
-            effective_upload_dir(&guard.upload_dir),
-        )
+        guard.token.clone()
     };
 
     // Constant-time share token validation before sending 100 Continue.
@@ -346,6 +341,10 @@ pub(super) async fn handle_http(
     };
 
     if matches!(method, "GET" | "HEAD") && sub_path.is_empty() {
+        let files = {
+            let guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.files.clone()
+        };
         let html = render_page(&token, &files);
         if method == "HEAD" {
             let header = format!(
@@ -371,12 +370,19 @@ pub(super) async fn handle_http(
     if matches!(method, "GET" | "HEAD")
         && let Some(file_id) = sub_path.strip_prefix("download/")
     {
+        let (entry, expected_identity) = {
+            let guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.files.iter().find(|f| f.id == file_id).cloned();
+            let identity = entry
+                .as_ref()
+                .and_then(|entry| guard.file_identities.get(&entry.id).cloned());
+            (entry, identity)
+        };
         return deliver_file(
             state,
             write_half,
-            files,
-            file_identities,
-            file_id,
+            entry,
+            expected_identity,
             method == "HEAD",
             range_header.as_deref(),
         )
@@ -395,9 +401,7 @@ pub(super) async fn handle_http(
         return if sub_path == "request-upload" {
             request.request_approval().await
         } else {
-            request
-                .receive(filename_header, approval_header, upload_dir)
-                .await
+            request.receive(filename_header, approval_header).await
         };
     }
 
@@ -452,13 +456,12 @@ fn parse_byte_range(header: &str, size: u64) -> Option<ByteRange> {
 async fn deliver_file(
     state: ShareState,
     mut write_half: tokio::net::tcp::OwnedWriteHalf,
-    files: Vec<ShareFile>,
-    file_identities: HashMap<String, FileIdentity>,
-    file_id: &str,
+    entry: Option<ShareFile>,
+    expected_identity: Option<FileIdentity>,
     head_only: bool,
     range_header: Option<&str>,
 ) -> std::io::Result<()> {
-    let Some(entry) = files.into_iter().find(|f| f.id == file_id) else {
+    let Some(entry) = entry else {
         return send_simple_for_method(
             &mut write_half,
             head_only,
@@ -468,7 +471,7 @@ async fn deliver_file(
         )
         .await;
     };
-    let Some(expected_identity) = file_identities.get(&entry.id) else {
+    let Some(expected_identity) = expected_identity else {
         return send_simple_for_method(
             &mut write_half,
             head_only,
@@ -524,7 +527,7 @@ async fn deliver_file(
             .await;
         }
     };
-    if opened_identity != *expected_identity {
+    if opened_identity != expected_identity {
         return send_simple_for_method(
             &mut write_half,
             head_only,

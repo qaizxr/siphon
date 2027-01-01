@@ -241,7 +241,6 @@ impl UploadRequest {
         self,
         filename_header: String,
         approval_header: String,
-        upload_dir: String,
     ) -> std::io::Result<()> {
         let Self {
             state,
@@ -312,6 +311,10 @@ impl UploadRequest {
             .await;
         }
 
+        let upload_dir = {
+            let guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            effective_upload_dir(&guard.upload_dir)
+        };
         let dir = PathBuf::from(&upload_dir);
         if let Err(err) = tokio::fs::create_dir_all(&dir).await {
             log::error!("Share upload could not create directory: {err}");

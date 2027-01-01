@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     net::IpAddr,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -40,6 +40,13 @@ impl TestServer {
 
 const PHASE_DURATION: Duration = Duration::from_secs(6);
 const UPLOAD_CHUNK_BYTES: usize = 1024 * 1024;
+
+fn upload_zeroes() -> bytes::Bytes {
+    static ZEROES: OnceLock<bytes::Bytes> = OnceLock::new();
+    ZEROES
+        .get_or_init(|| bytes::Bytes::from(vec![0u8; UPLOAD_CHUNK_BYTES]))
+        .clone()
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -426,25 +433,29 @@ async fn measure_upload(
             // at deadline/cancel so HTTP/1.1 bodies never end short of their
             // declared Content-Length.
             const SLICE_BYTES: usize = 16 * 1024;
+            let zeroes = upload_zeroes();
             let mut size = 64 * 1024;
             while Instant::now() < ul_deadline && !*stop.borrow() {
                 let started = Instant::now();
                 let request_bytes = Arc::new(AtomicU64::new(0));
                 let request_counter = request_bytes.clone();
-                let body_stream = futures_util::stream::unfold(size, move |remaining| {
-                    let request_counter = request_counter.clone();
-                    async move {
-                        if remaining == 0 {
-                            return None;
+                let body_stream = {
+                    let zeroes = zeroes.clone();
+                    futures_util::stream::unfold((size, zeroes), move |(remaining, zeroes)| {
+                        let request_counter = request_counter.clone();
+                        async move {
+                            if remaining == 0 {
+                                return None;
+                            }
+                            let take = remaining.min(SLICE_BYTES);
+                            request_counter.fetch_add(take as u64, Ordering::Relaxed);
+                            Some((
+                                Ok::<bytes::Bytes, std::io::Error>(zeroes.slice(..take)),
+                                (remaining - take, zeroes),
+                            ))
                         }
-                        let take = remaining.min(SLICE_BYTES);
-                        request_counter.fetch_add(take as u64, Ordering::Relaxed);
-                        Some((
-                            Ok::<Vec<u8>, std::io::Error>(vec![0u8; take]),
-                            remaining - take,
-                        ))
-                    }
-                });
+                    })
+                };
                 c.post(&url)
                     .header(reqwest::header::CONTENT_LENGTH, size)
                     .body(reqwest::Body::wrap_stream(body_stream))
