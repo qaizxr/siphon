@@ -164,9 +164,9 @@ impl Shell {
 
         let sidebar_collapsed = false;
         let mut active = downloads.read(cx).active_count();
-        cx.observe(&downloads, move |shell, page, cx| {
+        cx.observe(&downloads, move |_, page, cx| {
             let count = page.read(cx).active_count();
-            if count != active || !shell.sidebar_collapsed {
+            if count != active {
                 active = count;
                 cx.notify();
             }

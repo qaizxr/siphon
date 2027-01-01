@@ -19,6 +19,7 @@ use gpui::{
     Render, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px, svg,
 };
+use gpui_component::VirtualListScrollHandle;
 use gpui_component::input::{Input, InputEvent, InputState};
 use siphon_core::adapters::{self, Adapter};
 use siphon_core::downloads::{DownloadItem, DownloadManager, DownloadStatus, MediaOptions};
@@ -315,7 +316,7 @@ pub struct DownloadsPage {
     adapters: Vec<Adapter>,
     disabled_adapters: Vec<String>,
     queue_focus: FocusHandle,
-    queue_scroll: gpui::ScrollHandle,
+    queue_scroll: VirtualListScrollHandle,
     selected: Option<QueueKey>,
     sort: Option<(rows::Column, bool)>,
     confirm_remove: Option<QueueKey>,
@@ -454,10 +455,23 @@ impl DownloadsPage {
                 if this
                     .update(cx, |page, cx| {
                         let mut changed = false;
+                        let active_downloads =
+                            page.items.iter().any(|item| item.status.is_active());
+                        if active_downloads {
+                            // Progress is polled on this tick instead of being
+                            // pushed from each worker chunk, so the queue and
+                            // sidebar repaint at one bounded rate.
+                            page.items = page.downloads.list();
+                            page.note_completions();
+                            page.check_sleep();
+                        }
                         if page.has_activity() {
                             page.record_speed_sample();
                             changed = true;
                         } else {
+                            if active_downloads {
+                                changed = true;
+                            }
                             page.was_active = false;
                         }
                         if tick.is_multiple_of(2)
@@ -573,7 +587,7 @@ impl DownloadsPage {
             adapters: Vec::new(),
             disabled_adapters,
             queue_focus: cx.focus_handle().tab_stop(true),
-            queue_scroll: gpui::ScrollHandle::new(),
+            queue_scroll: VirtualListScrollHandle::new(),
             selected: None,
             sort: None,
             confirm_remove: None,
