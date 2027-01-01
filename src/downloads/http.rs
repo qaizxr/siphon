@@ -1377,7 +1377,6 @@ async fn download_segmented_with_routes(
                     item.downloaded_bytes = bytes.min(total);
                     item.speed_bps = meter.speed();
                 });
-                events::emit("downloads-updated", ());
             }
             Some(result) = handles.next(), if !handles.is_empty() => {
                 let error = match result {
@@ -1815,9 +1814,6 @@ pub(super) async fn download_single(
                             item.speed_bps = speed;
                         }
                     });
-                    if tick_speed.is_some() {
-                        events::emit("downloads-updated", ());
-                    }
                 }
                 Some(Err(err)) => {
                     last_error = format!("Connection interrupted: {err}");

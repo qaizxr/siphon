@@ -1174,7 +1174,7 @@ pub(super) async fn run(
             {
                 reported_files.insert(path.clone());
                 should_emit = true;
-            } else if line.starts_with(PROGRESS_PREFIX) || line.starts_with("TITLE ") {
+            } else if line.starts_with("TITLE ") {
                 should_emit = true;
             }
         });

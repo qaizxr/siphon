@@ -5,33 +5,155 @@ use gpui_component::{
     Icon,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+    scroll::ScrollableElement as _,
+    v_virtual_list,
 };
+use std::rc::Rc;
 
 const QUICK_ACTION_WIDTH: f32 = 84.;
+const COMPLETED_ROW_HEIGHT: f32 = 71.;
+const ACTIVE_ROW_HEIGHT: f32 = 98.;
+const ERROR_ROW_HEIGHT: f32 = 28.;
+const ROW_BORDER_HEIGHT: f32 = 1.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowLoc {
+    File(usize),
+    Torrent(usize),
+}
+
+fn text_matches(text: &str, ascii_query: bool, lower_query: &str) -> bool {
+    if ascii_query && text.is_ascii() {
+        let haystack = text.as_bytes();
+        let needle = lower_query.as_bytes();
+        haystack.len() >= needle.len()
+            && haystack
+                .windows(needle.len())
+                .any(|window| window.eq_ignore_ascii_case(needle))
+    } else {
+        text.to_lowercase().contains(lower_query)
+    }
+}
 
 impl DownloadsPage {
-    fn queue_rows(&self, theme: &Palette, cx: &gpui::App) -> Vec<QueueRow<'_>> {
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let matches = |name: &str, source: &str| {
-            query.is_empty()
-                || name.to_lowercase().contains(&query)
-                || source.to_lowercase().contains(&query)
+    fn queue_locs(&self, cx: &gpui::App) -> Vec<RowLoc> {
+        let query = self.search.read(cx).value();
+        let query = query.trim();
+        let ascii = query.is_ascii();
+        let lower = if ascii {
+            query.to_ascii_lowercase()
+        } else {
+            query.to_lowercase()
         };
-        let files = self
-            .items
-            .iter()
-            .filter(|item| self.filter.matches_file(item) && matches(&item.filename, &item.url))
-            .map(|item| QueueRow::file(item, theme));
-        let torrents = self
-            .torrent_items
-            .iter()
-            .filter(|item| self.filter.matches_torrent(item) && matches(&item.name, &item.hash))
-            .map(|item| QueueRow::torrent(item, theme));
-        let mut rows: Vec<_> = files.chain(torrents).collect();
+        let matches = |name: &str, source: &str| {
+            lower.is_empty()
+                || text_matches(name, ascii, &lower)
+                || text_matches(source, ascii, &lower)
+        };
+        let mut rows = Vec::with_capacity(self.items.len() + self.torrent_items.len());
+        for (index, item) in self.items.iter().enumerate() {
+            if self.filter.matches_file(item) && matches(&item.filename, &item.url) {
+                rows.push(RowLoc::File(index));
+            }
+        }
+        for (index, item) in self.torrent_items.iter().enumerate() {
+            if self.filter.matches_torrent(item) && matches(&item.name, &item.hash) {
+                rows.push(RowLoc::Torrent(index));
+            }
+        }
         if let Some((column, descending)) = self.sort {
-            column.sort(&mut rows, descending);
+            column.sort_locs(&mut rows, self, descending);
         }
         rows
+    }
+
+    fn queue_row<'a>(&'a self, loc: RowLoc, theme: &Palette) -> QueueRow<'a> {
+        match loc {
+            RowLoc::File(index) => QueueRow::file(&self.items[index], theme),
+            RowLoc::Torrent(index) => QueueRow::torrent(&self.torrent_items[index], theme),
+        }
+    }
+
+    fn loc_selected(&self, loc: RowLoc) -> bool {
+        match (loc, &self.selected) {
+            (RowLoc::File(index), Some(QueueKey::Download(id))) => self.items[index].id == *id,
+            (RowLoc::Torrent(index), Some(QueueKey::Torrent(id))) => {
+                self.torrent_items[index].id == *id
+            }
+            _ => false,
+        }
+    }
+
+    fn loc_key(&self, loc: RowLoc) -> QueueKey {
+        match loc {
+            RowLoc::File(index) => QueueKey::Download(self.items[index].id.clone()),
+            RowLoc::Torrent(index) => QueueKey::Torrent(self.torrent_items[index].id),
+        }
+    }
+
+    fn loc_title(&self, loc: RowLoc) -> &str {
+        match loc {
+            RowLoc::File(index) => &self.items[index].filename,
+            RowLoc::Torrent(index) => &self.torrent_items[index].name,
+        }
+    }
+
+    fn loc_total(&self, loc: RowLoc) -> u64 {
+        match loc {
+            RowLoc::File(index) => self.items[index].total_bytes,
+            RowLoc::Torrent(index) => self.torrent_items[index].total_bytes,
+        }
+    }
+
+    fn loc_fraction(&self, loc: RowLoc) -> f32 {
+        match loc {
+            RowLoc::File(index) => {
+                let item = &self.items[index];
+                if item.total_bytes == 0 {
+                    0.
+                } else {
+                    (item.downloaded_bytes as f32 / item.total_bytes as f32).min(1.)
+                }
+            }
+            RowLoc::Torrent(index) => self.torrent_items[index].progress.clamp(0., 1.) as f32,
+        }
+    }
+
+    fn loc_speed(&self, loc: RowLoc) -> u64 {
+        match loc {
+            RowLoc::File(index) => {
+                let item = &self.items[index];
+                if item.status.is_active() {
+                    item.speed_bps
+                } else {
+                    0
+                }
+            }
+            RowLoc::Torrent(index) => {
+                let item = &self.torrent_items[index];
+                item.download_speed_bps.max(item.upload_speed_bps)
+            }
+        }
+    }
+
+    fn loc_eta(&self, loc: RowLoc) -> Option<u64> {
+        match loc {
+            RowLoc::File(index) => {
+                let item = &self.items[index];
+                let down = if item.status.is_active() {
+                    item.speed_bps
+                } else {
+                    0
+                };
+                let remaining = item.total_bytes.saturating_sub(item.downloaded_bytes);
+                (down > 0 && remaining > 0).then(|| remaining.div_ceil(down))
+            }
+            RowLoc::Torrent(index) => self.torrent_items[index].eta_secs,
+        }
+    }
+
+    fn queue_is_virtual(&self) -> bool {
+        self.link_target.is_none() && self.verify_target.is_none() && self.files_target.is_none()
     }
 
     fn queue_key_down(
@@ -54,8 +176,8 @@ impl DownloadsPage {
         }
         if matches!(key, "space" | "enter" | "delete") && self.selected.is_some() {
             let visible = {
-                let rows = self.queue_rows(palette(), cx);
-                rows.iter().any(|row| row.is_selected(self))
+                let rows = self.queue_locs(cx);
+                rows.iter().any(|loc| self.loc_selected(*loc))
             };
             if !visible {
                 self.selected = None;
@@ -96,11 +218,11 @@ impl DownloadsPage {
                 return;
             }
             "up" | "down" | "home" | "end" => {
-                let rows = self.queue_rows(palette(), cx);
+                let rows = self.queue_locs(cx);
                 if rows.is_empty() {
                     return;
                 }
-                let current = rows.iter().position(|row| row.is_selected(self));
+                let current = rows.iter().position(|loc| self.loc_selected(*loc));
                 let last = rows.len() - 1;
                 let index = match key {
                     "home" => 0,
@@ -108,8 +230,13 @@ impl DownloadsPage {
                     "up" => current.map_or(last, |i| i.saturating_sub(1)),
                     _ => current.map_or(0, |i| (i + 1).min(last)),
                 };
-                self.selected = Some(rows[index].key());
-                self.queue_scroll.scroll_to_item(index);
+                self.selected = Some(self.loc_key(rows[index]));
+                if self.queue_is_virtual() {
+                    self.queue_scroll
+                        .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+                } else {
+                    self.queue_scroll.base_handle().scroll_to_item(index);
+                }
             }
             _ => return,
         }
@@ -171,54 +298,110 @@ impl DownloadsPage {
         theme: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let rows = self.queue_rows(theme, cx);
+        let rows = Rc::new(self.queue_locs(cx));
         let count = rows.len();
         let total = self.items.len() + self.torrent_items.len();
         let (down, up) = self.live_throughput();
         let actions = (total > 0).then(|| {
             // Reserve the same space before and after selection, including confirmations.
             let stacked = width < 740.;
+            let selected = rows
+                .iter()
+                .find(|loc| self.loc_selected(**loc))
+                .map(|&loc| self.queue_row(loc, theme));
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .h(px(if stacked { 86. } else { 50. }))
-                .child(match rows.iter().find(|row| row.is_selected(self)) {
+                .child(match selected {
                     Some(row) => row.actions(self, stacked, theme, cx).into_any_element(),
                     None => div().into_any_element(),
                 })
         });
-        let body = crate::ui::page_frame("downloads-scroll", theme)
+        let body = div()
+            .id("downloads-scroll")
             .debug_selector(|| "downloads-body".to_owned())
             .role(gpui::Role::ListBox)
             .aria_label("Downloads")
             .track_focus(&self.queue_focus)
             .focus_visible(|style| style.bg(theme.surface_hover.opacity(0.25)))
             .on_key_down(cx.listener(Self::queue_key_down))
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(palette().sidebar_accent))
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
+            .size_full()
             .p(px(0.))
             .gap(px(0.))
-            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(palette().sidebar_accent))
-            .when(count == 0 && total > 0, |el| {
-                el.child(
-                    empty_state(
-                        "No matching downloads",
-                        "Try clearing the search query or switching filters.",
-                        theme,
-                    )
-                    .child(div().pt(px(6.)).child(window_action_button(
-                        "clear-filters",
-                        "Clear filters",
-                        false,
-                        theme,
-                        cx,
-                        Self::clear_queue_filters,
-                    ))),
-                )
-            })
-            .children(
-                rows.into_iter()
-                    .map(|row| row.render(self, theme, cx).into_any_element()),
+            .text_size(px(14.))
+            .text_color(theme.foreground);
+        let body = if count > 0 && self.queue_is_virtual() {
+            let item_sizes = Rc::new(
+                rows.iter()
+                    .map(|&loc| {
+                        let height = self.queue_row(loc, theme).height();
+                        gpui::size(px(0.), px(height))
+                    })
+                    .collect::<Vec<_>>(),
             );
+            let row_locs = Rc::clone(&rows);
+            let row_theme = *theme;
+            let list = v_virtual_list(
+                cx.entity(),
+                "downloads-queue-list",
+                item_sizes,
+                move |page, range, _window, cx| {
+                    range
+                        .map(|index| {
+                            let loc = row_locs[index];
+                            page.queue_row(loc, &row_theme)
+                                .render(page, &row_theme, cx)
+                                .into_any_element()
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .gap_0()
+            .track_scroll(&self.queue_scroll);
+            body.child(list).vertical_scrollbar(&self.queue_scroll)
+        } else {
+            let content = crate::ui::page_frame("downloads-queue-content", theme)
+                .p(px(0.))
+                .gap(px(0.))
+                .when(count == 0, |el| {
+                    el.child(
+                        empty_state(
+                            "No matching downloads",
+                            "Try clearing the search query or switching filters.",
+                            theme,
+                        )
+                        .child(div().pt(px(6.)).child(
+                            window_action_button(
+                                "clear-filters",
+                                "Clear filters",
+                                false,
+                                theme,
+                                cx,
+                                Self::clear_queue_filters,
+                            ),
+                        )),
+                    )
+                })
+                .children(rows.iter().map(|&loc| {
+                    self.queue_row(loc, theme)
+                        .render(self, theme, cx)
+                        .into_any_element()
+                }));
+            body.child(crate::ui::scroll_view(
+                content,
+                self.queue_scroll.base_handle(),
+            ))
+        };
         let download_dir = self.download_dir.clone();
         let download_dir_open = download_dir.clone();
         let (merge_icon, merge_label, merge_color) = self.network_merge_status(theme);
@@ -385,7 +568,7 @@ impl DownloadsPage {
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
-                        .child(crate::ui::scroll_view(body, &self.queue_scroll)),
+                        .child(body),
                 )
             })
             .children(actions)
@@ -588,14 +771,14 @@ impl Column {
         }
     }
 
-    fn sort(self, rows: &mut [QueueRow<'_>], descending: bool) {
-        rows.sort_by(|a, b| {
+    fn sort_locs(self, rows: &mut [RowLoc], page: &DownloadsPage, descending: bool) {
+        rows.sort_by(|&a, &b| {
             let order = match self {
-                Self::Name => a.title.cmp(b.title),
-                Self::Size => a.total.cmp(&b.total),
-                Self::Progress => a.fraction.total_cmp(&b.fraction),
-                Self::Speed => a.down.max(a.up).cmp(&b.down.max(b.up)),
-                Self::Eta => a.eta.cmp(&b.eta),
+                Self::Name => page.loc_title(a).cmp(page.loc_title(b)),
+                Self::Size => page.loc_total(a).cmp(&page.loc_total(b)),
+                Self::Progress => page.loc_fraction(a).total_cmp(&page.loc_fraction(b)),
+                Self::Speed => page.loc_speed(a).cmp(&page.loc_speed(b)),
+                Self::Eta => page.loc_eta(a).cmp(&page.loc_eta(b)),
             };
             if descending { order.reverse() } else { order }
         });
@@ -685,14 +868,6 @@ impl<'a> QueueRow<'a> {
         match self.source {
             Source::File(item) => QueueKey::Download(item.id.clone()),
             Source::Torrent(item) => QueueKey::Torrent(item.id),
-        }
-    }
-
-    fn is_selected(&self, page: &DownloadsPage) -> bool {
-        match (&self.source, &page.selected) {
-            (Source::File(item), Some(QueueKey::Download(id))) => item.id == *id,
-            (Source::Torrent(item), Some(QueueKey::Torrent(id))) => item.id == *id,
-            _ => false,
         }
     }
 
@@ -976,6 +1151,19 @@ impl<'a> QueueRow<'a> {
             })
     }
 
+    fn height(&self) -> f32 {
+        let line = if self.completed() {
+            COMPLETED_ROW_HEIGHT
+        } else {
+            ACTIVE_ROW_HEIGHT
+        };
+        line + if self.error.is_some() {
+            ERROR_ROW_HEIGHT
+        } else {
+            0.
+        } + ROW_BORDER_HEIGHT
+    }
+
     fn render(
         self,
         page: &DownloadsPage,
@@ -987,6 +1175,9 @@ impl<'a> QueueRow<'a> {
             QueueKey::Download(id) => format!("file-{id}"),
             QueueKey::Torrent(id) => format!("torrent-{id}"),
         };
+        let editor = has_editor(&self.source, page);
+        let height = self.height();
+        let error = self.error.map(|err| (id.clone(), err.to_owned()));
         let row_spring_id = SharedString::from(format!("spring-{id}"));
         let progress_id = SharedString::from(format!("progress-{id}"));
         let selected = page.selected.as_ref() == Some(&key);
@@ -1094,6 +1285,8 @@ impl<'a> QueueRow<'a> {
             .flex()
             .flex_col()
             .flex_shrink_0()
+            .w_full()
+            .when(!editor, |el| el.h(px(height)))
             .border_b_1()
             .border_color(theme.border)
             .child(div().id(menu_id).flex_shrink_0().child(line).context_menu(
@@ -1101,13 +1294,39 @@ impl<'a> QueueRow<'a> {
                     actions::context_menu(menu, &page_handle, &menu_key, window, cx)
                 },
             ))
-            .when_some(self.error, |el, err| {
-                el.child(error_line(err.to_owned().into(), theme))
+            .when_some(error, |el, (id, err)| {
+                el.child(row_error(&id, err.into(), theme))
             })
-            .when(has_editor(&self.source, page), |el| {
-                page.edit_controls(el, theme, cx)
-            })
+            .when(editor, |el| page.edit_controls(el, theme, cx))
     }
+}
+
+fn row_error(id: &str, message: SharedString, theme: &Palette) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(format!("error-{id}")))
+        .role(gpui::Role::Alert)
+        .aria_label(message.clone())
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(ERROR_ROW_HEIGHT))
+        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded(px(crate::ui::CONTROL_RADIUS))
+        .bg(theme.destructive.opacity(0.15))
+        .px(px(8.))
+        .text_size(px(12.))
+        .text_color(theme.destructive)
+        .child(
+            svg()
+                .path("icons/alert.svg")
+                .size(px(14.))
+                .flex_shrink_0()
+                .text_color(theme.destructive),
+        )
+        .child(div().min_w_0().flex_1().truncate().child(message))
 }
 
 fn has_editor(source: &Source<'_>, page: &DownloadsPage) -> bool {
