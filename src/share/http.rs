@@ -22,9 +22,12 @@ fn check_and_record_bad_token(state: &ShareState, client_ip: IpAddr) -> bool {
             true
         }
         None => {
-            if guard.bad_tokens.len() < MAX_BAD_TOKEN_IPS {
-                guard.bad_tokens.insert(client_ip, (1, now));
+            // When the tracking table is full of live entries, fail closed for
+            // unknown IPs rather than granting unlimited invalid-token attempts.
+            if guard.bad_tokens.len() >= MAX_BAD_TOKEN_IPS {
+                return false;
             }
+            guard.bad_tokens.insert(client_ip, (1, now));
             true
         }
     }
@@ -608,7 +611,36 @@ fn is_download_complete(sent: u64, range_len: u64, start: u64, size: u64) -> boo
 
 #[cfg(test)]
 mod tests {
-    use super::is_download_complete;
+    use super::{
+        MAX_BAD_TOKEN_IPS, ShareState, check_and_record_bad_token, is_bad_token_limited,
+        is_download_complete,
+    };
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Instant;
+
+    #[test]
+    fn bad_tokens_fail_closed_when_tracking_table_is_full() {
+        let state = ShareState::default();
+        let now = Instant::now();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            for i in 0..MAX_BAD_TOKEN_IPS {
+                let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32 + i as u32));
+                inner.bad_tokens.insert(ip, (1, now));
+            }
+        }
+
+        let fresh_ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+        assert!(!is_bad_token_limited(&state, fresh_ip));
+        assert!(
+            !check_and_record_bad_token(&state, fresh_ip),
+            "new IP must be rate-limited while the table is full"
+        );
+        assert!(
+            !is_bad_token_limited(&state, fresh_ip),
+            "rejecting an untracked IP must not insert it"
+        );
+    }
 
     #[test]
     fn download_count_only_increments_when_file_reaches_eof() {
