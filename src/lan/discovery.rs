@@ -555,6 +555,11 @@ pub async fn probe(state: &LanState, ip: &str, port: Option<u16>) -> Result<Peer
     let ip = ip.trim().to_string();
     let parsed = parse_ipv4(&ip, "Enter a valid IPv4 address (for example 192.168.1.20)")?;
     let prefs_now = prefs::snapshot();
+    let trusted_ips: HashSet<String> = prefs_now
+        .trusted
+        .iter()
+        .map(|peer| peer.ip.clone())
+        .collect();
     let port = port
         .filter(|p| *p >= 1)
         .unwrap_or_else(|| state.peer_port(&ip).unwrap_or(prefs_now.port));
@@ -595,17 +600,20 @@ pub async fn probe(state: &LanState, ip: &str, port: Option<u16>) -> Result<Peer
                             .discovered
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
-                        discovered.get(&ip).map(discovered_to_peer).or_else(|| {
-                            let instance = value
-                                .get("instance")
-                                .and_then(|v| v.as_str())
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())?;
-                            discovered
-                                .values()
-                                .find(|peer| peer.instance.as_deref() == Some(instance))
-                                .map(discovered_to_peer)
-                        })
+                        discovered
+                            .get(&ip)
+                            .map(|peer| discovered_to_peer(peer, &trusted_ips))
+                            .or_else(|| {
+                                let instance = value
+                                    .get("instance")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())?;
+                                discovered
+                                    .values()
+                                    .find(|peer| peer.instance.as_deref() == Some(instance))
+                                    .map(|peer| discovered_to_peer(peer, &trusted_ips))
+                            })
                     };
                     if let Some(peer) = peer {
                         return Ok(peer);
@@ -635,7 +643,7 @@ pub async fn probe(state: &LanState, ip: &str, port: Option<u16>) -> Result<Peer
     ))
 }
 
-fn discovered_to_peer(peer: &DiscoveredPeer) -> Peer {
+fn discovered_to_peer(peer: &DiscoveredPeer, trusted_ips: &HashSet<String>) -> Peer {
     Peer {
         id: peer.ip.clone(),
         name: peer.name.clone(),
@@ -643,7 +651,7 @@ fn discovered_to_peer(peer: &DiscoveredPeer) -> Peer {
         port: peer.port,
         kind: peer.kind.clone(),
         adapter: peer.adapter.clone(),
-        trusted: prefs::is_trusted(&peer.ip),
+        trusted: trusted_ips.contains(&peer.ip),
         online: true,
         last_seen: peer.last_seen,
     }
@@ -652,7 +660,7 @@ fn discovered_to_peer(peer: &DiscoveredPeer) -> Peer {
 pub fn peers_list(state: &LanState) -> Vec<Peer> {
     // Clone the discovered set out of the lock first: mapping to Peer and
     // snapshotting prefs both take other locks.
-    let (candidates, trusted) = {
+    let (candidates, prefs_now) = {
         let mut discovered = state
             .inner
             .discovered
@@ -661,19 +669,25 @@ pub fn peers_list(state: &LanState) -> Vec<Peer> {
         let now = Instant::now();
         discovered.retain(|_, peer| now.duration_since(peer.seen_at) < PEER_STALE_AFTER);
         let candidates: Vec<DiscoveredPeer> = discovered.values().cloned().collect();
-        let known: HashSet<String> = candidates.iter().map(|peer| peer.ip.clone()).collect();
         drop(discovered);
-        let trusted = prefs::snapshot()
-            .trusted
-            .into_iter()
-            .filter(|peer| !known.contains(&peer.ip))
-            .collect::<Vec<_>>();
-        (candidates, trusted)
+        let prefs_now = prefs::snapshot();
+        (candidates, prefs_now)
     };
-    let mut peers: Vec<Peer> = candidates.iter().map(discovered_to_peer).collect();
+    let trusted_ips: HashSet<String> = prefs_now
+        .trusted
+        .iter()
+        .map(|peer| peer.ip.clone())
+        .collect();
+    let mut peers: Vec<Peer> = candidates
+        .iter()
+        .map(|peer| discovered_to_peer(peer, &trusted_ips))
+        .collect();
     peers.sort_by_key(|a| a.name.to_lowercase());
-    let mut offline: Vec<Peer> = trusted
+    let known: HashSet<&str> = candidates.iter().map(|peer| peer.ip.as_str()).collect();
+    let mut offline: Vec<Peer> = prefs_now
+        .trusted
         .into_iter()
+        .filter(|peer| !known.contains(peer.ip.as_str()))
         .map(|trusted| Peer {
             id: trusted.ip.clone(),
             name: trusted.name.clone(),

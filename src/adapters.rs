@@ -283,10 +283,17 @@ static PREV_COUNTERS: Mutex<Option<CounterSnapshot>> = Mutex::new(None);
 /// Returns whether `adapter` matches any entry in `disabled` (supporting both
 /// current LUID-based IDs and legacy `"name|ip"` or raw IP entries).
 pub fn is_disabled(adapter: &Adapter, disabled: &[String]) -> bool {
-    let legacy = format!("{}|{}", adapter.name, adapter.ip);
-    disabled
-        .iter()
-        .any(|key| key == &adapter.id || key == &adapter.ip || key == &legacy)
+    if disabled.is_empty() {
+        return false;
+    }
+    disabled.iter().any(|key| {
+        key == &adapter.id
+            || key == &adapter.ip
+            || key
+                .strip_prefix(adapter.name.as_str())
+                .and_then(|rest| rest.strip_prefix('|'))
+                .is_some_and(|ip| ip == adapter.ip)
+    })
 }
 
 pub fn invalidate_cache() {

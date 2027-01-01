@@ -1004,6 +1004,33 @@ pub(super) fn extract_response_events(
     }
 }
 
+/// Filters out unrelated mDNS traffic before parsing events or loading
+/// preferences/adapters for a packet.
+fn response_relevant_to_siphon(packet: &MdnsPacket, cache: &MdnsCache) -> bool {
+    packet
+        .answers
+        .iter()
+        .chain(packet.additionals.iter())
+        .any(|record| {
+            if record.rclass != DNS_CLASS_IN {
+                return false;
+            }
+            let rec_name = normalize_dns_name(&record.name);
+            match &record.rdata {
+                RData::Ptr(target) => rec_name == SERVICE_TYPE && is_siphon_service_name(target),
+                RData::Srv { .. } | RData::Txt(_) => is_siphon_service_name(&rec_name),
+                RData::A(_) => {
+                    cache.hosts.contains_key(&rec_name)
+                        || cache
+                            .services
+                            .values()
+                            .any(|svc| svc.target.as_deref() == Some(rec_name.as_str()))
+                }
+                RData::Other(_) => false,
+            }
+        })
+}
+
 fn question_matches_local(
     q: &MdnsQuestion,
     local_service_name: &str,
@@ -1403,17 +1430,21 @@ impl MdnsRuntime {
             return;
         };
 
-        let prefs_now = prefs::snapshot();
-        let all_adapters = self.refresh_adapters();
-
         if packet.is_response {
             // RFC 6762 §6: mDNS responses MUST originate from UDP port 5353.
             if from.port() != MDNS_PORT {
                 return;
             }
             let now = Instant::now();
-            let extracted = extract_response_events(&packet, from_ip, &mut self.cache, now);
-            for event in extracted.events {
+            self.cache.prune(now);
+            if !response_relevant_to_siphon(&packet, &self.cache) {
+                return;
+            }
+            let ExtractedResponse {
+                events,
+                follow_up_queries,
+            } = extract_response_events(&packet, from_ip, &mut self.cache, now);
+            for event in events {
                 match event {
                     MdnsEvent::Announce(peer) => {
                         let _ = record_discovered_peer(
@@ -1432,36 +1463,50 @@ impl MdnsRuntime {
                     }
                 }
             }
-            if !extracted.follow_up_queries.is_empty()
-                && !is_blocked_by_disabled_adapters(
-                    from_ip,
-                    &all_adapters,
-                    &prefs_now.disabled_adapters,
-                )
-            {
-                let refs: Vec<(&str, u16)> = extracted
-                    .follow_up_queries
-                    .iter()
-                    .take(8)
-                    .map(|(n, t)| (n.as_str(), *t))
-                    .collect();
-                let query = build_query(&refs, false);
-                if let Some(local_ip) = matching_enabled_adapter_ip(
+            if !follow_up_queries.is_empty() {
+                let prefs_now = prefs::snapshot();
+                let all_adapters = self.refresh_adapters();
+                if !is_blocked_by_disabled_adapters(
                     from_ip,
                     &all_adapters,
                     &prefs_now.disabled_adapters,
                 ) {
-                    if self.joined_ips.contains(&local_ip) {
-                        let _ = send_multicast_on(&self.socket, Some(local_ip), &query).await;
+                    let refs: Vec<(&str, u16)> = follow_up_queries
+                        .iter()
+                        .take(8)
+                        .map(|(n, t)| (n.as_str(), *t))
+                        .collect();
+                    let query = build_query(&refs, false);
+                    if let Some(local_ip) = matching_enabled_adapter_ip(
+                        from_ip,
+                        &all_adapters,
+                        &prefs_now.disabled_adapters,
+                    ) {
+                        if self.joined_ips.contains(&local_ip) {
+                            let _ = send_multicast_on(&self.socket, Some(local_ip), &query).await;
+                        }
+                    } else if self.joined_unspecified {
+                        let _ = send_multicast_on(&self.socket, None, &query).await;
                     }
-                } else if self.joined_unspecified {
-                    let _ = send_multicast_on(&self.socket, None, &query).await;
                 }
             }
             return;
         }
 
-        // Handle incoming mDNS query.
+        // Handle incoming mDNS query. Filter by our names before loading
+        // preferences or refreshing adapters for unrelated traffic.
+        let matching_questions: Vec<&MdnsQuestion> = packet
+            .questions
+            .iter()
+            .filter(|q| question_matches_local(q, &self.local_service_name, &self.local_host_name))
+            .collect();
+        if matching_questions.is_empty() {
+            return;
+        }
+
+        let prefs_now = prefs::snapshot();
+        let all_adapters = self.refresh_adapters();
+
         // Ignore our own browse queries looped back over multicast so query
         // ticks don't trigger redundant self-announcements.
         let self_originated_browse = all_adapters
@@ -1475,14 +1520,6 @@ impl MdnsRuntime {
             return;
         }
         if is_blocked_by_disabled_adapters(from_ip, &all_adapters, &prefs_now.disabled_adapters) {
-            return;
-        }
-        let matching_questions: Vec<&MdnsQuestion> = packet
-            .questions
-            .iter()
-            .filter(|q| question_matches_local(q, &self.local_service_name, &self.local_host_name))
-            .collect();
-        if matching_questions.is_empty() {
             return;
         }
 
@@ -2413,5 +2450,114 @@ mod tests {
         assert!(runtime.advertised.is_empty());
 
         runtime.shutdown().await;
+    }
+
+    #[test]
+    fn response_relevance_filters_unrelated_mdns_records() {
+        let record = |name: &str, rtype: u16, rdata: RData| MdnsRecord {
+            name: name.to_string(),
+            rtype,
+            rclass: DNS_CLASS_IN,
+            cache_flush: false,
+            ttl: 120,
+            rdata,
+        };
+        let response = |answers: Vec<MdnsRecord>, additionals: Vec<MdnsRecord>| MdnsPacket {
+            id: 0,
+            is_response: true,
+            questions: Vec::new(),
+            answers,
+            authorities: Vec::new(),
+            additionals,
+        };
+        let cache = MdnsCache::default();
+
+        let unrelated = response(
+            vec![
+                record(
+                    "printer.local",
+                    DNS_TYPE_A,
+                    RData::A(Ipv4Addr::new(192, 168, 1, 9)),
+                ),
+                record(
+                    SERVICE_TYPE,
+                    DNS_TYPE_PTR,
+                    RData::Ptr("printer._ipp._tcp.local".to_string()),
+                ),
+            ],
+            vec![
+                record(
+                    "siphon-printer._ipp._tcp.local",
+                    DNS_TYPE_SRV,
+                    RData::Srv {
+                        priority: 0,
+                        weight: 0,
+                        port: 631,
+                        target: "printer.local".to_string(),
+                    },
+                ),
+                record(
+                    "printer.local",
+                    DNS_TYPE_A,
+                    RData::A(Ipv4Addr::new(192, 168, 1, 9)),
+                ),
+            ],
+        );
+        assert!(!response_relevant_to_siphon(&unrelated, &cache));
+
+        let ptr = response(
+            vec![record(
+                SERVICE_TYPE,
+                DNS_TYPE_PTR,
+                RData::Ptr("siphon-peer._siphon._tcp.local".to_string()),
+            )],
+            Vec::new(),
+        );
+        assert!(response_relevant_to_siphon(&ptr, &cache));
+
+        let srv = response(
+            Vec::new(),
+            vec![record(
+                "siphon-peer._siphon._tcp.local",
+                DNS_TYPE_SRV,
+                RData::Srv {
+                    priority: 0,
+                    weight: 0,
+                    port: 47321,
+                    target: "siphon-peer.local".to_string(),
+                },
+            )],
+        );
+        assert!(response_relevant_to_siphon(&srv, &cache));
+
+        let txt = response(
+            Vec::new(),
+            vec![record(
+                "siphon-peer._siphon._tcp.local",
+                DNS_TYPE_TXT,
+                RData::Txt(vec![("name".to_string(), Some("Peer".to_string()))]),
+            )],
+        );
+        assert!(response_relevant_to_siphon(&txt, &cache));
+
+        let a = response(
+            vec![record(
+                "siphon-peer.local",
+                DNS_TYPE_A,
+                RData::A(Ipv4Addr::new(192, 168, 1, 20)),
+            )],
+            Vec::new(),
+        );
+        assert!(!response_relevant_to_siphon(&a, &cache));
+
+        let mut cache = MdnsCache::default();
+        cache.hosts.insert(
+            "siphon-peer.local".to_string(),
+            CachedHost {
+                ips: Vec::new(),
+                updated_at: Instant::now(),
+            },
+        );
+        assert!(response_relevant_to_siphon(&a, &cache));
     }
 }

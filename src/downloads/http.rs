@@ -373,6 +373,7 @@ fn resolve_current_targets(merge: bool) -> Option<Vec<RouteTarget>> {
     ))
 }
 
+#[cfg(test)]
 fn spawn_route_watcher<F>(
     initial: Vec<RouteClient>,
     resolve: F,
@@ -456,19 +457,116 @@ where
     rx
 }
 
-fn spawn_system_route_watcher(
-    initial: Vec<RouteClient>,
-    merge: bool,
-    stop_rx: watch::Receiver<StopKind>,
-    done_rx: watch::Receiver<bool>,
-) -> watch::Receiver<Vec<RouteClient>> {
-    spawn_route_watcher(
-        initial,
-        move || resolve_current_targets(merge),
+struct SystemRouteWatcher {
+    tx: watch::Sender<Vec<RouteClient>>,
+    wake: Arc<Notify>,
+}
+
+fn system_route_watcher() -> &'static SystemRouteWatcher {
+    static WATCHER: OnceLock<SystemRouteWatcher> = OnceLock::new();
+    WATCHER.get_or_init(|| {
+        let (tx, _rx) = watch::channel(Vec::new());
+        let wake = Arc::new(Notify::new());
+        let watcher = SystemRouteWatcher {
+            tx: tx.clone(),
+            wake: wake.clone(),
+        };
+        crate::async_rt::spawn(run_system_route_watcher(tx, wake));
+        watcher
+    })
+}
+
+fn route_client_ids(routes: &[RouteClient]) -> Vec<String> {
+    routes.iter().map(|route| route.id.clone()).collect()
+}
+
+fn subscribe_system_route_watcher(initial: &[RouteClient]) -> watch::Receiver<Vec<RouteClient>> {
+    let watcher = system_route_watcher();
+    if watcher.tx.receiver_count() == 0 {
+        let initial = initial.to_vec();
+        watcher.tx.send_if_modified(|current| {
+            let changed = route_client_ids(current) != route_client_ids(&initial);
+            *current = initial;
+            changed
+        });
+    }
+    let rx = watcher.tx.subscribe();
+    watcher.wake.notify_one();
+    rx
+}
+
+async fn run_system_route_watcher(tx: watch::Sender<Vec<RouteClient>>, wake: Arc<Notify>) {
+    let mut events_rx = events::subscribe();
+    let mut cache: HashMap<String, reqwest::Client> = HashMap::new();
+    let mut poll = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(1),
         Duration::from_secs(1),
-        stop_rx,
-        done_rx,
-    )
+    );
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        // Only watch adapters/prefs while at least one download is subscribed.
+        while tx.receiver_count() == 0 {
+            wake.notified().await;
+        }
+        let mut check_now = true;
+        while tx.receiver_count() > 0 {
+            if check_now {
+                check_now = false;
+                let resolved = tokio::task::spawn_blocking(|| resolve_current_targets(true)).await;
+                if tx.receiver_count() == 0 {
+                    break;
+                }
+                if let Ok(Some(targets)) = resolved {
+                    let mut seen = HashSet::with_capacity(targets.len());
+                    let next_target_ids: Vec<String> = targets
+                        .iter()
+                        .map(RouteTarget::id)
+                        .filter(|id| seen.insert(id.clone()))
+                        .collect();
+                    let current_matches = {
+                        let current = tx.borrow();
+                        current.len() == next_target_ids.len()
+                            && current
+                                .iter()
+                                .zip(&next_target_ids)
+                                .all(|(route, id)| &route.id == id)
+                    };
+                    if !current_matches {
+                        let next_clients = materialize_route_clients(&targets, &mut cache);
+                        let next_ids = route_client_ids(&next_clients);
+                        tx.send_if_modified(|current| {
+                            if route_client_ids(current) == next_ids {
+                                false
+                            } else {
+                                *current = next_clients;
+                                true
+                            }
+                        });
+                    }
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = wake.notified() => {
+                    check_now = true;
+                }
+                event = events_rx.recv() => {
+                    match event {
+                        Ok(("prefs-updated" | "adapters-updated", _))
+                        | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            check_now = true;
+                        }
+                        Ok(_) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    }
+                }
+                _ = poll.tick() => {
+                    check_now = true;
+                }
+            }
+        }
+    }
 }
 
 fn make_client(local_ip: Option<IpAddr>) -> Option<reqwest::Client> {
@@ -1025,14 +1123,13 @@ pub(super) async fn download_segmented_live(
     stop_rx: &mut watch::Receiver<StopKind>,
 ) -> Result<(), String> {
     const EMPTY_ROUTES_GRACE: Duration = Duration::from_secs(30);
-    let (done_tx, done_rx) = watch::channel(false);
     let routes_rx = if merge {
-        spawn_system_route_watcher(initial_routes.to_vec(), true, stop_rx.clone(), done_rx)
+        subscribe_system_route_watcher(initial_routes)
     } else {
         let (_tx, rx) = watch::channel(initial_routes.to_vec());
         rx
     };
-    let result = download_segmented_with_routes(
+    download_segmented_with_routes(
         manager,
         id,
         routes_rx,
@@ -1044,9 +1141,7 @@ pub(super) async fn download_segmented_live(
         stop_rx,
         EMPTY_ROUTES_GRACE,
     )
-    .await;
-    let _ = done_tx.send(true);
-    result
+    .await
 }
 
 #[cfg(test)]

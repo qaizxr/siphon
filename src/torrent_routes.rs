@@ -151,7 +151,16 @@ async fn start_with(update: fn(&[Route]) -> Vec<Route>) -> io::Result<Relay> {
                     refreshing = None;
                     if let Ok(next) = done {
                         routes = next;
-                        tx.send_replace(routes.iter().map(|r| r.ip).collect());
+                        let next_ips: Vec<Ipv4Addr> =
+                            routes.iter().map(|r| r.ip).collect();
+                        tx.send_if_modified(|current| {
+                            if *current == next_ips {
+                                false
+                            } else {
+                                *current = next_ips;
+                                true
+                            }
+                        });
                     }
                 }
                 Some(_) = jobs.join_next(), if !jobs.is_empty() => {}

@@ -1,6 +1,9 @@
 //! Live adapter selection, throughput and enable/disable list.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
+};
 
 use gpui::{
     Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
@@ -45,6 +48,8 @@ pub struct NetworksPage {
     prefs: Prefs,
     saving: bool,
     error: Option<SharedString>,
+    active: bool,
+    active_wake: Arc<tokio::sync::Notify>,
 }
 
 impl NetworksPage {
@@ -54,51 +59,61 @@ impl NetworksPage {
             cx.notify();
         });
 
-        // Initial async load + live throughput once a second on a background
-        // thread so Win32 adapter queries never block the UI thread.
+        let active_wake = Arc::new(tokio::sync::Notify::new());
+        let loop_wake = active_wake.clone();
+        // Load once at startup so the sidebar merge count is ready, then poll
+        // live throughput only while the Networks tab is visible. Win32 adapter
+        // queries run on a background thread so they never block the UI thread.
         cx.spawn(async move |this, cx| {
-            let mut first = true;
+            let (adapters, throughput) = cx
+                .background_executor()
+                .spawn(async {
+                    let adapters = adapters::list().unwrap_or_default();
+                    let throughput = adapters::throughput().unwrap_or_default();
+                    (adapters, throughput)
+                })
+                .await;
+            if this
+                .update(cx, |page, cx| {
+                    page.apply_samples(adapters, throughput, cx);
+                })
+                .is_err()
+            {
+                return;
+            }
+
             loop {
-                if !first {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(1))
-                        .await;
+                loop {
+                    match this.update(cx, |page, _| page.active) {
+                        Ok(true) => break,
+                        Ok(false) => loop_wake.notified().await,
+                        Err(_) => return,
+                    }
                 }
-                first = false;
-                let (adapters, throughput) = cx
-                    .background_executor()
-                    .spawn(async {
-                        let adapters = adapters::list().unwrap_or_default();
-                        let throughput = adapters::throughput().unwrap_or_default();
-                        (adapters, throughput)
-                    })
-                    .await;
-                if this
-                    .update(cx, |page, cx| {
-                        let tp_changed = page
-                            .throughput
-                            .iter()
-                            .map(|entry| (&entry.id, &entry.ip, entry.rx_bps, entry.tx_bps))
-                            .ne(throughput
-                                .iter()
-                                .map(|entry| (&entry.id, &entry.ip, entry.rx_bps, entry.tx_bps)));
-                        let meta_changed = page
-                            .adapters
-                            .iter()
-                            .map(|a| (&a.id, &a.name, &a.ip, &a.speed_label))
-                            .ne(adapters
-                                .iter()
-                                .map(|a| (&a.id, &a.name, &a.ip, &a.speed_label)));
-                        page.adapters = adapters;
-                        page.throughput = throughput;
-                        let chart_changed = page.record_traffic();
-                        if tp_changed || meta_changed || chart_changed {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+                while this.update(cx, |page, _| page.active).unwrap_or(false) {
+                    let (adapters, throughput) = cx
+                        .background_executor()
+                        .spawn(async {
+                            let adapters = adapters::list().unwrap_or_default();
+                            let throughput = adapters::throughput().unwrap_or_default();
+                            (adapters, throughput)
+                        })
+                        .await;
+                    if this
+                        .update(cx, |page, cx| {
+                            page.apply_samples(adapters, throughput, cx);
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    if !this.update(cx, |page, _| page.active).unwrap_or(false) {
+                        break;
+                    }
+                    tokio::select! {
+                        _ = cx.background_executor().timer(std::time::Duration::from_secs(1)) => {}
+                        _ = loop_wake.notified() => {}
+                    }
                 }
             }
         })
@@ -111,6 +126,45 @@ impl NetworksPage {
             prefs: prefs::snapshot(),
             saving: false,
             error: None,
+            active: false,
+            active_wake,
+        }
+    }
+
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        self.active_wake.notify_one();
+        cx.notify();
+    }
+
+    fn apply_samples(
+        &mut self,
+        adapters: Vec<Adapter>,
+        throughput: Vec<AdapterThroughput>,
+        cx: &mut Context<Self>,
+    ) {
+        let tp_changed = self
+            .throughput
+            .iter()
+            .map(|entry| (&entry.id, &entry.ip, entry.rx_bps, entry.tx_bps))
+            .ne(throughput
+                .iter()
+                .map(|entry| (&entry.id, &entry.ip, entry.rx_bps, entry.tx_bps)));
+        let meta_changed = self
+            .adapters
+            .iter()
+            .map(|a| (&a.id, &a.name, &a.ip, &a.speed_label))
+            .ne(adapters
+                .iter()
+                .map(|a| (&a.id, &a.name, &a.ip, &a.speed_label)));
+        self.adapters = adapters;
+        self.throughput = throughput;
+        let chart_changed = self.record_traffic();
+        if tp_changed || meta_changed || chart_changed {
+            cx.notify();
         }
     }
 
@@ -157,9 +211,8 @@ impl NetworksPage {
                 })
                 .await;
             this.update(cx, |page, cx| {
-                page.adapters = adapters;
-                page.throughput = throughput;
                 page.prefs = prefs::snapshot();
+                page.apply_samples(adapters, throughput, cx);
                 cx.notify();
             })
             .ok();
@@ -808,6 +861,8 @@ mod tests {
             prefs,
             saving: false,
             error: None,
+            active: false,
+            active_wake: Arc::new(tokio::sync::Notify::new()),
         });
 
         for (width, height, scale) in [
@@ -909,6 +964,8 @@ mod tests {
             prefs: Prefs::default(),
             saving: false,
             error: None,
+            active: false,
+            active_wake: Arc::new(tokio::sync::Notify::new()),
         });
 
         cx.simulate_resize(gpui::size(px(1180.), px(760.)));
@@ -954,6 +1011,8 @@ mod tests {
             prefs: Prefs::default(),
             saving: false,
             error: None,
+            active: false,
+            active_wake: Arc::new(tokio::sync::Notify::new()),
         });
 
         cx.simulate_resize(gpui::size(px(760.), px(520.)));
@@ -1048,6 +1107,8 @@ mod tests {
             prefs: Prefs::default(),
             saving: false,
             error: None,
+            active: false,
+            active_wake: Arc::new(tokio::sync::Notify::new()),
         });
 
         // Two IPv4 addresses on one NIC count as a single physical interface.
